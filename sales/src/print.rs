@@ -10,7 +10,7 @@ use bilibi_database::{Error, Result};
 use bilibi_party_ids::OrganisationId;
 use bilibi_settings::{Settings, Target};
 use bilibi_templates::{CompiledPrint, Origin, PrintFacts, PrintValue, Templates};
-use bilibi_tenancy::{ProofClient, ProofFuture, Scope};
+use bilibi_tenancy::{ProofFuture, Scope};
 use bilibi_ui::download::{Download, DownloadFuture, DownloadRequest, FileBody};
 use jiff::civil::Date;
 use std::sync::Arc;
@@ -56,7 +56,7 @@ impl Owner for DeliveryPrint {
     }
     fn authorize<'a>(
         &'a self,
-        c: &'a dyn ProofClient,
+        c: &'a dyn bilibi_tenancy::ReadClient,
         s: &'a Scope,
         company: OrganisationId,
         operation: Operation,
@@ -160,20 +160,20 @@ impl Download<Scope, Error> for DeliveryPrint {
                 .ok_or(Error::NotFound)?;
             let record = self
                 .sales
-                .get(r.scope, company.get(), "delivery", id)
+                .get(r.db, r.scope, company.get(), "delivery", id)
                 .await?;
             let ship_date = if record.status == "draft" {
                 None
             } else {
                 self.sales
-                    .history(r.scope, company.get(), id)
+                    .history(r.db, r.scope, company.get(), id)
                     .await?
                     .iter()
                     .find(|event| event["to"] == "shipped")
                     .and_then(|event| event["at"].as_str()?.parse::<jiff::Timestamp>().ok())
                     .map(|when| when.to_zoned(jiff::tz::TimeZone::UTC).date())
             };
-            let mut client = self.sales.db.get().await?;
+            let client = r.db.get_mut().await?;
             let language = self
                 .settings
                 .get(
@@ -217,7 +217,7 @@ impl Download<Scope, Error> for DeliveryPrint {
             let documents = self.artifacts.for_owner(r.scope, company, self);
             let metadata = documents
                 .render_inline_document(
-                    &mut client,
+                    r.db,
                     Reference {
                         subject: id.to_string(),
                         kind: "delivery-order".into(),
@@ -228,7 +228,7 @@ impl Download<Scope, Error> for DeliveryPrint {
                 .await
                 .map_err(|_| Error::Internal)?;
             let document = documents
-                .read(&mut client, &metadata.document.id)
+                .read(r.db.get_mut().await?, &metadata.document.id)
                 .await
                 .map_err(|_| Error::Internal)?;
             Ok(FileBody::inline(

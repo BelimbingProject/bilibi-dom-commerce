@@ -6,7 +6,7 @@
 //! the customer again (`prepare.rs`).
 use super::State;
 use crate::{contributions::PAGES, MANAGE};
-use bilibi_database::{Error, Result};
+use bilibi_database::{Db, Error, Result};
 use bilibi_party_ids::{OrganisationId, PartyId};
 use bilibi_tenancy::Scope;
 use bilibi_ui::{Html, StatusKind};
@@ -70,7 +70,12 @@ impl State {
     /// Opens the new-document review on a dropped company. The package is a
     /// request only: `Records::receive` re-reads it under this person's scope,
     /// and the create contract decides again when the review is saved.
-    pub(super) async fn receive_drop(&mut self, scope: &Scope, text: &str) -> Result<()> {
+    pub(super) async fn receive_drop(
+        &mut self,
+        db: &mut Db,
+        scope: &Scope,
+        text: &str,
+    ) -> Result<()> {
         let Some(target) = target(self.kind).filter(|_| self.id.is_none()) else {
             return Err(Error::Invalid);
         };
@@ -78,7 +83,7 @@ impl State {
             self.flash = Some((StatusKind::Error, DENIED.into()));
             return Ok(());
         }
-        let dropped = match self.records.receive(scope, target, text).await? {
+        let dropped = match self.records.receive(db, scope, target, text).await? {
             Ok(dropped) => dropped,
             Err(refusal) => {
                 self.flash = Some((StatusKind::Error, refusal.message()));
@@ -92,12 +97,11 @@ impl State {
             .ok()
             .and_then(|id| OrganisationId::new(id).ok())
             .ok_or(Error::Invalid)?;
-        let c = self.sales.db.get().await?;
+        let c = db.get().await?;
         let identity = self
             .parties
             .party_identity(&**c, scope, PartyId::Organisation(company))
             .await?;
-        drop(c);
         self.open_new();
         self.form.insert("customer_kind".into(), "company".into());
         self.form.insert("customer_code".into(), identity.code);

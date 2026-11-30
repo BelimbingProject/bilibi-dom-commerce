@@ -1,7 +1,7 @@
 use crate::{contributions::PAGES, prepare::text, Record, Sales, CONFIRM, MANAGE, VIEW};
 use askama::Template;
 use bilibi_agent_api::page::{Call, PageContracts};
-use bilibi_database::{Error, Result};
+use bilibi_database::{Db, Error, Result};
 use bilibi_datetime::{DisplayContext, DisplayPolicy, Format, Precision};
 use bilibi_grid::{PageColumns, PageViews};
 use bilibi_tenancy::Scope;
@@ -114,7 +114,9 @@ impl Page<Scope, Error> for Pages {
     fn render<'a>(&'a self, r: PageRequest<'a, Scope>) -> PageFuture<'a, Error> {
         Box::pin(async move {
             let mut state = State::new(self, r.operation, r.path, r.query, r.framed)?;
-            state.load(r.scope.ok_or(Error::Unauthorized)?).await?;
+            state
+                .load(r.db, r.scope.ok_or(Error::Unauthorized)?)
+                .await?;
             Ok(PageBody {
                 html: state.view()?.to_string(),
                 live: true,
@@ -260,29 +262,29 @@ impl State {
             },
         )
     }
-    async fn load(&mut self, s: &Scope) -> Result<()> {
+    async fn load(&mut self, db: &mut Db, s: &Scope) -> Result<()> {
         let company = s.current_company().map_or(0, |c| c.get());
-        let c = self.sales.db.get().await?;
+        let c = db.get().await?;
         crate::authorize(&**c, s, company, VIEW).await?;
         self.manage = crate::authorize(&**c, s, company, MANAGE).await.is_ok();
         self.confirm = crate::authorize(&**c, s, company, CONFIRM).await.is_ok();
         let locale = self.locales.resolve(&**c, s, None).await?.locale;
         self.display = self.display_policy.display(&**c, s, None, locale).await?;
         self.currency_choices = self.currencies.choices(&**c, s).await?;
-        drop(c);
         if !self.columns_open {
-            self.columns.from_params(s, &self.column_params).await?;
+            self.columns.from_params(db, s, &self.column_params).await?;
             self.columns_open = true;
         }
-        self.columns.refresh_views(s).await?;
+        self.columns.refresh_views(db, s).await?;
         if let Some(id) = self.id {
-            self.record = Some(self.sales.get(s, company, self.kind, id).await?);
-            self.history = self.sales.history(s, company, id).await?;
+            self.record = Some(self.sales.get(db, s, company, self.kind, id).await?);
+            self.history = self.sales.history(db, s, company, id).await?;
         } else {
             let status = self.list.filters.get("status").cloned().unwrap_or_default();
             self.rows = self
                 .sales
                 .list(
+                    db,
                     s,
                     company,
                     self.kind,
@@ -292,7 +294,7 @@ impl State {
                     self.list.offset().min(i64::MAX as u64) as i64,
                 )
                 .await?;
-            let c = self.sales.db.get().await?;
+            let c = db.get().await?;
             self.total = crate::store::count(
                 &**c,
                 s.tenant(),
@@ -302,7 +304,6 @@ impl State {
                 &status,
             )
             .await? as u64;
-            drop(c);
             if self
                 .list
                 .clamp_to_last_page(self.total.div_ceil(self.list.page_size), true)
@@ -310,6 +311,7 @@ impl State {
                 self.rows = self
                     .sales
                     .list(
+                        db,
                         s,
                         company,
                         self.kind,
@@ -322,6 +324,7 @@ impl State {
             }
             self.columns
                 .load(
+                    db,
                     s,
                     &self.rows.iter().map(|r| json!(r.id)).collect::<Vec<_>>(),
                     &self.display,
@@ -336,11 +339,10 @@ impl State {
                 .get("order_number")
                 .and_then(|v| v.parse::<i64>().ok())
             {
-                let c = self.sales.db.get().await?;
+                let c = db.get().await?;
                 let row=c.query_opt("SELECT id FROM commerce_sales_documents WHERE tenant_id=$1 AND company_id=$2 AND kind='order' AND number=$3 AND status='confirmed'", &[&s.tenant(),&company,&number]).await?;
-                drop(c);
                 if let Some(row) = row {
-                    let record = self.sales.get(s, company, "order", row.get(0)).await?;
+                    let record = self.sales.get(db, s, company, "order", row.get(0)).await?;
                     let lines = record.facts["lines"].as_array().ok_or(Error::Internal)?;
                     self.line_count = lines.len();
                     for (i, line) in lines.iter().enumerate() {
@@ -357,9 +359,9 @@ impl State {
             }
         }
         if let Some(text) = self.dropped.take() {
-            self.receive_drop(s, &text).await?;
+            self.receive_drop(db, s, &text).await?;
         }
-        self.product_pickers(s).await?;
+        self.product_pickers(db, s).await?;
         Ok(())
     }
     /// The empty new-document review, as "+ Quotation" opens it.
@@ -378,7 +380,7 @@ impl State {
         self.source = None;
         self.source_requested = false;
     }
-    async fn product_pickers(&mut self, scope: &Scope) -> Result<()> {
+    async fn product_pickers(&mut self, db: &mut Db, scope: &Scope) -> Result<()> {
         self.pickers.clear();
         if !self.editing || self.kind == "delivery" {
             return Ok(());
@@ -401,6 +403,7 @@ impl State {
                     let resolved = self
                         .records
                         .resolve(
+                            db,
                             scope,
                             &[bilibi_records::Reference::new("product", id.to_string())],
                         )
@@ -411,7 +414,7 @@ impl State {
                             record.pill(format!("product-{i}-chosen"), self.framed),
                         ));
                     }
-                    let c = self.sales.db.get().await?;
+                    let c = db.get().await?;
                     let product = self.products.get(&**c, scope, id).await?;
                     let on = self
                         .form
@@ -448,7 +451,7 @@ impl State {
                 }
             }
             let hits = if selected.is_none() && !query.is_empty() {
-                self.records.search(scope, &["product"], &query).await?
+                self.records.search(db, scope, &["product"], &query).await?
             } else {
                 vec![]
             };
@@ -630,6 +633,7 @@ impl State {
     }
     async fn submit(
         &mut self,
+        db: &mut bilibi_database::Db,
         s: &Scope,
         credential: &str,
         event: &str,
@@ -643,7 +647,7 @@ impl State {
             event,
             contract: key,
         };
-        match self.contracts.submit(&call, input).await {
+        match self.contracts.submit(db, &call, input).await {
             Ok(out) => {
                 self.flash = Some((StatusKind::Success, "Saved.".into()));
                 self.editing = false;
@@ -668,18 +672,23 @@ impl State {
         }
         Ok(())
     }
-    async fn event(&mut self, r: &LiveRequest<'_, Scope>, v: &Value) -> Result<()> {
+    async fn event(
+        &mut self,
+        db: &mut Db,
+        scope: &Scope,
+        credential: &str,
+        v: &Value,
+    ) -> Result<()> {
         let event = text(v, "type");
         if event.starts_with("pick_product_") || event.starts_with("clear_product_") {
-            let c = self.sales.db.get().await?;
+            let c = db.get().await?;
             crate::authorize(
                 &**c,
-                r.scope,
-                r.scope.current_company().map_or(0, |c| c.get()),
+                scope,
+                scope.current_company().map_or(0, |c| c.get()),
                 MANAGE,
             )
             .await?;
-            drop(c);
             let index = event
                 .rsplit('_')
                 .next()
@@ -691,9 +700,9 @@ impl State {
                 let id = text(v, "record")
                     .strip_prefix("product:")
                     .ok_or(Error::Invalid)?;
-                let c = self.sales.db.get().await?;
+                let c = db.get().await?;
                 self.records
-                    .check(&**c, r.scope, "product", id)
+                    .check(&**c, scope, "product", id)
                     .await?
                     .map_err(|_| Error::Forbidden)?;
                 self.form.insert(key, format!("product:{id}"));
@@ -717,11 +726,12 @@ impl State {
                 let query = self.list.to_params();
                 self.columns
                     .handle(
-                        r.scope,
+                        db,
+                        scope,
                         &PageColumns::event_values(v)?,
                         bilibi_grid::ViewCaller {
                             contracts: &self.contracts,
-                            credential: r.credential,
+                            credential,
                             service: crate::contributions::PAGES,
                             event: "grid",
                             query,
@@ -731,7 +741,7 @@ impl State {
             }
             "clear-flash" => self.flash = None,
             "new" => self.open_new(),
-            bilibi_records::DROP_EVENT => self.receive_drop(r.scope, text(v, "records")).await?,
+            bilibi_records::DROP_EVENT => self.receive_drop(db, scope, text(v, "records")).await?,
             "close" => {
                 self.editing = false;
                 self.pending = None;
@@ -775,14 +785,14 @@ impl State {
                     "delivery" => "commerce.sales.delivery.create",
                     _ => "commerce.sales.order.create",
                 };
-                self.submit(r.scope, r.credential, event, key, self.input(r.scope))
+                self.submit(db, scope, credential, event, key, self.input(scope))
                     .await?;
             }
             "quotation_transition" | "order_transition" | "delivery_transition" => {
                 if let Some(record) = &self.record {
                     let status = text(v, "form[status]");
                     let reason = text(v, "form[reason]");
-                    let input = json!({"company_id":r.scope.current_company().map_or(0,|c|c.get()),"id":record.id,"revision":record.revision,"status":status,"reason":reason});
+                    let input = json!({"company_id":scope.current_company().map_or(0,|c|c.get()),"id":record.id,"revision":record.revision,"status":status,"reason":reason});
                     let key = if self.kind == "quotation" {
                         "commerce.sales.quotation.transition"
                     } else if self.kind == "delivery" {
@@ -791,13 +801,13 @@ impl State {
                         "commerce.sales.order.transition"
                     };
                     let call = Call {
-                        scope: r.scope,
-                        credential: r.credential,
+                        scope,
+                        credential,
                         service: PAGES,
                         event,
                         contract: key,
                     };
-                    match self.contracts.preview(&call, input.clone()).await {
+                    match self.contracts.preview(db, &call, input.clone()).await {
                         Ok(review) if review["valid"] == true => {
                             self.pending = Some((event.into(), key.into(), input))
                         }
@@ -818,13 +828,13 @@ impl State {
                         "commerce.sales.order.transition"
                     };
                     let call = Call {
-                        scope: r.scope,
-                        credential: r.credential,
+                        scope,
+                        credential,
                         service: PAGES,
                         event: "confirm_action",
                         contract: key,
                     };
-                    match self.contracts.commit(&call, input).await {
+                    match self.contracts.commit(db, &call, input).await {
                         Ok(_) => self.flash = Some((StatusKind::Success, "Status updated.".into())),
                         Err(e) => self.flash = Some((StatusKind::Error, e.to_string())),
                     };
@@ -1188,10 +1198,10 @@ impl LiveState<Scope, Error> for State {
                     self.column_params = (*q).clone();
                     self.columns_open = false;
                 }
-                LiveInput::Event(v) => self.event(&r, v).await?,
+                LiveInput::Event(v) => self.event(r.db, r.scope, r.credential, v).await?,
                 _ => {}
             }
-            self.load(r.scope).await?;
+            self.load(r.db, r.scope).await?;
             Ok(LiveBody {
                 html: self.view()?.to_string(),
                 query: {
