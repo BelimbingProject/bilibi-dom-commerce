@@ -43,11 +43,9 @@ impl Record {
 /// The read facade. Write callers use the registered operation contracts,
 /// which authorize and validate on the audited transaction they receive.
 #[derive(Clone)]
-pub struct Sales {}
+pub struct Sales;
+
 impl Sales {
-    pub fn new() -> Self {
-        Self {}
-    }
     pub async fn list(
         &self,
         db: &Db,

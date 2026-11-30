@@ -731,7 +731,7 @@ impl State {
                         &PageColumns::event_values(v)?,
                         bilibi_grid::ViewCaller {
                             contracts: &self.contracts,
-                            credential: credential,
+                            credential,
                             service: crate::contributions::PAGES,
                             event: "grid",
                             query,
@@ -801,8 +801,8 @@ impl State {
                         "commerce.sales.order.transition"
                     };
                     let call = Call {
-                        scope: scope,
-                        credential: credential,
+                        scope,
+                        credential,
                         service: PAGES,
                         event,
                         contract: key,
@@ -828,8 +828,8 @@ impl State {
                         "commerce.sales.order.transition"
                     };
                     let call = Call {
-                        scope: scope,
-                        credential: credential,
+                        scope,
+                        credential,
                         service: PAGES,
                         event: "confirm_action",
                         contract: key,
