@@ -1,6 +1,5 @@
 use crate::{Sales, CONFIRM, MANAGE, MODULE, SERVICE, VIEW};
 use bilibi_authz::{CapabilityDefinition as C, RoleDefinition, VocabularyContribution, VOCABULARY};
-use bilibi_database::Db;
 use bilibi_events::{EventType, Events, EVENTS};
 use bilibi_menu::{MenuItem, Requirement};
 use bilibi_module_registry::{
@@ -28,7 +27,7 @@ migrations:&[("commerce-sales-001-sales",include_str!("../migrations/001-sales.s
 services:&[
 Service{id:SERVICE,factory:|services|{
 crate::operations::bind(services.get::<Events>(bilibi_events::SERVICE)?,services.get(bilibi_records::SERVICE)?,services.get("base/tenancy.parties")?,services.get(bilibi_currency::SERVICE)?,services.get(bilibi_product::SERVICE)?)?;
-Ok(Arc::new(Sales::new(services.get::<Db>("base/database.pool")?.as_ref().clone())))
+Ok(Arc::new(Sales::new()))
 }},
 Service{id:crate::print::SERVICE,factory:|services|Ok(Arc::new(bilibi_ui::download::DownloadService::<Scope,bilibi_database::Error>(Arc::new(crate::print::DeliveryPrint::new(
     services.get::<Sales>(SERVICE)?,services.get("base/artifacts.store")?,

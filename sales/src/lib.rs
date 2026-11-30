@@ -43,15 +43,14 @@ impl Record {
 /// The read facade. Write callers use the registered operation contracts,
 /// which authorize and validate on the audited transaction they receive.
 #[derive(Clone)]
-pub struct Sales {
-    db: Db,
-}
+pub struct Sales {}
 impl Sales {
-    pub fn new(db: Db) -> Self {
-        Self { db }
+    pub fn new() -> Self {
+        Self {}
     }
     pub async fn list(
         &self,
+        db: &Db,
         scope: &Scope,
         company: i64,
         kind: &str,
@@ -60,7 +59,7 @@ impl Sales {
         limit: i64,
         offset: i64,
     ) -> Result<Vec<Record>> {
-        let client = self.db.get().await?;
+        let client = db.get().await?;
         authorize(&**client, scope, company, VIEW).await?;
         store::list(
             &**client,
@@ -74,8 +73,15 @@ impl Sales {
         )
         .await
     }
-    pub async fn get(&self, scope: &Scope, company: i64, kind: &str, id: i64) -> Result<Record> {
-        let client = self.db.get().await?;
+    pub async fn get(
+        &self,
+        db: &Db,
+        scope: &Scope,
+        company: i64,
+        kind: &str,
+        id: i64,
+    ) -> Result<Record> {
+        let client = db.get().await?;
         authorize(&**client, scope, company, VIEW).await?;
         let mut record = store::get(&**client, scope.tenant(), company, kind, id)
             .await?
@@ -85,8 +91,14 @@ impl Sales {
         }
         Ok(record)
     }
-    pub async fn history(&self, scope: &Scope, company: i64, id: i64) -> Result<Vec<Value>> {
-        let client = self.db.get().await?;
+    pub async fn history(
+        &self,
+        db: &Db,
+        scope: &Scope,
+        company: i64,
+        id: i64,
+    ) -> Result<Vec<Value>> {
+        let client = db.get().await?;
         authorize(&**client, scope, company, VIEW).await?;
         store::history(&**client, scope.tenant(), company, id).await
     }
