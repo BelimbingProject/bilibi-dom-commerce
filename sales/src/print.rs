@@ -217,7 +217,7 @@ impl Download<Scope, Error> for DeliveryPrint {
             let documents = self.artifacts.for_owner(r.scope, company, self);
             let metadata = documents
                 .render_inline_document(
-                    client,
+                    r.db,
                     Reference {
                         subject: id.to_string(),
                         kind: "delivery-order".into(),
@@ -228,7 +228,7 @@ impl Download<Scope, Error> for DeliveryPrint {
                 .await
                 .map_err(|_| Error::Internal)?;
             let document = documents
-                .read(client, &metadata.document.id)
+                .read(r.db.get_mut().await?, &metadata.document.id)
                 .await
                 .map_err(|_| Error::Internal)?;
             Ok(FileBody::inline(
