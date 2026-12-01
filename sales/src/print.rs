@@ -228,7 +228,7 @@ impl Download<Scope, Error> for DeliveryPrint {
                 .await
                 .map_err(|_| Error::Internal)?;
             let document = documents
-                .read(r.db.get_mut().await?, &metadata.document.id)
+                .read(r.db, &metadata.document.id)
                 .await
                 .map_err(|_| Error::Internal)?;
             Ok(FileBody::inline(
