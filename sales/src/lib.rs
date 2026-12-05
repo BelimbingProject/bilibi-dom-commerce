@@ -1,5 +1,6 @@
 //! Commerce sales: product-backed quotations and sales orders. All writes use
 //! the reviewed contracts in operations; pages and agents share that door.
+mod companies;
 mod contributions;
 mod delivery;
 mod delivery_layout;
@@ -28,6 +29,7 @@ pub const CONFIRM: &str = "commerce.sales.confirm";
 pub struct Record {
     pub id: i64,
     pub revision: i64,
+    pub company_id: i64,
     pub kind: String,
     pub code: String,
     pub status: String,
@@ -50,19 +52,27 @@ impl Sales {
         &self,
         db: &Db,
         scope: &Scope,
-        company: i64,
+        companies: &[i64],
         kind: &str,
         search: &str,
         status: &str,
         limit: i64,
         offset: i64,
     ) -> Result<Vec<Record>> {
+        if companies.iter().any(|company| *company < 1) {
+            return Err(Error::NotFound);
+        }
         let client = db.get().await?;
-        authorize(&**client, scope, company, VIEW).await?;
+        if companies.is_empty() {
+            return Ok(Vec::new());
+        }
+        for company in companies {
+            companies::holds(&**client, scope, *company, VIEW).await?;
+        }
         store::list(
             &**client,
             scope.tenant(),
-            company,
+            companies,
             kind,
             search,
             status,
@@ -80,7 +90,7 @@ impl Sales {
         id: i64,
     ) -> Result<Record> {
         let client = db.get().await?;
-        authorize(&**client, scope, company, VIEW).await?;
+        companies::holds(&**client, scope, company, VIEW).await?;
         let mut record = store::get(&**client, scope.tenant(), company, kind, id)
             .await?
             .ok_or(Error::NotFound)?;
@@ -97,16 +107,20 @@ impl Sales {
         id: i64,
     ) -> Result<Vec<Value>> {
         let client = db.get().await?;
-        authorize(&**client, scope, company, VIEW).await?;
+        companies::holds(&**client, scope, company, VIEW).await?;
         store::history(&**client, scope.tenant(), company, id).await
     }
 }
-async fn authorize(
+/// Writes still prove a desk through Core Company. Company 0 is not a desk.
+pub(crate) async fn authorize(
     client: &dyn OperationClient,
     scope: &Scope,
     company: i64,
     key: &str,
 ) -> Result<()> {
+    if company < 1 {
+        return Err(Error::NotFound);
+    }
     bilibi_company::authorize_work_target(client, scope, company, key)
         .await
         .map(|_| ())

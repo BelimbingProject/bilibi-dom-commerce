@@ -5,10 +5,14 @@ use bilibi_tenancy::Scope;
 use serde_json::{json, Value};
 use tokio_postgres::Row;
 
-fn row(r: &Row, kind: &str) -> Result<Record> {
+fn row(r: &Row, kind: &str, company: i64) -> Result<Record> {
+    if company < 1 {
+        return Err(bilibi_database::Error::NotFound);
+    }
     Ok(Record {
         id: r.try_get(0)?,
         revision: r.try_get(1)?,
+        company_id: company,
         code: r.try_get(2)?,
         status: r.try_get(3)?,
         facts: r.try_get(4)?,
@@ -22,22 +26,36 @@ pub(crate) async fn get(
     k: &str,
     id: i64,
 ) -> Result<Option<Record>> {
+    if co < 1 {
+        return Err(bilibi_database::Error::NotFound);
+    }
     let r = c.query_opt("SELECT id,revision,number::text,status,facts FROM commerce_sales_documents WHERE tenant_id=$1 AND company_id=$2 AND id=$3 AND kind=$4", &[&t,&co,&id,&k]).await?;
-    r.as_ref().map(|r| row(r, k)).transpose()
+    r.as_ref().map(|r| row(r, k, co)).transpose()
 }
 pub(crate) async fn list(
     c: &dyn OperationClient,
     t: i64,
-    co: i64,
+    companies: &[i64],
     k: &str,
     q: &str,
     status: &str,
     limit: i64,
     offset: i64,
 ) -> Result<Vec<Record>> {
+    if companies.is_empty() {
+        return Ok(Vec::new());
+    }
+    if companies.iter().any(|company| *company < 1) {
+        return Err(bilibi_database::Error::NotFound);
+    }
     let query = format!("%{}%", q.replace('%', "\\%").replace('_', "\\_"));
-    let rows = c.query("SELECT id,revision,number::text,status,facts FROM commerce_sales_documents WHERE tenant_id=$1 AND company_id=$2 AND kind=$3 AND ($4='' OR status=$4) AND (number::text ILIKE $5 OR facts->>'customer_code' ILIKE $5) ORDER BY id DESC LIMIT $6 OFFSET $7",&[&t,&co,&k,&status,&query,&limit,&offset]).await?;
-    rows.iter().map(|r| row(r, k)).collect()
+    let rows = c.query("SELECT id,revision,number::text,status,facts,company_id FROM commerce_sales_documents WHERE tenant_id=$1 AND company_id = ANY($2) AND company_id > 0 AND kind=$3 AND ($4='' OR status=$4) AND (number::text ILIKE $5 OR facts->>'customer_code' ILIKE $5) ORDER BY id DESC LIMIT $6 OFFSET $7",&[&t,&companies,&k,&status,&query,&limit,&offset]).await?;
+    rows.iter()
+        .map(|r| {
+            let company: i64 = r.try_get(5)?;
+            row(r, k, company)
+        })
+        .collect()
 }
 pub(crate) async fn history(
     c: &dyn OperationClient,
@@ -60,6 +78,9 @@ pub(crate) async fn apply(
     reason: &str,
     quotation: Option<i64>,
 ) -> Result<Record> {
+    if co < 1 {
+        return Err(bilibi_database::Error::NotFound);
+    }
     let t = scope.tenant();
     let user = scope.user();
     let impersonator = scope.impersonator().map(|operator| operator.user());
@@ -72,7 +93,7 @@ pub(crate) async fn apply(
         } else {
             sql.query_one("INSERT INTO commerce_sales_documents(tenant_id,company_id,kind,number,status,quotation_id,facts) SELECT $1,$2,$3,COALESCE(MAX(number),0)+1,$4,$5,$6 FROM commerce_sales_documents WHERE tenant_id=$1 AND company_id=$2 AND kind=$3 RETURNING id,revision,number::text,status,facts",&[&t,&co,&kind,&target,&quotation,&facts]).await?
         };
-        let saved=row(&r,&kind)?;
+        let saved=row(&r,&kind,co)?;
         let mut changes=vec![Change{kind:format!("commerce.sales.{kind}"),id:saved.id,old:old.as_ref().map_or(json!({}),Record::snapshot),new:saved.snapshot()}];
         {
             let from=old.as_ref().map(|r|r.status.clone());
@@ -85,12 +106,18 @@ pub(crate) async fn apply(
 pub(crate) async fn count(
     c: &dyn OperationClient,
     t: i64,
-    co: i64,
+    companies: &[i64],
     k: &str,
     q: &str,
     status: &str,
 ) -> Result<i64> {
+    if companies.is_empty() {
+        return Ok(0);
+    }
+    if companies.iter().any(|company| *company < 1) {
+        return Err(bilibi_database::Error::NotFound);
+    }
     let query = format!("%{}%", q.replace('%', "\\%").replace('_', "\\_"));
-    let row = c.query_opt("SELECT COUNT(*) FROM commerce_sales_documents WHERE tenant_id=$1 AND company_id=$2 AND kind=$3 AND ($4='' OR status=$4) AND (number::text ILIKE $5 OR facts->>'customer_code' ILIKE $5)",&[&t,&co,&k,&status,&query]).await?;
+    let row = c.query_opt("SELECT COUNT(*) FROM commerce_sales_documents WHERE tenant_id=$1 AND company_id = ANY($2) AND company_id > 0 AND kind=$3 AND ($4='' OR status=$4) AND (number::text ILIKE $5 OR facts->>'customer_code' ILIKE $5)",&[&t,&companies,&k,&status,&query]).await?;
     Ok(row.ok_or(bilibi_database::Error::Internal)?.try_get(0)?)
 }

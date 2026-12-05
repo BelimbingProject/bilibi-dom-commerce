@@ -81,24 +81,27 @@ fn render(t: &impl Template) -> Result<Html> {
 }
 static SPEC: LazyLock<Arc<ListSpec>> = LazyLock::new(|| {
     ListSpec {
-        filters: BTreeMap::from([(
-            "status".into(),
-            Filter::one_of(
-                &[
+        filters: BTreeMap::from([
+            (
+                "status".into(),
+                Filter::one_of(
+                    &[
+                        "",
+                        "draft",
+                        "sent",
+                        "accepted",
+                        "rejected",
+                        "expired",
+                        "shipped",
+                        "delivered",
+                        "confirmed",
+                        "cancelled",
+                    ],
                     "",
-                    "draft",
-                    "sent",
-                    "accepted",
-                    "rejected",
-                    "expired",
-                    "shipped",
-                    "delivered",
-                    "confirmed",
-                    "cancelled",
-                ],
-                "",
+                ),
             ),
-        )]),
+            ("company".into(), Filter::string("")),
+        ]),
         ..ListSpec::default()
     }
     .shared()
@@ -169,6 +172,10 @@ struct State {
     pending: Option<(String, String, Value)>,
     redirect: Option<String>,
     total: u64,
+    /// Companies the actor's role may read. Never includes company 0.
+    companies: Vec<crate::companies::Company>,
+    /// The request named `company`, including an explicit empty value.
+    company_touched: bool,
 }
 impl State {
     fn new(
@@ -182,6 +189,7 @@ impl State {
         let id = params::positive_id(params.get("id").map(String::as_str));
         let cols = if k == "delivery" {
             vec![
+                ("company", "Company"),
                 ("code", "Number"),
                 ("customer", "Customer"),
                 ("order", "Sales order"),
@@ -189,6 +197,7 @@ impl State {
             ]
         } else {
             vec![
+                ("company", "Company"),
                 ("code", "Number"),
                 ("customer", "Customer"),
                 ("total", "Total"),
@@ -212,6 +221,8 @@ impl State {
             id,
             framed,
             list: list(q)?,
+            companies: Vec::new(),
+            company_touched: q.contains_key("company"),
             columns: PageColumns::mount(
                 p.views.clone(),
                 &format!("commerce-{k}"),
@@ -262,12 +273,44 @@ impl State {
             },
         )
     }
+    /// Companies the list query should read. Empty means the role allows none.
+    fn listed_companies(&self) -> Vec<i64> {
+        let selected = self
+            .list
+            .filters
+            .get("company")
+            .and_then(|value| value.parse::<i64>().ok())
+            .filter(|id| *id > 0 && self.companies.iter().any(|company| company.id == *id));
+        match selected {
+            Some(id) => vec![id],
+            None => self
+                .companies
+                .iter()
+                .map(|company| company.id)
+                .filter(|id| *id > 0)
+                .collect(),
+        }
+    }
+    /// The company a new document is written for: the form, then the filter.
+    fn writing_company(&self, scope: &Scope) -> Option<i64> {
+        let allowed = |id: i64| id > 0 && self.companies.iter().any(|company| company.id == id);
+        self.form
+            .get("company_id")
+            .and_then(|value| value.parse().ok())
+            .filter(|id| allowed(*id))
+            .or_else(|| current_company(scope).filter(|id| allowed(*id)))
+            .or_else(|| {
+                self.list
+                    .filters
+                    .get("company")
+                    .and_then(|value| value.parse().ok())
+                    .filter(|id| allowed(*id))
+            })
+    }
     async fn load(&mut self, db: &mut Db, s: &Scope) -> Result<()> {
-        let company = s.current_company().map_or(0, |c| c.get());
         let c = db.get().await?;
-        crate::authorize(&**c, s, company, VIEW).await?;
-        self.manage = crate::authorize(&**c, s, company, MANAGE).await.is_ok();
-        self.confirm = crate::authorize(&**c, s, company, CONFIRM).await.is_ok();
+        self.companies = crate::companies::allowed(&**c, s, VIEW).await?;
+        let allowed: Vec<i64> = self.companies.iter().map(|company| company.id).collect();
         let locale = self.locales.resolve(&**c, s, None).await?.locale;
         self.display = self.display_policy.display(&**c, s, None, locale).await?;
         self.currency_choices = self.currencies.choices(&**c, s).await?;
@@ -276,17 +319,54 @@ impl State {
             self.columns_open = true;
         }
         self.columns.refresh_views(db, s).await?;
+        let company = if let Some(id) = self.id {
+            Some(
+                crate::companies::document_company(&**c, s.tenant(), self.kind, id, &allowed)
+                    .await?
+                    .ok_or(Error::NotFound)?,
+            )
+        } else {
+            let raw = self
+                .list
+                .filters
+                .get("company")
+                .map(String::as_str)
+                .unwrap_or("");
+            let selected = crate::companies::pick_company(
+                self.company_touched,
+                raw,
+                current_company(s),
+                &allowed,
+            );
+            self.list.filters.insert(
+                "company".into(),
+                selected.map(|id| id.to_string()).unwrap_or_default(),
+            );
+            self.company_touched = true;
+            selected.filter(|id| *id > 0)
+        };
+        let grant_company = company.filter(|id| *id > 0);
+        self.manage = match grant_company {
+            Some(id) => crate::companies::holds(&**c, s, id, MANAGE).await.is_ok(),
+            None => false,
+        };
+        self.confirm = match grant_company {
+            Some(id) => crate::companies::holds(&**c, s, id, CONFIRM).await.is_ok(),
+            None => false,
+        };
         if let Some(id) = self.id {
+            let company = company.ok_or(Error::NotFound)?;
             self.record = Some(self.sales.get(db, s, company, self.kind, id).await?);
             self.history = self.sales.history(db, s, company, id).await?;
         } else {
+            let listed = self.listed_companies();
             let status = self.list.filters.get("status").cloned().unwrap_or_default();
             self.rows = self
                 .sales
                 .list(
                     db,
                     s,
-                    company,
+                    &listed,
                     self.kind,
                     &self.list.search,
                     &status,
@@ -298,7 +378,7 @@ impl State {
             self.total = crate::store::count(
                 &**c,
                 s.tenant(),
-                company,
+                &listed,
                 self.kind,
                 &self.list.search,
                 &status,
@@ -313,7 +393,7 @@ impl State {
                     .list(
                         db,
                         s,
-                        company,
+                        &listed,
                         self.kind,
                         &self.list.search,
                         &status,
@@ -331,6 +411,11 @@ impl State {
                 )
                 .await?;
         }
+        if self.editing && !self.form.contains_key("company_id") {
+            if let Some(id) = self.writing_company(s) {
+                self.form.insert("company_id".into(), id.to_string());
+            }
+        }
         if self.kind == "delivery" && self.editing && self.source_requested && self.source.is_none()
         {
             self.source_requested = false;
@@ -339,22 +424,24 @@ impl State {
                 .get("order_number")
                 .and_then(|v| v.parse::<i64>().ok())
             {
-                let c = db.get().await?;
-                let row=c.query_opt("SELECT id FROM commerce_sales_documents WHERE tenant_id=$1 AND company_id=$2 AND kind='order' AND number=$3 AND status='confirmed'", &[&s.tenant(),&company,&number]).await?;
-                if let Some(row) = row {
-                    let record = self.sales.get(db, s, company, "order", row.get(0)).await?;
-                    let lines = record.facts["lines"].as_array().ok_or(Error::Internal)?;
-                    self.line_count = lines.len();
-                    for (i, line) in lines.iter().enumerate() {
-                        self.form.insert(
-                            format!("line_{i}_quantity"),
-                            text(line, "available").to_owned(),
-                        );
+                if let Some(company) = self.writing_company(s) {
+                    let c = db.get().await?;
+                    let row=c.query_opt("SELECT id FROM commerce_sales_documents WHERE tenant_id=$1 AND company_id=$2 AND kind='order' AND number=$3 AND status='confirmed'", &[&s.tenant(),&company,&number]).await?;
+                    if let Some(row) = row {
+                        let record = self.sales.get(db, s, company, "order", row.get(0)).await?;
+                        let lines = record.facts["lines"].as_array().ok_or(Error::Internal)?;
+                        self.line_count = lines.len();
+                        for (i, line) in lines.iter().enumerate() {
+                            self.form.insert(
+                                format!("line_{i}_quantity"),
+                                text(line, "available").to_owned(),
+                            );
+                        }
+                        self.source = Some(record);
+                    } else {
+                        self.flash =
+                            Some((StatusKind::Error, "Choose a confirmed sales order.".into()));
                     }
-                    self.source = Some(record);
-                } else {
-                    self.flash =
-                        Some((StatusKind::Error, "Choose a confirmed sales order.".into()));
                 }
             }
         }
@@ -385,6 +472,9 @@ impl State {
         if !self.editing || self.kind == "delivery" {
             return Ok(());
         }
+        let Some(company) = self.writing_company(scope) else {
+            return Ok(());
+        };
         for i in 0..self.line_count {
             let key = format!("line_{i}_product");
             let query = self
@@ -423,14 +513,7 @@ impl State {
                     let currency = self.form.get("currency_code").cloned().unwrap_or_default();
                     let price = if let Some(on) = on.filter(|_| !currency.is_empty()) {
                         self.products
-                            .price(
-                                &**c,
-                                scope,
-                                id,
-                                scope.current_company().map_or(0, |c| c.get()),
-                                &currency,
-                                on,
-                            )
+                            .price(&**c, scope, id, company, &currency, on)
                             .await?
                     } else {
                         None
@@ -475,9 +558,21 @@ impl State {
             .value(self.form.get(key).cloned().unwrap_or_default())
             .errors(self.errors.get(key).cloned().unwrap_or_default())
     }
+    fn company_field(&self) -> Field {
+        self.field("company_id", "Company")
+            .kind(InputKind::Select)
+            .options(
+                self.companies
+                    .iter()
+                    .filter(|company| company.id > 0)
+                    .map(|company| Choice::new(&company.name, company.id.to_string()))
+                    .collect(),
+            )
+    }
     fn fields(&self) -> Vec<Field> {
         if self.kind == "delivery" {
             return vec![
+                self.company_field(),
                 self.field("order_number", "Sales order number")
                     .required()
                     .hint("Load the lines to choose full or partial quantities."),
@@ -503,6 +598,7 @@ impl State {
             customer_code = customer_code.required();
         }
         let mut fields = vec![
+            self.company_field(),
             self.field("price_on", "Pricing date")
                 .kind(InputKind::Date)
                 .hint("Use selling prices effective on this date."),
@@ -564,7 +660,10 @@ impl State {
             .collect()
     }
     fn input(&self, s: &Scope) -> Value {
-        let mut v = json!({"company_id":s.current_company().map_or(0,|c|c.get())});
+        let Some(company) = self.writing_company(s) else {
+            return json!({});
+        };
+        let mut v = json!({ "company_id": company });
         for (k, val) in &self.form {
             if !k.starts_with("line_") && !val.is_empty() {
                 v[k] = json!(val);
@@ -692,14 +791,11 @@ impl State {
     ) -> Result<()> {
         let event = text(v, "type");
         if event.starts_with("pick_product_") || event.starts_with("clear_product_") {
+            let Some(company) = self.writing_company(scope) else {
+                return Ok(());
+            };
             let c = db.get().await?;
-            crate::authorize(
-                &**c,
-                scope,
-                scope.current_company().map_or(0, |c| c.get()),
-                MANAGE,
-            )
-            .await?;
+            crate::companies::holds(&**c, scope, company, MANAGE).await?;
             let index = event
                 .rsplit('_')
                 .next()
@@ -728,10 +824,13 @@ impl State {
             return Ok(());
         }
         match event {
-            "filters" => self.list.apply_filters(
-                &params::form_values_checked(v, "filters", params::FIELD_LIMIT)
-                    .map_err(bilibi_database::Error::refused)?,
-            ),
+            "filters" => {
+                self.company_touched = true;
+                self.list.apply_filters(
+                    &params::form_values_checked(v, "filters", params::FIELD_LIMIT)
+                        .map_err(bilibi_database::Error::refused)?,
+                );
+            }
             "page" => self.list.put_page(Some(text(v, "page"))),
             "grid" => {
                 let query = self.list.to_params();
@@ -800,10 +899,10 @@ impl State {
                     .await?;
             }
             "quotation_transition" | "order_transition" | "delivery_transition" => {
-                if let Some(record) = &self.record {
+                if let Some(record) = self.record.as_ref().filter(|record| record.company_id > 0) {
                     let status = text(v, "form[status]");
                     let reason = text(v, "form[reason]");
-                    let input = json!({"company_id":scope.current_company().map_or(0,|c|c.get()),"id":record.id,"revision":record.revision,"status":status,"reason":reason});
+                    let input = json!({"company_id":record.company_id,"id":record.id,"revision":record.revision,"status":status,"reason":reason});
                     let key = if self.kind == "quotation" {
                         "commerce.sales.quotation.transition"
                     } else if self.kind == "delivery" {
@@ -995,17 +1094,25 @@ impl State {
                 .rows
                 .iter()
                 .map(|r| {
-                    let mut row = FlexRow::new(r.id.to_string()).slot(
-                        "code",
-                        render(&RecordLink {
-                            workspace: self.framed,
-                            kind: crate::MODULE,
-                            record_id: &r.id.to_string(),
-                            href: &format!("{}/{}", path(self.kind), r.id),
-                            class: "",
-                            body: Html::text(&r.code),
-                        })?,
-                    );
+                    let company_name = self
+                        .companies
+                        .iter()
+                        .find(|company| company.id == r.company_id)
+                        .map(|company| company.name.as_str())
+                        .unwrap_or("");
+                    let mut row = FlexRow::new(r.id.to_string())
+                        .slot("company", Html::text(company_name))
+                        .slot(
+                            "code",
+                            render(&RecordLink {
+                                workspace: self.framed,
+                                kind: crate::MODULE,
+                                record_id: &r.id.to_string(),
+                                href: &format!("{}/{}", path(self.kind), r.id),
+                                class: "",
+                                body: Html::text(&r.code),
+                            })?,
+                        );
                     for (key, value) in [
                         ("order", text(&r.facts, "order_number")),
                         ("currency_code", text(&r.facts, "currency_code")),
@@ -1058,6 +1165,20 @@ impl State {
             } else {
                 &["", "draft", "confirmed", "cancelled"]
             };
+            let mut company_choices = vec![Choice::new("All", "")];
+            company_choices.extend(
+                self.companies
+                    .iter()
+                    .filter(|company| company.id > 0)
+                    .map(|company| Choice::new(&company.name, company.id.to_string())),
+            );
+            controls.push(ToolbarControl::select(
+                "commerce-company",
+                "company",
+                "Company",
+                self.list.filters.get("company").map_or("", String::as_str),
+                company_choices,
+            ));
             controls.push(ToolbarControl::select(
                 "commerce-status",
                 "status",
@@ -1206,6 +1327,7 @@ impl LiveState<Scope, Error> for State {
         Box::pin(async move {
             match &r.input {
                 LiveInput::Params(q) => {
+                    self.company_touched = q.contains_key("company");
                     self.list = list(q)?;
                     self.column_params = (*q).clone();
                     self.columns_open = false;
@@ -1296,6 +1418,14 @@ fn posted(v: &Value) -> HashMap<String, String> {
 bilibi_ui::record_fields! { "commerce/sales", mod document_fields {
  PRICE_ON:bilibi_ui::RecordField::new("price_on","Pricing date",bilibi_ui::RecordFieldType::Date),ORDER:bilibi_ui::RecordField::new("order_number","Sales order number",bilibi_ui::RecordFieldType::String),CODE:bilibi_ui::RecordField::new("code","Number",bilibi_ui::RecordFieldType::String),CUSTOMER:bilibi_ui::RecordField::new("customer_code","Customer code",bilibi_ui::RecordFieldType::String).slot("customer"),CURRENCY:bilibi_ui::RecordField::new("currency_code","Currency",bilibi_ui::RecordFieldType::String),REFERENCE:bilibi_ui::RecordField::new("reference","Reference",bilibi_ui::RecordFieldType::String),EXPIRY:bilibi_ui::RecordField::new("valid_until","Valid until",bilibi_ui::RecordFieldType::Date),NET:bilibi_ui::RecordField::new("subtotal","Subtotal",bilibi_ui::RecordFieldType::Decimal),TAX:bilibi_ui::RecordField::new("tax_total","Tax",bilibi_ui::RecordFieldType::Decimal),TOTAL:bilibi_ui::RecordField::new("total","Total",bilibi_ui::RecordFieldType::Decimal),STATUS:bilibi_ui::RecordField::new("status","Status",bilibi_ui::RecordFieldType::String)
 }}
+
+/// The session's current company. A missing desk is not company 0.
+fn current_company(scope: &Scope) -> Option<i64> {
+    scope
+        .current_company()
+        .map(|company| company.get())
+        .filter(|id| *id > 0)
+}
 
 fn review_refusal(review: &Value) -> String {
     let messages = review["results"]
