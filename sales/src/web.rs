@@ -479,6 +479,7 @@ impl State {
         if self.kind == "delivery" {
             return vec![
                 self.field("order_number", "Sales order number")
+                    .required()
                     .hint("Load the lines to choose full or partial quantities."),
                 self.field("reference", "Reference"),
                 self.field("ship_to", "Ship-to address")
@@ -486,23 +487,33 @@ impl State {
                     .hint("This address is printed on the delivery order."),
             ];
         }
+        let mut customer_kind = self
+            .field("customer_kind", "Customer type")
+            .kind(InputKind::Select)
+            .options(vec![
+                Choice::new("Company", "company"),
+                Choice::new("Person", "person"),
+            ]);
+        let mut customer_code = self
+            .field("customer_code", "Customer code")
+            .hint("Use the code from Core Companies or Contacts.");
+        // An order may take its customer from an accepted quotation. A quotation always names one.
+        if self.kind == "quotation" {
+            customer_kind = customer_kind.required();
+            customer_code = customer_code.required();
+        }
         let mut fields = vec![
             self.field("price_on", "Pricing date")
                 .kind(InputKind::Date)
                 .hint("Use selling prices effective on this date."),
-            self.field("customer_kind", "Customer type")
-                .kind(InputKind::Select)
-                .options(vec![
-                    Choice::new("Company", "company"),
-                    Choice::new("Person", "person"),
-                ]),
-            self.field("customer_code", "Customer code")
-                .hint("Use the code from Core Companies or Contacts."),
+            customer_kind,
+            customer_code,
             self.field("reference", "Reference"),
         ];
         if self.kind == "quotation" {
             fields.push(
                 self.field("valid_until", "Valid until")
+                    .required()
                     .kind(InputKind::Date),
             );
         }
@@ -1092,6 +1103,7 @@ impl State {
         let action_fields = vec![
             Field::in_form("form", "status")
                 .label("New status")
+                .required()
                 .kind(InputKind::Select)
                 .options(action_options.iter().map(|s| Choice::new(*s, *s)).collect()),
             Field::in_form("form", "reason")
