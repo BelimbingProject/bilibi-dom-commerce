@@ -760,11 +760,13 @@ pub(crate) async fn prepare(
             p.shipping = shipping::merge(&json!({}), patch)?;
         }
     }
-    if let Some(raw_custom) = v.get("custom") {
-        let patch = custom::parse_pairs(raw_custom)?;
-        p.custom_fields =
-            custom::validate_and_merge(custom_fields, sql, tx, scope, kind, &patch, &Map::new())
-                .await?;
-    }
+    let patch = v
+        .get("custom")
+        .map(custom::parse_pairs)
+        .transpose()?
+        .unwrap_or_default();
+    p.custom_fields =
+        custom::validate_and_merge(custom_fields, sql, tx, scope, kind, &patch, &Map::new())
+            .await?;
     Ok(p)
 }

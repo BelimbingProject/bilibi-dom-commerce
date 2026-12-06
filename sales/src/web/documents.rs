@@ -341,7 +341,11 @@ impl DocState {
             None => false,
         };
 
-        let term_company = grant_company.or_else(|| self.writing_company(s));
+        let term_company = if self.editing {
+            self.writing_company(s).or(grant_company)
+        } else {
+            grant_company.or_else(|| self.writing_company(s))
+        };
         if let Some(co) = term_company {
             if matches!(self.kind, "quotation" | "order") {
                 self.incoterms = catalog::list_incoterms(&**c, s.tenant(), co, false).await?;

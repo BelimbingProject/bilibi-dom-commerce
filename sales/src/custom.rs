@@ -160,9 +160,6 @@ pub(crate) async fn validate_and_merge(
             "Custom fields are only supported on quotations and sales orders.",
         ));
     };
-    if patch.is_empty() {
-        return Ok(Value::Object(current.clone()));
-    }
     let checked = match tx {
         Some(tx) => {
             fields
