@@ -21,7 +21,7 @@ impl DocState {
         let mut v = json!({ "company_id": company });
         let mut shipping_patch = serde_json::Map::new();
         for (k, val) in &self.form {
-            if k.starts_with("line_") || k.starts_with("cf_") || val.is_empty() {
+            if k == "company_id" || k.starts_with("line_") || k.starts_with("cf_") || val.is_empty() {
                 continue;
             }
             if let Some(ship_key) = k.strip_prefix("ship_") {
@@ -509,16 +509,16 @@ impl DocState {
                 } else if idx < lines.len() {
                     lines[idx] = line;
                 }
-                let (ev, contract) = if self.kind == "quotation" {
-                    ("update_quotation", "commerce.sales.quotation.update")
+                let contract = if self.kind == "quotation" {
+                    "commerce.sales.quotation.update"
                 } else {
-                    ("update_order", "commerce.sales.order.update")
+                    "commerce.sales.order.update"
                 };
                 let call = Call {
                     scope,
                     credential,
                     service: PAGES,
-                    event: ev,
+                    event: "save_draft_line",
                     contract,
                 };
                 let input = json!({
@@ -562,16 +562,16 @@ impl DocState {
                     return Ok(());
                 }
                 lines.remove(idx);
-                let (ev, contract) = if self.kind == "quotation" {
-                    ("update_quotation", "commerce.sales.quotation.update")
+                let contract = if self.kind == "quotation" {
+                    "commerce.sales.quotation.update"
                 } else {
-                    ("update_order", "commerce.sales.order.update")
+                    "commerce.sales.order.update"
                 };
                 let call = Call {
                     scope,
                     credential,
                     service: PAGES,
-                    event: ev,
+                    event: "remove_line",
                     contract,
                 };
                 let input = json!({
