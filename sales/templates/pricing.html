@@ -1,0 +1,35 @@
+{% import "components.html" as ui %}
+{% import "forms.html" as forms %}
+{% import "feedback.html" as feedback %}
+<div data-shared-ui>
+{% call feedback::flash_group(messages=flash) %}{% endcall %}
+{% call ui::page(id="commerce-pricing", variant=bilibi_ui::PageVariant::List) %}
+{% call ui::header() %}Customer prices{% endcall %}
+{{ tabs }}
+{% if manage %}{% call ui::create_button(noun=noun, event="new", button_type="button") %}{% endcall %}{% endif %}
+{{ toolbar }}{{ body }}
+{% if editing %}
+{% call ui::card(id="pricing-editor", title=form_title) %}
+{% for error in errors %}{% call feedback::alert(kind=bilibi_ui::StatusKind::Error) %}{{ error }}{% endcall %}{% endfor %}
+{% call forms::form(id="pricing-form", event="draft", change=true, submit_event=form_event) %}
+{% if show_picker %}{{ picker }}{% endif %}
+{% if let Some(combo) = currency %}{% call forms::combobox(combo=combo) %}{% endcall %}{% endif %}
+{% call forms::field_row(fields=fields) %}{% endcall %}
+{% call ui::button(button_type="submit", variant=bilibi_ui::ButtonVariant::Primary) %}Save{% endcall %}
+{% call ui::button(event="close", button_type="button") %}Cancel{% endcall %}
+{% endcall %}
+{% endcall %}
+{% endif %}
+{% if show_members %}
+{% call ui::card(id="group-members-card", title=members_title) %}
+{{ members_table }}
+{% if manage %}
+{% call forms::form(id="member-form", event="assign_group_member") %}
+{% call forms::field_row(fields=member_fields) %}{% endcall %}
+{% call ui::button(button_type="submit", variant=bilibi_ui::ButtonVariant::Primary) %}Add customer{% endcall %}
+{% endcall %}
+{% endif %}
+{% endcall %}
+{% endif %}
+{% endcall %}
+</div>

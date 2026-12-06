@@ -9,6 +9,7 @@ struct Owner(&'static str);
 static DELIVERY: Owner = Owner("delivery");
 static QUOTATION: Owner = Owner("quotation");
 static ORDER: Owner = Owner("order");
+static RETURN: Owner = Owner("return");
 impl RecordOwner for Owner {
     fn authorize<'a>(
         &'a self,
@@ -20,7 +21,12 @@ impl RecordOwner for Owner {
             let Some(id) = id.parse::<i64>().ok().filter(|id| *id > 0) else {
                 return Ok(Access::NotFound);
             };
-            let row = client.query_opt("SELECT company_id FROM commerce_sales_documents WHERE tenant_id=$1 AND id=$2 AND kind=$3", &[&scope.tenant(), &id, &self.0]).await?;
+            let row = client
+                .query_opt(
+                    "SELECT company_id FROM commerce_sales_documents WHERE tenant_id=$1 AND id=$2 AND kind=$3",
+                    &[&scope.tenant(), &id, &self.0],
+                )
+                .await?;
             let Some(row) = row else {
                 return Ok(Access::NotFound);
             };
@@ -63,20 +69,66 @@ bilibi_records::declare!(
     RecordKind::new("commerce.sales.order", "commerce_sales_orders", &ORDER)
         .page("/commerce/sales-orders/{id}")
 );
+bilibi_records::declare!(
+    "commerce/sales",
+    RecordKind::new("commerce.sales.return", "commerce_sales_returns", &RETURN)
+        .page("/commerce/sales-returns/{id}")
+);
 
-// Grid sources expose only records in the reader's staff desks; the owner
-// rechecks the capability and live company before resolving each reference.
-const FIELDS: &[Field] = &[
+const DOC_FIELDS: &[Field] = &[
+    Field::new("id", "ID", FieldType::Integer),
+    Field::new("code", "Number or code", FieldType::String),
+    Field::new("custom_fields", "Custom fields", FieldType::String).hidden(),
+];
+const PLAIN_FIELDS: &[Field] = &[
     Field::new("id", "ID", FieldType::Integer),
     Field::new("code", "Number or code", FieldType::String),
 ];
+
 static GRID: GridContribution = GridContribution {
     tables: &[
-        TableDecl::new("commerce_sales_quotations", "Quotations", VIEW, Source::tenant("SELECT id, number::text AS code FROM commerce_sales_documents WHERE tenant_id=$1 AND kind='quotation' AND company_id IN (SELECT d.company_id FROM user_desks d JOIN users u ON u.tenant_id=d.tenant_id AND u.person_id=d.person_id AND u.kind='staff' AND u.deleted_at IS NULL WHERE d.tenant_id=$1 AND u.id=$2)"), "id", FIELDS).label_field("code").record_types(&["commerce.sales.quotation"]),
-        TableDecl::new("commerce_sales_orders", "Sales orders", VIEW, Source::tenant("SELECT id, number::text AS code FROM commerce_sales_documents WHERE tenant_id=$1 AND kind='order' AND ($2::bigint=0 OR company_id IN (SELECT d.company_id FROM user_desks d JOIN users u ON u.tenant_id=d.tenant_id AND u.person_id=d.person_id AND u.kind='staff' AND u.deleted_at IS NULL WHERE d.tenant_id=$1 AND u.id=$2))"), "id", FIELDS).label_field("code").record_types(&["commerce.sales.order"]),
-        TableDecl::new("commerce_sales_deliveries", "Delivery orders", VIEW, Source::tenant("SELECT id, number::text AS code FROM commerce_sales_documents WHERE tenant_id=$1 AND kind='delivery' AND company_id IN (SELECT d.company_id FROM user_desks d JOIN users u ON u.tenant_id=d.tenant_id AND u.person_id=d.person_id AND u.kind='staff' AND u.deleted_at IS NULL WHERE d.tenant_id=$1 AND u.id=$2)"), "id", FIELDS).label_field("code").record_types(&["commerce.sales.delivery"]),
+        TableDecl::new(
+            "commerce_sales_quotations",
+            "Quotations",
+            VIEW,
+            Source::tenant("SELECT id, number::text AS code, custom_fields FROM commerce_sales_documents WHERE tenant_id=$1 AND kind='quotation' AND ($2::bigint=0 OR company_id IN (SELECT d.company_id FROM user_desks d JOIN users u ON u.tenant_id=d.tenant_id AND u.person_id=d.person_id AND u.kind='staff' AND u.deleted_at IS NULL WHERE d.tenant_id=$1 AND u.id=$2))"),
+            "id",
+            DOC_FIELDS,
+        )
+        .label_field("code")
+        .record_types(&["commerce.sales.quotation"]),
+        TableDecl::new(
+            "commerce_sales_orders",
+            "Sales orders",
+            VIEW,
+            Source::tenant("SELECT id, number::text AS code, custom_fields FROM commerce_sales_documents WHERE tenant_id=$1 AND kind='order' AND ($2::bigint=0 OR company_id IN (SELECT d.company_id FROM user_desks d JOIN users u ON u.tenant_id=d.tenant_id AND u.person_id=d.person_id AND u.kind='staff' AND u.deleted_at IS NULL WHERE d.tenant_id=$1 AND u.id=$2))"),
+            "id",
+            DOC_FIELDS,
+        )
+        .label_field("code")
+        .record_types(&["commerce.sales.order"]),
+        TableDecl::new(
+            "commerce_sales_deliveries",
+            "Delivery orders",
+            VIEW,
+            Source::tenant("SELECT id, number::text AS code FROM commerce_sales_documents WHERE tenant_id=$1 AND kind='delivery' AND ($2::bigint=0 OR company_id IN (SELECT d.company_id FROM user_desks d JOIN users u ON u.tenant_id=d.tenant_id AND u.person_id=d.person_id AND u.kind='staff' AND u.deleted_at IS NULL WHERE d.tenant_id=$1 AND u.id=$2))"),
+            "id",
+            PLAIN_FIELDS,
+        )
+        .label_field("code")
+        .record_types(&["commerce.sales.delivery"]),
+        TableDecl::new(
+            "commerce_sales_returns",
+            "Sales returns",
+            VIEW,
+            Source::tenant("SELECT id, number::text AS code FROM commerce_sales_documents WHERE tenant_id=$1 AND kind='return' AND ($2::bigint=0 OR company_id IN (SELECT d.company_id FROM user_desks d JOIN users u ON u.tenant_id=d.tenant_id AND u.person_id=d.person_id AND u.kind='staff' AND u.deleted_at IS NULL WHERE d.tenant_id=$1 AND u.id=$2))"),
+            "id",
+            PLAIN_FIELDS,
+        )
+        .label_field("code")
+        .record_types(&["commerce.sales.return"]),
     ],
     record_fields: &[],
-    links: &[]
+    links: &[],
 };
 bilibi_grid::contribute!("commerce/sales", "commerce/sales.records", &GRID);

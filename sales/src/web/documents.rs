@@ -1,0 +1,735 @@
+//! List, create and detail live state for quotations, sales orders, delivery orders and sales returns.
+use super::{
+    current_company, custom_ui, documents_view, kind_from_op, render, title_for_kind, Pages,
+};
+use crate::{
+    catalog::{self, Incoterm, PaymentTerm},
+    custom,
+    prepare::text,
+    Record, Sales, CONFIRM, MANAGE, VIEW,
+};
+use bilibi_agent_api::page::PageContracts;
+use bilibi_custom_fields::{CustomFields, Definition};
+use bilibi_database::{Db, Error, Result};
+use bilibi_datetime::{DisplayContext, DisplayPolicy};
+use bilibi_grid::PageColumns;
+use bilibi_tenancy::Scope;
+use bilibi_ui::{
+    page::{LiveBody, LiveFuture, LiveInput, LiveRequest, LiveState},
+    *,
+};
+use rust_decimal::Decimal;
+use serde_json::{json, Value};
+use std::{
+    collections::{BTreeMap, HashMap},
+    str::FromStr,
+    sync::{Arc, LazyLock},
+};
+
+static SPEC: LazyLock<Arc<ListSpec>> = LazyLock::new(|| {
+    ListSpec {
+        filters: BTreeMap::from([
+            (
+                "status".into(),
+                Filter::one_of(
+                    &[
+                        "",
+                        "draft",
+                        "sent",
+                        "accepted",
+                        "rejected",
+                        "expired",
+                        "shipped",
+                        "delivered",
+                        "received",
+                        "confirmed",
+                        "cancelled",
+                    ],
+                    "",
+                ),
+            ),
+            ("company".into(), Filter::string("")),
+        ]),
+        ..ListSpec::default()
+    }
+    .shared()
+    .expect("sales list spec")
+});
+
+fn list(q: &HashMap<String, String>) -> Result<ListState> {
+    ListState::parse(q, SPEC.clone()).map_err(|_| Error::Invalid)
+}
+
+pub(super) fn grid_table(kind: &str) -> &'static str {
+    match kind {
+        "quotation" => "commerce_sales_quotations",
+        "delivery" => "commerce_sales_deliveries",
+        "return" => "commerce_sales_returns",
+        _ => "commerce_sales_orders",
+    }
+}
+
+pub(super) struct DocState {
+    pub(super) sales: Arc<Sales>,
+    pub(super) currencies: Arc<bilibi_currency::Currencies>,
+    pub(super) products: Arc<bilibi_product::Products>,
+    pub(super) records: Arc<bilibi_records::Records>,
+    pub(super) parties: Arc<bilibi_tenancy::PartyProofs>,
+    pub(super) custom_fields: Arc<CustomFields>,
+    pub(super) dropped: Option<String>,
+    pub(super) contracts: Arc<PageContracts>,
+    pub(super) currency_choices: Vec<Choice>,
+    pub(super) incoterm_choices: Vec<Choice>,
+    pub(super) payment_term_choices: Vec<Choice>,
+    pub(super) incoterms: Vec<Incoterm>,
+    pub(super) payment_terms: Vec<PaymentTerm>,
+    pub(super) custom_defs: Vec<Definition>,
+    pub(super) create_custom_html: Vec<Html>,
+    pub(super) detail_custom_facts: Vec<(String, String, Html)>,
+    pub(super) pickers: Vec<Html>,
+    pub(super) line_picker: Html,
+    pub(super) kind: &'static str,
+    pub(super) id: Option<i64>,
+    pub(super) framed: bool,
+    pub(super) list: ListState,
+    pub(super) columns: PageColumns,
+    pub(super) display_policy: Arc<DisplayPolicy>,
+    pub(super) locales: Arc<bilibi_locale::Locales>,
+    pub(super) display: DisplayContext,
+    pub(super) column_params: HashMap<String, String>,
+    pub(super) columns_open: bool,
+    pub(super) rows: Vec<Record>,
+    pub(super) record: Option<Record>,
+    pub(super) fully_delivered: bool,
+    pub(super) source: Option<Record>,
+    pub(super) source_requested: bool,
+    pub(super) history: Vec<Value>,
+    pub(super) manage: bool,
+    pub(super) confirm: bool,
+    pub(super) editing: bool,
+    /// When `Some(idx)` (or `Some(usize::MAX)` for new line) on a draft detail page, shows the line editor.
+    pub(super) editing_line: Option<usize>,
+    pub(super) line_form: HashMap<String, String>,
+    pub(super) line_errors: BTreeMap<String, Vec<String>>,
+    pub(super) form: HashMap<String, String>,
+    pub(super) line_count: usize,
+    pub(super) flash: Option<(StatusKind, String)>,
+    pub(super) errors: BTreeMap<String, Vec<String>>,
+    pub(super) statuses: CommitStates,
+    pub(super) custom_ref_queries: HashMap<String, String>,
+    pub(super) pending: Option<(String, String, Value)>,
+    pub(super) redirect: Option<String>,
+    pub(super) total: u64,
+    pub(super) companies: Vec<crate::companies::Company>,
+    pub(super) company_touched: bool,
+}
+
+impl DocState {
+    pub(super) fn new(
+        p: &Pages,
+        op: &str,
+        params: &HashMap<String, String>,
+        q: &HashMap<String, String>,
+        framed: bool,
+    ) -> Result<Self> {
+        let k = kind_from_op(op);
+        let id = params::positive_id(params.get("id").map(String::as_str));
+        let cols = if k == "delivery" {
+            vec![
+                ("company", "Company"),
+                ("code", "Number"),
+                ("customer", "Customer"),
+                ("order", "Sales order"),
+                ("status", "Status"),
+            ]
+        } else if k == "return" {
+            vec![
+                ("company", "Company"),
+                ("code", "Number"),
+                ("customer", "Customer"),
+                ("order", "Sales order"),
+                ("total", "Total"),
+                ("status", "Status"),
+            ]
+        } else {
+            vec![
+                ("company", "Company"),
+                ("code", "Number"),
+                ("customer", "Customer"),
+                ("total", "Total"),
+                ("status", "Status"),
+            ]
+        };
+        let preload_order = matches!(k, "delivery" | "return") && q.contains_key("order_number");
+        Ok(Self {
+            sales: p.sales.clone(),
+            currencies: p.currencies.clone(),
+            products: p.products.clone(),
+            records: p.records.clone(),
+            parties: p.parties.clone(),
+            custom_fields: p.custom_fields.clone(),
+            dropped: q
+                .get(bilibi_records::DROP_PARAM)
+                .filter(|_| id.is_none() && !matches!(k, "delivery" | "return"))
+                .cloned(),
+            pickers: Vec::new(),
+            line_picker: Html::EMPTY,
+            currency_choices: Vec::new(),
+            incoterm_choices: Vec::new(),
+            payment_term_choices: Vec::new(),
+            incoterms: Vec::new(),
+            payment_terms: Vec::new(),
+            custom_defs: Vec::new(),
+            create_custom_html: Vec::new(),
+            detail_custom_facts: Vec::new(),
+            contracts: p.contracts.clone(),
+            kind: k,
+            id,
+            framed,
+            list: list(q)?,
+            companies: Vec::new(),
+            company_touched: q.contains_key("company"),
+            columns: PageColumns::mount(
+                p.views.clone(),
+                grid_table(k),
+                cols.into_iter()
+                    .map(|(k, l)| BuiltinColumn::new(k, l))
+                    .collect(),
+            )
+            .and_then(|columns| columns.with_record_slots(documents_view::document_fields()))
+            .map_err(|_| Error::Internal)?,
+            display_policy: p.display.clone(),
+            locales: p.locales.clone(),
+            display: DisplayContext::anonymous(),
+            column_params: q.clone(),
+            columns_open: false,
+            rows: vec![],
+            record: None,
+            fully_delivered: false,
+            source: None,
+            source_requested: preload_order,
+            history: vec![],
+            manage: false,
+            confirm: false,
+            editing: preload_order,
+            editing_line: None,
+            line_form: HashMap::new(),
+            line_errors: BTreeMap::new(),
+            form: q
+                .get("order_number")
+                .map(|n| HashMap::from([("order_number".into(), n.clone())]))
+                .unwrap_or_default(),
+            line_count: 1,
+            flash: None,
+            errors: BTreeMap::new(),
+            statuses: CommitStates::default(),
+            custom_ref_queries: HashMap::new(),
+            pending: None,
+            redirect: None,
+            total: 0,
+        })
+    }
+
+    pub(super) fn heading(&self) -> String {
+        self.record.as_ref().map_or_else(
+            || title_for_kind(self.kind).into(),
+            |r| {
+                format!(
+                    "{} {}",
+                    match self.kind {
+                        "quotation" => "Quotation",
+                        "delivery" => "Delivery order",
+                        "return" => "Sales return",
+                        _ => "Sales order",
+                    },
+                    r.code
+                )
+            },
+        )
+    }
+
+    fn listed_companies(&self) -> Vec<i64> {
+        let selected = self
+            .list
+            .filters
+            .get("company")
+            .and_then(|value| value.parse::<i64>().ok())
+            .filter(|id| *id > 0 && self.companies.iter().any(|company| company.id == *id));
+        match selected {
+            Some(id) => vec![id],
+            None => self
+                .companies
+                .iter()
+                .map(|company| company.id)
+                .filter(|id| *id > 0)
+                .collect(),
+        }
+    }
+
+    pub(super) fn writing_company(&self, scope: &Scope) -> Option<i64> {
+        if let Some(r) = &self.record {
+            return Some(r.company_id);
+        }
+        let allowed = |id: i64| id > 0 && self.companies.iter().any(|company| company.id == id);
+        self.form
+            .get("company_id")
+            .and_then(|value| value.parse().ok())
+            .filter(|id| allowed(*id))
+            .or_else(|| current_company(scope).filter(|id| allowed(*id)))
+            .or_else(|| {
+                self.list
+                    .filters
+                    .get("company")
+                    .and_then(|value| value.parse().ok())
+                    .filter(|id| allowed(*id))
+            })
+    }
+
+    pub(super) async fn load(&mut self, db: &mut Db, s: &Scope) -> Result<()> {
+        let c = db.get().await?;
+        self.companies = crate::companies::allowed(&**c, s, VIEW).await?;
+        let allowed: Vec<i64> = self.companies.iter().map(|company| company.id).collect();
+        let locale = self.locales.resolve(&**c, s, None).await?.locale;
+        self.display = self.display_policy.display(&**c, s, None, locale).await?;
+        self.currency_choices = self.currencies.choices(&**c, s).await?;
+        if let Some(rt) = custom::record_type(self.kind) {
+            self.custom_defs = self.custom_fields.active(&**c, s, rt).await?;
+        } else {
+            self.custom_defs.clear();
+        }
+
+        if !self.columns_open {
+            self.columns.from_params(db, s, &self.column_params).await?;
+            self.columns_open = true;
+        }
+        self.columns.refresh_views(db, s).await?;
+
+        let c = db.get().await?;
+        let company = if let Some(id) = self.id {
+            Some(
+                crate::companies::document_company(&**c, s.tenant(), self.kind, id, &allowed)
+                    .await?
+                    .ok_or(Error::NotFound)?,
+            )
+        } else {
+            let raw = self
+                .list
+                .filters
+                .get("company")
+                .map(String::as_str)
+                .unwrap_or("");
+            let selected = crate::companies::pick_company(
+                self.company_touched,
+                raw,
+                current_company(s),
+                &allowed,
+            );
+            self.list.filters.insert(
+                "company".into(),
+                selected.map(|id| id.to_string()).unwrap_or_default(),
+            );
+            self.company_touched = true;
+            selected.filter(|id| *id > 0)
+        };
+        let grant_company = company.filter(|id| *id > 0);
+        self.manage = match grant_company {
+            Some(id) => crate::companies::holds(&**c, s, id, MANAGE).await.is_ok(),
+            None => false,
+        };
+        self.confirm = match grant_company {
+            Some(id) => crate::companies::holds(&**c, s, id, CONFIRM).await.is_ok(),
+            None => false,
+        };
+
+        let term_company = grant_company.or_else(|| self.writing_company(s));
+        if let Some(co) = term_company {
+            if matches!(self.kind, "quotation" | "order") {
+                self.incoterms = catalog::list_incoterms(&**c, s.tenant(), co, false).await?;
+                self.payment_terms =
+                    catalog::list_payment_terms(&**c, s.tenant(), co, false).await?;
+                self.incoterm_choices = self
+                    .incoterms
+                    .iter()
+                    .map(|t| Choice::new(&t.description, &t.code).detail(&t.code))
+                    .collect();
+                self.payment_term_choices = self
+                    .payment_terms
+                    .iter()
+                    .map(|t| Choice::new(&t.description, &t.code).detail(&t.code))
+                    .collect();
+            }
+        }
+
+        if let Some(id) = self.id {
+            let company = company.ok_or(Error::NotFound)?;
+            let record = self.sales.get(db, s, company, self.kind, id).await?;
+            self.fully_delivered = self.kind == "order"
+                && record.status == "confirmed"
+                && record.facts["lines"].as_array().is_some_and(|lines| {
+                    !lines.is_empty()
+                        && lines.iter().all(|l| {
+                            Decimal::from_str(text(l, "remaining"))
+                                .is_ok_and(|rem| rem <= Decimal::ZERO)
+                        })
+                });
+            self.record = Some(record);
+            self.history = self.sales.history(db, s, company, id).await?;
+        } else {
+            let listed = self.listed_companies();
+            let status = self.list.filters.get("status").cloned().unwrap_or_default();
+            self.rows = self
+                .sales
+                .list(
+                    db,
+                    s,
+                    &listed,
+                    self.kind,
+                    &self.list.search,
+                    &status,
+                    self.list.page_size as i64,
+                    self.list.offset().min(i64::MAX as u64) as i64,
+                )
+                .await?;
+            let c = db.get().await?;
+            self.total = crate::store::count(
+                &**c,
+                s.tenant(),
+                &listed,
+                self.kind,
+                &self.list.search,
+                &status,
+            )
+            .await? as u64;
+            if self
+                .list
+                .clamp_to_last_page(self.total.div_ceil(self.list.page_size), true)
+            {
+                self.rows = self
+                    .sales
+                    .list(
+                        db,
+                        s,
+                        &listed,
+                        self.kind,
+                        &self.list.search,
+                        &status,
+                        self.list.page_size as i64,
+                        self.list.offset().min(i64::MAX as u64) as i64,
+                    )
+                    .await?;
+            }
+            self.columns
+                .load(
+                    db,
+                    s,
+                    &self.rows.iter().map(|r| json!(r.id)).collect::<Vec<_>>(),
+                    &self.display,
+                )
+                .await?;
+        }
+
+        if self.editing && !self.form.contains_key("company_id") {
+            if let Some(id) = self.writing_company(s) {
+                self.form.insert("company_id".into(), id.to_string());
+            }
+        }
+        if matches!(self.kind, "delivery" | "return")
+            && self.editing
+            && self.source_requested
+            && self.source.is_none()
+        {
+            self.source_requested = false;
+            if let Some(number) = self
+                .form
+                .get("order_number")
+                .and_then(|v| v.parse::<i64>().ok())
+            {
+                if let Some(company) = self.writing_company(s) {
+                    let c = db.get().await?;
+                    let row = c
+                        .query_opt(
+                            "SELECT id FROM commerce_sales_documents WHERE tenant_id=$1 AND company_id=$2 AND kind='order' AND number=$3 AND status='confirmed'",
+                            &[&s.tenant(), &company, &number],
+                        )
+                        .await?;
+                    if let Some(row) = row {
+                        let record = self.sales.get(db, s, company, "order", row.get(0)).await?;
+                        let lines = record.facts["lines"].as_array().ok_or(Error::Internal)?;
+                        self.line_count = lines.len();
+                        let qty_field = if self.kind == "delivery" {
+                            "available"
+                        } else {
+                            "returnable"
+                        };
+                        for (i, line) in lines.iter().enumerate() {
+                            self.form.insert(
+                                format!("line_{i}_quantity"),
+                                text(line, qty_field).to_owned(),
+                            );
+                        }
+                        self.source = Some(record);
+                    } else {
+                        self.flash =
+                            Some((StatusKind::Error, "Choose a confirmed sales order.".into()));
+                    }
+                }
+            }
+        }
+        if let Some(text) = self.dropped.take() {
+            self.receive_drop(db, s, &text).await?;
+        }
+        self.product_pickers(db, s).await?;
+        self.draft_line_picker(db, s).await?;
+        self.create_custom_html = if self.editing && !self.custom_defs.is_empty() {
+            custom_ui::render_create_controls(
+                &self.custom_fields,
+                &self.records,
+                db,
+                s,
+                &self.custom_defs,
+                &self.form,
+                &self.errors,
+                self.framed,
+            )
+            .await?
+        } else {
+            Vec::new()
+        };
+        self.detail_custom_facts = if let Some(record) = &self.record {
+            if !self.custom_defs.is_empty() {
+                let editable = self.manage
+                    && record.status == "draft"
+                    && matches!(self.kind, "quotation" | "order");
+                custom_ui::render_detail_facts(
+                    &self.custom_fields,
+                    &self.records,
+                    db,
+                    s,
+                    &self.display,
+                    record.id,
+                    record.revision,
+                    self.kind,
+                    &self.custom_defs,
+                    &record.custom_fields,
+                    &self.statuses,
+                    &self.custom_ref_queries,
+                    editable,
+                    self.framed,
+                )
+                .await?
+            } else {
+                Vec::new()
+            }
+        } else {
+            Vec::new()
+        };
+        Ok(())
+    }
+
+    pub(super) fn open_new(&mut self) {
+        self.editing = true;
+        self.form.clear();
+        self.form.insert(
+            "price_on".into(),
+            jiff::Timestamp::now()
+                .to_zoned(jiff::tz::TimeZone::UTC)
+                .date()
+                .to_string(),
+        );
+        self.errors.clear();
+        self.line_count = 1;
+        self.source = None;
+        self.source_requested = false;
+    }
+
+    pub(super) async fn resolve_product_defaults(
+        &self,
+        db: &mut Db,
+        scope: &Scope,
+        company: i64,
+        product_id: i64,
+        customer_kind: &str,
+        customer_code: &str,
+        currency: &str,
+        price_on: &str,
+        quantity: Decimal,
+    ) -> Result<(String, String, Option<String>)> {
+        let client = db.get().await?;
+        let product = self.products.get(&**client, scope, product_id).await?;
+        let customer_id = if !customer_kind.is_empty() && !customer_code.is_empty() {
+            self.parties
+                .parties_by_codes(&**client, scope, &[customer_code.to_owned()])
+                .await?
+                .into_iter()
+                .find(|i| i.record_kind() == customer_kind)
+                .map(|i| i.record_id())
+        } else {
+            None
+        };
+        let price = if !currency.is_empty() && !price_on.is_empty() {
+            catalog::resolve_unit_price(
+                &**client,
+                scope,
+                company,
+                (!customer_kind.is_empty()).then_some(customer_kind),
+                customer_id,
+                product_id,
+                currency,
+                quantity,
+                price_on,
+                &self.products,
+            )
+            .await
+            .map_err(|_| Error::Internal)?
+        } else {
+            None
+        };
+        Ok((
+            product.name,
+            product.base_unit,
+            price.map(|p| p.to_string()),
+        ))
+    }
+
+    async fn product_pickers(&mut self, db: &mut Db, scope: &Scope) -> Result<()> {
+        self.pickers.clear();
+        if !self.editing || matches!(self.kind, "delivery" | "return") {
+            return Ok(());
+        }
+        if self.writing_company(scope).is_none() {
+            return Ok(());
+        }
+        for i in 0..self.line_count {
+            let key = format!("line_{i}_product");
+            let query = self
+                .form
+                .get(&format!("{key}_search"))
+                .cloned()
+                .unwrap_or_default();
+            let chosen = self.form.get(&key).cloned();
+            let mut selected = None;
+            if let Some(value) = chosen.as_deref() {
+                if let Some(id) = value
+                    .strip_prefix("product:")
+                    .and_then(|id| id.parse::<i64>().ok())
+                    .filter(|id| *id > 0)
+                {
+                    let resolved = self
+                        .records
+                        .resolve(
+                            db,
+                            scope,
+                            &[bilibi_records::Reference::new("product", id.to_string())],
+                        )
+                        .await?;
+                    if let Some(record) = resolved.first() {
+                        selected = Some((
+                            value,
+                            record.pill(format!("product-{i}-chosen"), self.framed),
+                        ));
+                    }
+                }
+            }
+            let hits = if selected.is_none() && !query.is_empty() {
+                self.records.search(db, scope, &["product"], &query).await?
+            } else {
+                vec![]
+            };
+            self.pickers.push(render(&RecordPicker::new(
+                &format!("product-{i}"),
+                "form",
+                &key,
+                "Product (optional)",
+                &query,
+                &self.records.picker_hits(&hits),
+                selected,
+                (&format!("pick_product_{i}"), &format!("clear_product_{i}")),
+                vec![],
+            ))?);
+        }
+        Ok(())
+    }
+
+    async fn draft_line_picker(&mut self, db: &mut Db, scope: &Scope) -> Result<()> {
+        self.line_picker = Html::EMPTY;
+        if self.editing_line.is_none() || self.record.is_none() {
+            return Ok(());
+        }
+        let query = self
+            .line_form
+            .get("product_search")
+            .cloned()
+            .unwrap_or_default();
+        let chosen = self.line_form.get("product").cloned();
+        let mut selected = None;
+        if let Some(value) = chosen.as_deref() {
+            if let Some(id) = value
+                .strip_prefix("product:")
+                .and_then(|id| id.parse::<i64>().ok())
+                .filter(|id| *id > 0)
+            {
+                let resolved = self
+                    .records
+                    .resolve(
+                        db,
+                        scope,
+                        &[bilibi_records::Reference::new("product", id.to_string())],
+                    )
+                    .await?;
+                if let Some(record) = resolved.first() {
+                    selected = Some((value, record.pill("draft-line-product-chosen", self.framed)));
+                }
+            }
+        }
+        let hits = if selected.is_none() && !query.is_empty() {
+            self.records.search(db, scope, &["product"], &query).await?
+        } else {
+            vec![]
+        };
+        self.line_picker = render(&RecordPicker::new(
+            "draft-line-product",
+            "line",
+            "product",
+            "Product (optional)",
+            &query,
+            &self.records.picker_hits(&hits),
+            selected,
+            ("pick_draft_line_product", "clear_draft_line_product"),
+            vec![],
+        ))?;
+        Ok(())
+    }
+
+    pub(super) fn view(&self) -> Result<Html> {
+        documents_view::render_view(self)
+    }
+}
+
+impl LiveState<Scope, Error> for DocState {
+    fn update<'a>(&'a mut self, r: LiveRequest<'a, Scope>) -> LiveFuture<'a, Error> {
+        Box::pin(async move {
+            match &r.input {
+                LiveInput::Params(q) => {
+                    self.company_touched = q.contains_key("company");
+                    self.list = list(q)?;
+                    self.column_params = (*q).clone();
+                    self.columns_open = false;
+                }
+                LiveInput::Event(v) => self.event(r.db, r.scope, r.credential, v).await?,
+                _ => {}
+            }
+            self.load(r.db, r.scope).await?;
+            Ok(LiveBody {
+                html: self.view()?.to_string(),
+                query: {
+                    let mut q = self.list.to_params();
+                    q.extend(self.columns.params());
+                    q
+                },
+                redirect: self.redirect.take(),
+                rows: self.rows.len(),
+                ..LiveBody::default()
+            })
+        })
+    }
+}

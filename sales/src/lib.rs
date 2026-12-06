@@ -1,14 +1,20 @@
-//! Commerce sales: product-backed quotations and sales orders. All writes use
-//! the reviewed contracts in operations; pages and agents share that door.
+//! Commerce sales: product-backed quotations, sales orders, deliveries,
+//! returns, trade terms, customer price tiers, shipping metadata and custom fields.
+//! All writes use the reviewed contracts in operations; pages and agents share that door.
+mod catalog;
 mod companies;
 mod contributions;
+mod custom;
 mod delivery;
 mod delivery_layout;
 mod follow_up;
 mod operations;
+mod operations_catalog;
 mod prepare;
 mod print;
 mod records;
+mod returns;
+mod shipping;
 mod store;
 mod web;
 
@@ -23,8 +29,8 @@ pub const VIEW: &str = "commerce.sales.view";
 pub const MANAGE: &str = "commerce.sales.manage";
 pub const CONFIRM: &str = "commerce.sales.confirm";
 
-/// A stored document. Facts contain exact decimal strings. Document
-/// facts and lines are immutable; revision fences every status transition.
+/// A stored document. Facts contain exact decimal strings. Confirmed document
+/// facts and lines are immutable; revision fences every update and status transition.
 #[derive(Clone, Debug)]
 pub struct Record {
     pub id: i64,
@@ -34,11 +40,26 @@ pub struct Record {
     pub code: String,
     pub status: String,
     pub facts: Value,
+    pub shipping: Value,
+    pub custom_fields: Value,
 }
 impl Record {
     pub fn snapshot(&self) -> Value {
-        serde_json::json!({"id":self.id,"revision":self.revision,"kind":self.kind,
-            "code":self.code,"status":self.status,"facts":self.facts})
+        let mut v = serde_json::json!({
+            "id": self.id,
+            "revision": self.revision,
+            "kind": self.kind,
+            "code": self.code,
+            "status": self.status,
+            "facts": self.facts,
+        });
+        if self.kind == "order" {
+            v["shipping"] = self.shipping.clone();
+        }
+        if matches!(self.kind.as_str(), "quotation" | "order") {
+            v["custom_fields"] = self.custom_fields.clone();
+        }
+        v
     }
 }
 
@@ -96,6 +117,7 @@ impl Sales {
             .ok_or(Error::NotFound)?;
         if kind == "order" {
             delivery::progress(&**client, scope, company, &mut record).await?;
+            returns::progress(&**client, scope, company, &mut record).await?;
         }
         Ok(record)
     }

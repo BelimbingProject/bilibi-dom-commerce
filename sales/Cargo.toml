@@ -19,6 +19,7 @@ bilibi-party-ids.workspace = true
 bilibi-authz.workspace = true
 bilibi-company.workspace = true
 bilibi-currency.workspace = true
+bilibi-custom-fields.workspace = true
 bilibi-product.workspace = true
 bilibi-database.workspace = true
 bilibi-datetime.workspace = true

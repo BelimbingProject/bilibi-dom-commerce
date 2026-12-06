@@ -4,7 +4,8 @@ use bilibi_events::{EventType, Events, EVENTS};
 use bilibi_menu::{MenuItem, Requirement};
 use bilibi_module_registry::{
     contributions::{
-        Access, CompanyScope, Method, PageWrites, Pending, Route, PAGE_WRITES, ROUTES,
+        Access, CompanyScope, Method, PageWrites, Pending, Route, Seed, SeedAction, SeedMode,
+        PAGE_WRITES, ROUTES, SEEDS,
     },
     Contribution, Layer, Module, Provenance, Service,
 };
@@ -21,32 +22,210 @@ macro_rules! provenance {
         }
     };
 }
-inventory::submit! {Module{id:MODULE,layer:Layer::Domains,
-dependencies:&["base/watchers","core/activity","base/agent_api","base/artifacts","base/branding","base/settings","base/templates","base/authz","base/database","base/datetime","base/events","base/grid","base/locale","base/menu","base/records","base/party_ids","base/tenancy","base/ui","core/company","core/currency","core/product"],
-migrations:&[("commerce-sales-001-sales",include_str!("../migrations/001-sales.sql")),("commerce-sales-002-deliveries",include_str!("../migrations/002-deliveries.sql")),("commerce-sales-003-core-products",include_str!("../migrations/003-core-products.sql"))],
-services:&[
-Service{id:SERVICE,factory:|services|{
-crate::operations::bind(services.get::<Events>(bilibi_events::SERVICE)?,services.get(bilibi_records::SERVICE)?,services.get("base/tenancy.parties")?,services.get(bilibi_currency::SERVICE)?,services.get(bilibi_product::SERVICE)?)?;
-Ok(Arc::new(Sales))
-}},
-Service{id:crate::print::SERVICE,factory:|services|Ok(Arc::new(bilibi_ui::download::DownloadService::<Scope,bilibi_database::Error>(Arc::new(crate::print::DeliveryPrint::new(
-    services.get::<Sales>(SERVICE)?,services.get("base/artifacts.store")?,
-    services.get(bilibi_templates::SERVICE)?,services.get(bilibi_branding::SERVICE)?,
-    services.get("base/settings.store")?
-)))))},
-Service{id:PAGES,factory:|services|Ok(Arc::new(PageService::<Scope,bilibi_database::Error>(Arc::new(crate::web::Pages::new(services.get::<Sales>(SERVICE)?,services.get(bilibi_agent_api::page::SERVICE)?,services.get(bilibi_grid::PAGE_VIEWS)?,services.get("base/datetime.display")?,services.get("base/locale.locales")?,services.get(bilibi_currency::SERVICE)?,services.get(bilibi_product::SERVICE)?,services.get(bilibi_records::SERVICE)?,services.get("base/tenancy.parties")?)))))},
-]}}
-inventory::submit! {Contribution::new(VOCABULARY,"commerce/sales.vocabulary",provenance!(),&VocabularyContribution{
-domains:&["commerce"],verbs:&["confirm"],capabilities:&[C::tenant(VIEW),C::tenant(MANAGE),C::tenant(CONFIRM),C::tenant(crate::follow_up::MANAGE)],roles:&[RoleDefinition{code:"tenant_owner",name:"Tenant Owner",description:"Contributed system role; reconciled explicitly",grant_all:false,capabilities:&[VIEW,MANAGE,CONFIRM,crate::follow_up::MANAGE]},RoleDefinition::staff(&[VIEW,MANAGE,CONFIRM,crate::follow_up::MANAGE])],system_principals:&[]})}
-inventory::submit! {Contribution::new(EVENTS,crate::operations::ORDER_CREATED,provenance!(),&EventType{version:1})}
-inventory::submit! {Contribution::new(EVENTS,crate::operations::ORDER_TRANSITIONED,provenance!(),&EventType{version:1})}
-inventory::submit! {Contribution::new(EVENTS,crate::operations::CONFIRMED,provenance!(),&EventType{version:1})}
-inventory::submit! {Contribution::new(EVENTS,crate::operations::STATUS_CHANGED,provenance!(),&EventType{version:1})}
-inventory::submit! {Contribution::new(PAGE_WRITES,PAGES,provenance!(),&PageWrites{service:PAGES,contracts:&[
-("grid","base.grid.view.save"),("grid","base.grid.view.delete"),("create_delivery","commerce.sales.delivery.create"),("delivery_transition","commerce.sales.delivery.transition"),("confirm_action","commerce.sales.delivery.transition"),
-("create_quotation","commerce.sales.quotation.create"),("quotation_transition","commerce.sales.quotation.transition"),
-("create_order","commerce.sales.order.create"),("order_transition","commerce.sales.order.transition"),("confirm_action","commerce.sales.quotation.transition"),("confirm_action","commerce.sales.order.transition")],pending:Pending::None})}
-macro_rules! route {($id:literal,$path:literal,$op:literal)=>{inventory::submit!{Contribution::new(ROUTES,$id,provenance!(),&Route{company_scope:CompanyScope::Company,method:Method::Get,path:$path,service:PAGES,operation:$op,access:Access::Capability(VIEW),framed:true})}};}
+inventory::submit! {
+    Module {
+        id: MODULE,
+        layer: Layer::Domains,
+        dependencies: &[
+            "base/watchers",
+            "core/activity",
+            "base/agent_api",
+            "base/artifacts",
+            "base/branding",
+            "base/custom_fields",
+            "base/settings",
+            "base/templates",
+            "base/authz",
+            "base/database",
+            "base/datetime",
+            "base/events",
+            "base/grid",
+            "base/locale",
+            "base/menu",
+            "base/records",
+            "base/party_ids",
+            "base/tenancy",
+            "base/ui",
+            "core/company",
+            "core/currency",
+            "core/product",
+        ],
+        migrations: &[
+            ("commerce-sales-001-sales", include_str!("../migrations/001-sales.sql")),
+            ("commerce-sales-002-deliveries", include_str!("../migrations/002-deliveries.sql")),
+            ("commerce-sales-003-core-products", include_str!("../migrations/003-core-products.sql")),
+            ("commerce-sales-004-com-exp-1", include_str!("../migrations/004-com-exp-1.sql")),
+        ],
+        services: &[
+            Service {
+                id: SERVICE,
+                factory: |services| {
+                    crate::operations::bind(
+                        services.get::<Events>(bilibi_events::SERVICE)?,
+                        services.get(bilibi_records::SERVICE)?,
+                        services.get("base/tenancy.parties")?,
+                        services.get(bilibi_currency::SERVICE)?,
+                        services.get(bilibi_product::SERVICE)?,
+                        services.get(bilibi_custom_fields::SERVICE)?,
+                    )?;
+                    Ok(Arc::new(Sales))
+                },
+            },
+            Service {
+                id: crate::print::SERVICE,
+                factory: |services| {
+                    Ok(Arc::new(bilibi_ui::download::DownloadService::<
+                        Scope,
+                        bilibi_database::Error,
+                    >(Arc::new(crate::print::DeliveryPrint::new(
+                        services.get::<Sales>(SERVICE)?,
+                        services.get("base/artifacts.store")?,
+                        services.get(bilibi_templates::SERVICE)?,
+                        services.get(bilibi_branding::SERVICE)?,
+                        services.get("base/settings.store")?,
+                    )))))
+                },
+            },
+            Service {
+                id: PAGES,
+                factory: |services| {
+                    Ok(Arc::new(PageService::<Scope, bilibi_database::Error>(
+                        Arc::new(crate::web::Pages::new(
+                            services.get::<Sales>(SERVICE)?,
+                            services.get(bilibi_agent_api::page::SERVICE)?,
+                            services.get(bilibi_grid::PAGE_VIEWS)?,
+                            services.get("base/datetime.display")?,
+                            services.get("base/locale.locales")?,
+                            services.get(bilibi_currency::SERVICE)?,
+                            services.get(bilibi_product::SERVICE)?,
+                            services.get(bilibi_records::SERVICE)?,
+                            services.get("base/tenancy.parties")?,
+                            services.get(bilibi_custom_fields::SERVICE)?,
+                        )),
+                    )))
+                },
+            },
+        ],
+    }
+}
+inventory::submit! {
+    Contribution::new(
+        SEEDS,
+        "commerce/sales.incoterms-2020",
+        provenance!(),
+        &Seed {
+            version: "commerce-sales-incoterms-2020-v1",
+            mode: SeedMode::Production,
+            action: SeedAction::Sql(include_str!("../seeds/incoterms-2020.sql")),
+        },
+    )
+}
+inventory::submit! {
+    Contribution::new(
+        VOCABULARY,
+        "commerce/sales.vocabulary",
+        provenance!(),
+        &VocabularyContribution {
+            domains: &["commerce"],
+            verbs: &["confirm"],
+            capabilities: &[
+                C::tenant(VIEW),
+                C::tenant(MANAGE),
+                C::tenant(CONFIRM),
+                C::tenant(crate::follow_up::MANAGE),
+            ],
+            roles: &[
+                RoleDefinition {
+                    code: "tenant_owner",
+                    name: "Tenant Owner",
+                    description: "Contributed system role; reconciled explicitly",
+                    grant_all: false,
+                    capabilities: &[VIEW, MANAGE, CONFIRM, crate::follow_up::MANAGE],
+                },
+                RoleDefinition::staff(&[VIEW, MANAGE, CONFIRM, crate::follow_up::MANAGE]),
+            ],
+            system_principals: &[],
+        },
+    )
+}
+inventory::submit! {Contribution::new(EVENTS, crate::operations::ORDER_CREATED, provenance!(), &EventType{version:1})}
+inventory::submit! {Contribution::new(EVENTS, crate::operations::ORDER_TRANSITIONED, provenance!(), &EventType{version:1})}
+inventory::submit! {Contribution::new(EVENTS, crate::operations::CONFIRMED, provenance!(), &EventType{version:1})}
+inventory::submit! {Contribution::new(EVENTS, crate::operations::STATUS_CHANGED, provenance!(), &EventType{version:1})}
+inventory::submit! {Contribution::new(EVENTS, crate::operations::DELIVERED, provenance!(), &EventType{version:1})}
+inventory::submit! {Contribution::new(EVENTS, crate::operations::RETURN_RECEIVED, provenance!(), &EventType{version:1})}
+inventory::submit! {
+    Contribution::new(
+        PAGE_WRITES,
+        PAGES,
+        provenance!(),
+        &PageWrites {
+            service: PAGES,
+            contracts: &[
+                ("grid", "base.grid.view.save"),
+                ("grid", "base.grid.view.delete"),
+                ("create_delivery", "commerce.sales.delivery.create"),
+                ("delivery_transition", "commerce.sales.delivery.transition"),
+                ("confirm_action", "commerce.sales.delivery.transition"),
+                ("create_return", "commerce.sales.return.create"),
+                ("return_transition", "commerce.sales.return.transition"),
+                ("confirm_action", "commerce.sales.return.transition"),
+                ("create_quotation", "commerce.sales.quotation.create"),
+                ("update_quotation", "commerce.sales.quotation.update"),
+                ("save_quotation_field", "commerce.sales.quotation.update"),
+                ("save_quotation_custom", "commerce.sales.quotation.update"),
+                ("pick_quotation_custom_ref", "commerce.sales.quotation.update"),
+                ("clear_quotation_custom_ref", "commerce.sales.quotation.update"),
+                ("quotation_transition", "commerce.sales.quotation.transition"),
+                ("confirm_action", "commerce.sales.quotation.transition"),
+                ("create_order", "commerce.sales.order.create"),
+                ("update_order", "commerce.sales.order.update"),
+                ("save_order_field", "commerce.sales.order.update"),
+                ("save_order_custom", "commerce.sales.order.update"),
+                ("pick_order_custom_ref", "commerce.sales.order.update"),
+                ("clear_order_custom_ref", "commerce.sales.order.update"),
+                ("save_shipping_field", "commerce.sales.order.update_shipping"),
+                ("order_transition", "commerce.sales.order.transition"),
+                ("confirm_action", "commerce.sales.order.transition"),
+                ("save_incoterm", "commerce.sales.incoterm.save"),
+                ("save_incoterm_field", "commerce.sales.incoterm.save"),
+                ("toggle_incoterm", "commerce.sales.incoterm.set_active"),
+                ("create_payment_term", "commerce.sales.payment_term.create"),
+                ("update_payment_term", "commerce.sales.payment_term.update"),
+                ("toggle_payment_term", "commerce.sales.payment_term.set_active"),
+                ("create_customer_group", "commerce.sales.customer_group.create"),
+                ("save_group_field", "commerce.sales.customer_group.update"),
+                ("toggle_customer_group", "commerce.sales.customer_group.update"),
+                ("assign_group_member", "commerce.sales.customer_group.assign"),
+                ("remove_group_member", "commerce.sales.customer_group.remove_member"),
+                ("create_price_tier", "commerce.sales.price_tier.create"),
+                ("update_price_tier", "commerce.sales.price_tier.update"),
+                ("toggle_price_tier", "commerce.sales.price_tier.set_active"),
+            ],
+            pending: Pending::None,
+        },
+    )
+}
+macro_rules! route {
+    ($id:literal, $path:literal, $op:literal) => {
+        inventory::submit! {
+            Contribution::new(
+                ROUTES,
+                $id,
+                provenance!(),
+                &Route {
+                    company_scope: CompanyScope::Company,
+                    method: Method::Get,
+                    path: $path,
+                    service: PAGES,
+                    operation: $op,
+                    access: Access::Capability(VIEW),
+                    framed: true,
+                },
+            )
+        }
+    };
+}
 route!(
     "commerce/sales.quotations",
     "/commerce/quotations",
@@ -63,6 +242,42 @@ route!(
     "/commerce/sales-orders/{id}",
     "order"
 );
+route!(
+    "commerce/sales.deliveries",
+    "/commerce/delivery-orders",
+    "deliveries"
+);
+route!(
+    "commerce/sales.delivery",
+    "/commerce/delivery-orders/{id}",
+    "delivery"
+);
+route!(
+    "commerce/sales.returns",
+    "/commerce/sales-returns",
+    "returns"
+);
+route!(
+    "commerce/sales.return",
+    "/commerce/sales-returns/{id}",
+    "return"
+);
+route!(
+    "commerce/sales.customer_prices",
+    "/commerce/customer-prices",
+    "customer_prices"
+);
+route!(
+    "commerce/sales.incoterms",
+    "/commerce/incoterms",
+    "incoterms"
+);
+route!(
+    "commerce/sales.payment_terms",
+    "/commerce/payment-terms",
+    "payment_terms"
+);
+
 bilibi_menu::contribute!(
     "commerce/sales",
     MenuItem::container("commerce", "Commerce")
@@ -85,18 +300,6 @@ bilibi_menu::contribute!(
         .requires(Requirement::Capability(VIEW))
         .order(30)
 );
-
-inventory::submit! {Contribution::new(EVENTS,crate::operations::DELIVERED,provenance!(),&EventType{version:1})}
-route!(
-    "commerce/sales.deliveries",
-    "/commerce/delivery-orders",
-    "deliveries"
-);
-route!(
-    "commerce/sales.delivery",
-    "/commerce/delivery-orders/{id}",
-    "delivery"
-);
 bilibi_menu::contribute!(
     "commerce/sales",
     MenuItem::page(
@@ -109,4 +312,60 @@ bilibi_menu::contribute!(
     .requires(Requirement::Capability(VIEW))
     .order(40)
 );
-inventory::submit! {Contribution::new(bilibi_module_registry::contributions::DOWNLOADS,"commerce/sales.delivery-pdf",provenance!(),&bilibi_module_registry::contributions::Download{path:"/commerce/delivery-orders/{id}/pdf",service:crate::print::SERVICE,operation:"delivery_pdf",access:Access::Capability(VIEW)})}
+bilibi_menu::contribute!(
+    "commerce/sales",
+    MenuItem::page(
+        "commerce.returns",
+        "Sales returns",
+        "/commerce/sales-returns"
+    )
+    .company_scoped()
+    .under("commerce")
+    .requires(Requirement::Capability(VIEW))
+    .order(50)
+);
+bilibi_menu::contribute!(
+    "commerce/sales",
+    MenuItem::page(
+        "commerce.customer_prices",
+        "Customer prices",
+        "/commerce/customer-prices"
+    )
+    .company_scoped()
+    .under("commerce")
+    .requires(Requirement::Capability(VIEW))
+    .order(60)
+);
+bilibi_menu::contribute!(
+    "commerce/sales",
+    MenuItem::page("commerce.incoterms", "Incoterms", "/commerce/incoterms")
+        .company_scoped()
+        .under("commerce")
+        .requires(Requirement::Capability(VIEW))
+        .order(70)
+);
+bilibi_menu::contribute!(
+    "commerce/sales",
+    MenuItem::page(
+        "commerce.payment_terms",
+        "Payment terms",
+        "/commerce/payment-terms"
+    )
+    .company_scoped()
+    .under("commerce")
+    .requires(Requirement::Capability(VIEW))
+    .order(80)
+);
+inventory::submit! {
+    Contribution::new(
+        bilibi_module_registry::contributions::DOWNLOADS,
+        "commerce/sales.delivery-pdf",
+        provenance!(),
+        &bilibi_module_registry::contributions::Download {
+            path: "/commerce/delivery-orders/{id}/pdf",
+            service: crate::print::SERVICE,
+            operation: "delivery_pdf",
+            access: Access::Capability(VIEW),
+        },
+    )
+}

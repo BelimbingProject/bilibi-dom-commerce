@@ -1,8 +1,9 @@
-use crate::{prepare, store, CONFIRM, MANAGE, MODULE};
+use crate::{custom, prepare, shipping, store, CONFIRM, MANAGE, MODULE};
 use bilibi_agent_api::{
     Channels, Definitions, Error, Handler, Operation, OperationClient, OperationFuture,
     WriteHandler, DEFINITIONS,
 };
+use bilibi_custom_fields::CustomFields;
 use bilibi_database::MutationTransaction;
 use bilibi_events::{Events, NewEvent};
 use bilibi_module_registry::{Contribution, Provenance};
@@ -16,20 +17,29 @@ pub(crate) const ORDER_TRANSITIONED: &str = "commerce/sales.order_transitioned";
 pub(crate) const DELIVERED: &str = "commerce/sales.delivery_delivered";
 pub(crate) const CONFIRMED: &str = "commerce/sales.order_confirmed";
 pub(crate) const STATUS_CHANGED: &str = "commerce/sales.order_status_changed";
-struct Services {
-    events: Arc<Events>,
-    records: Arc<Records>,
-    parties: Arc<PartyProofs>,
-    currencies: Arc<bilibi_currency::Currencies>,
-    products: Arc<bilibi_product::Products>,
+pub(crate) const RETURN_RECEIVED: &str = "commerce/sales.return_received";
+
+pub(crate) struct Services {
+    pub(crate) events: Arc<Events>,
+    pub(crate) records: Arc<Records>,
+    pub(crate) parties: Arc<PartyProofs>,
+    pub(crate) currencies: Arc<bilibi_currency::Currencies>,
+    pub(crate) products: Arc<bilibi_product::Products>,
+    pub(crate) custom_fields: Arc<CustomFields>,
 }
 static SERVICES: OnceLock<Services> = OnceLock::new();
+pub(crate) fn services() -> bilibi_agent_api::Result<&'static Services> {
+    SERVICES
+        .get()
+        .ok_or(bilibi_database::Error::Internal.into())
+}
 pub(crate) fn bind(
     events: Arc<Events>,
     records: Arc<Records>,
     parties: Arc<PartyProofs>,
     currencies: Arc<bilibi_currency::Currencies>,
     products: Arc<bilibi_product::Products>,
+    custom_fields: Arc<CustomFields>,
 ) -> bilibi_module_registry::Result<()> {
     SERVICES
         .set(Services {
@@ -38,6 +48,7 @@ pub(crate) fn bind(
             parties,
             currencies,
             products,
+            custom_fields,
         })
         .map_err(|_| {
             bilibi_module_registry::RegistryError::Service("duplicate commerce binding".into())
@@ -63,7 +74,13 @@ impl Write {
             ));
         }
         let id = prepare::integer(v, "id")?;
-        let row = c.query_opt("SELECT company_id FROM commerce_sales_documents WHERE tenant_id=$1 AND id=$2 AND kind='order'", &[&s.tenant(), &id]).await?.ok_or(Error::NotFound)?;
+        let row = c
+            .query_opt(
+                "SELECT company_id FROM commerce_sales_documents WHERE tenant_id=$1 AND id=$2 AND kind='order'",
+                &[&s.tenant(), &id],
+            )
+            .await?
+            .ok_or(Error::NotFound)?;
         let mut input = v.clone();
         input["company_id"] = json!(row.get::<_, i64>(0));
         Ok(input)
@@ -80,16 +97,20 @@ impl Write {
         if self.0 == "order.transition" && prepare::text(v, "status") == "confirmed" {
             crate::authorize(c, s, company, CONFIRM).await?;
         }
-        // The plan already owns this connection. Use the same narrow lock as
-        // Purchasing; a second pool checkout would wait on our own company lock.
-        let company_row=c.query_opt("SELECT status FROM companies WHERE tenant_id=$1 AND id=$2 AND deleted_at IS NULL FOR NO KEY UPDATE",&[&s.tenant(),&company]).await?.ok_or(Error::NotFound)?;
+        let company_row = c
+            .query_opt(
+                "SELECT status FROM companies WHERE tenant_id=$1 AND id=$2 AND deleted_at IS NULL FOR NO KEY UPDATE",
+                &[&s.tenant(), &company],
+            )
+            .await?
+            .ok_or(Error::NotFound)?;
         if company_row.get::<_, String>(0) == "archived" {
             return Err(bilibi_agent_api::invalid(
                 "company_id",
                 "This company is archived; nothing in it can change.",
             ));
         }
-        let services = SERVICES.get().ok_or(bilibi_database::Error::Internal)?;
+        let services = services()?;
         prepare::prepare(
             c,
             s,
@@ -99,6 +120,7 @@ impl Write {
             &services.parties,
             &services.currencies,
             &services.products,
+            &services.custom_fields,
             tx,
         )
         .await
@@ -142,10 +164,8 @@ impl WriteHandler for Write {
                     _ => bilibi_database::Error::Internal.into(),
                 })?;
             let p = self.prepare(tx.sql(), s, v, Some(tx)).await?;
-            // A new document's currency: Core refuses a withdrawn one and
-            // marks a first use, in this transaction.
             if let Some(code) = &p.assigns_currency {
-                let services = SERVICES.get().ok_or(bilibi_database::Error::Internal)?;
+                let services = services()?;
                 services
                     .currencies
                     .check(tx, s, code)
@@ -162,43 +182,129 @@ impl WriteHandler for Write {
                 &p.code,
                 p.old,
                 p.facts,
+                p.shipping,
+                p.custom_fields,
                 &p.target,
                 &p.reason,
                 p.quotation,
             )
             .await?;
-            // A single compact occurrence per order save for automation. The
-            // line-part events below remain unchanged for invoice consumers.
             if record.kind == "order" && (created || changed) {
-                let services = SERVICES.get().ok_or(bilibi_database::Error::Internal)?;
+                let services = services()?;
                 let name = if created {
                     ORDER_CREATED
                 } else {
                     ORDER_TRANSITIONED
                 };
-                services.events.record(tx, NewEvent {
-                    name,
-                    subject: &format!("order:{}", record.id),
-                    key: &format!("order:{}:revision:{}", record.id, record.revision),
-                    payload: json!({"company_id":p.company,"order_id":record.id,"revision":record.revision,"status":record.status}),
-                }).await?;
+                services
+                    .events
+                    .record(
+                        tx,
+                        NewEvent {
+                            name,
+                            subject: &format!("order:{}", record.id),
+                            key: &format!("order:{}:revision:{}", record.id, record.revision),
+                            payload: json!({
+                                "company_id": p.company,
+                                "order_id": record.id,
+                                "revision": record.revision,
+                                "status": record.status
+                            }),
+                        },
+                    )
+                    .await?;
             }
             if record.kind == "delivery" && record.status == "delivered" && changed {
-                let services = SERVICES.get().ok_or(bilibi_database::Error::Internal)?;
+                let services = services()?;
                 let lines = record.facts["lines"]
                     .as_array()
                     .ok_or(bilibi_database::Error::Internal)?;
                 for (index, line) in lines.iter().enumerate() {
-                    services.events.record(tx, NewEvent {
-                        name: DELIVERED,
-                        subject: &format!("delivery:{}", record.id),
-                        key: &format!("delivery:{}:revision:{}:delivered:line:{}", record.id, record.revision, index+1),
-                        payload: json!({"company_id":p.company,"delivery_id":record.id,"delivery_number":record.code,"revision":record.revision,"status":record.status,"order_id":record.facts["order_id"],"order_number":record.facts["order_number"],"order_revision":record.facts["order_revision"],"customer_kind":record.facts["customer_kind"],"customer_id":record.facts["customer_id"],"customer_code":record.facts["customer_code"],"reference":record.facts["reference"],"part_index":index+1,"part_count":lines.len(),"lines":[line]}),
-                    }).await?;
+                    services
+                        .events
+                        .record(
+                            tx,
+                            NewEvent {
+                                name: DELIVERED,
+                                subject: &format!("delivery:{}", record.id),
+                                key: &format!(
+                                    "delivery:{}:revision:{}:delivered:line:{}",
+                                    record.id,
+                                    record.revision,
+                                    index + 1
+                                ),
+                                payload: json!({
+                                    "company_id": p.company,
+                                    "delivery_id": record.id,
+                                    "delivery_number": record.code,
+                                    "revision": record.revision,
+                                    "status": record.status,
+                                    "order_id": record.facts["order_id"],
+                                    "order_number": record.facts["order_number"],
+                                    "order_revision": record.facts["order_revision"],
+                                    "customer_kind": record.facts["customer_kind"],
+                                    "customer_id": record.facts["customer_id"],
+                                    "customer_code": record.facts["customer_code"],
+                                    "reference": record.facts["reference"],
+                                    "part_index": index + 1,
+                                    "part_count": lines.len(),
+                                    "lines": [line]
+                                }),
+                            },
+                        )
+                        .await?;
+                }
+            }
+            if record.kind == "return" && record.status == "received" && changed {
+                let services = services()?;
+                let lines = record.facts["lines"]
+                    .as_array()
+                    .ok_or(bilibi_database::Error::Internal)?;
+                for (index, line) in lines.iter().enumerate() {
+                    services
+                        .events
+                        .record(
+                            tx,
+                            NewEvent {
+                                name: RETURN_RECEIVED,
+                                subject: &format!("return:{}", record.id),
+                                key: &format!(
+                                    "return:{}:revision:{}:received:line:{}",
+                                    record.id,
+                                    record.revision,
+                                    index + 1
+                                ),
+                                payload: json!({
+                                    "company_id": p.company,
+                                    "return_id": record.id,
+                                    "return_number": record.code,
+                                    "revision": record.revision,
+                                    "status": record.status,
+                                    "order_id": record.facts["order_id"],
+                                    "order_number": record.facts["order_number"],
+                                    "order_revision": record.facts["order_revision"],
+                                    "customer_kind": record.facts["customer_kind"],
+                                    "customer_id": record.facts["customer_id"],
+                                    "customer_code": record.facts["customer_code"],
+                                    "currency_code": record.facts["currency_code"],
+                                    "incoterm_code": record.facts["incoterm_code"],
+                                    "payment_term_code": record.facts["payment_term_code"],
+                                    "reference": record.facts["reference"],
+                                    "reason": record.facts["reason"],
+                                    "subtotal": record.facts["subtotal"],
+                                    "tax_total": record.facts["tax_total"],
+                                    "total": record.facts["total"],
+                                    "part_index": index + 1,
+                                    "part_count": lines.len(),
+                                    "lines": [line]
+                                }),
+                            },
+                        )
+                        .await?;
                 }
             }
             if record.kind == "order" && changed {
-                let services = SERVICES.get().ok_or(bilibi_database::Error::Internal)?;
+                let services = services()?;
                 let lines = record.facts["lines"]
                     .as_array()
                     .ok_or(bilibi_database::Error::Internal)?;
@@ -210,7 +316,30 @@ impl WriteHandler for Write {
                         record.revision,
                         index + 1
                     );
-                    let payload = json!({"company_id":p.company,"order_id":record.id,"order_number":record.code,"revision":record.revision,"order_status":record.status,"quotation_id":record.facts["quotation_id"],"customer_kind":record.facts["customer_kind"],"customer_id":record.facts["customer_id"],"customer_code":record.facts["customer_code"],"currency_code":record.facts["currency_code"],"subtotal":record.facts["subtotal"],"tax_total":record.facts["tax_total"],"total":record.facts["total"],"part_index":index+1,"part_count":lines.len(),"lines":[line]});
+                    let payload = json!({
+                        "company_id": p.company,
+                        "order_id": record.id,
+                        "order_number": record.code,
+                        "revision": record.revision,
+                        "order_status": record.status,
+                        "quotation_id": record.facts["quotation_id"],
+                        "customer_kind": record.facts["customer_kind"],
+                        "customer_id": record.facts["customer_id"],
+                        "customer_code": record.facts["customer_code"],
+                        "currency_code": record.facts["currency_code"],
+                        "incoterm_code": record.facts["incoterm_code"],
+                        "payment_term_code": record.facts["payment_term_code"],
+                        "payment_term_rule_kind": record.facts["payment_term_rule_kind"],
+                        "payment_term_net_days": record.facts["payment_term_net_days"],
+                        "shipping": record.shipping,
+                        "custom_fields": record.custom_fields,
+                        "subtotal": record.facts["subtotal"],
+                        "tax_total": record.facts["tax_total"],
+                        "total": record.facts["total"],
+                        "part_index": index + 1,
+                        "part_count": lines.len(),
+                        "lines": [line]
+                    });
                     services
                         .events
                         .record(
@@ -244,30 +373,93 @@ impl WriteHandler for Write {
                     }
                 }
             }
-            Ok(json!({"id":record.id,"record":record.snapshot()}).into())
+            Ok(json!({"id": record.id, "record": record.snapshot()}).into())
         })
     }
 }
-// Base Agent API accepts its documented schema dialect, not full JSON Schema.
-// Object fields are closed by default; cross-field and array bounds live in prepare.
 fn schema(action: &str) -> Value {
     if action == "delivery.create" {
         return json!({"type":"object","required":["company_id"],"properties":{
-            "company_id":{"type":"integer","minimum":1},"order_id":{"type":"integer","minimum":1},"order_number":{"type":"integer","minimum":1},"reference":{"type":"string","maxLength":200},"ship_to":{"type":"string","maxLength":1600},
+            "company_id":{"type":"integer","minimum":1},
+            "order_id":{"type":"integer","minimum":1},
+            "order_number":{"type":"integer","minimum":1},
+            "reference":{"type":"string","maxLength":200},
+            "ship_to":{"type":"string","maxLength":1600},
             "lines":{"type":"array","items":{"type":"object","required":["order_line_number","quantity"],"properties":{"order_line_number":{"type":"integer","minimum":1},"quantity":{"type":"string","maxLength":30}}}}
         }});
     }
     if action == "delivery.transition" {
         return json!({"type":"object","required":["company_id","id","revision","status"],"properties":{
-            "company_id":{"type":"integer","minimum":1},"id":{"type":"integer","minimum":1},"revision":{"type":"integer","minimum":1},"status":{"type":"string","enum":["shipped","delivered","cancelled"]},"reason":{"type":"string","maxLength":500}
+            "company_id":{"type":"integer","minimum":1},
+            "id":{"type":"integer","minimum":1},
+            "revision":{"type":"integer","minimum":1},
+            "status":{"type":"string","enum":["shipped","delivered","cancelled"]},
+            "reason":{"type":"string","maxLength":500}
         }});
     }
-    let line = json!({"type":"object","properties":{"product_id":{"type":"integer","minimum":1},"description":{"type":"string","maxLength":500},"quantity":{"type":"string","maxLength":30},"unit":{"type":"string","maxLength":80},"unit_price":{"type":"string","maxLength":30},"tax_code":{"type":"string","maxLength":50},"tax_rate":{"type":"string","maxLength":30}}});
+    if action == "return.create" {
+        return json!({"type":"object","required":["company_id"],"properties":{
+            "company_id":{"type":"integer","minimum":1},
+            "order_id":{"type":"integer","minimum":1},
+            "order_number":{"type":"integer","minimum":1},
+            "reference":{"type":"string","maxLength":200},
+            "reason":{"type":"string","maxLength":500},
+            "lines":{"type":"array","items":{"type":"object","required":["order_line_number","quantity"],"properties":{"order_line_number":{"type":"integer","minimum":1},"quantity":{"type":"string","maxLength":30}}}}
+        }});
+    }
+    if action == "return.transition" {
+        return json!({"type":"object","required":["company_id","id","revision","status"],"properties":{
+            "company_id":{"type":"integer","minimum":1},
+            "id":{"type":"integer","minimum":1},
+            "revision":{"type":"integer","minimum":1},
+            "status":{"type":"string","enum":["received","cancelled"]},
+            "reason":{"type":"string","maxLength":500}
+        }});
+    }
+    if action == "order.update_shipping" {
+        return json!({"type":"object","required":["company_id","id","revision"],"properties":{
+            "company_id":{"type":"integer","minimum":1},
+            "id":{"type":"integer","minimum":1},
+            "revision":{"type":"integer","minimum":1},
+            "container_type":{"type":"string","maxLength":80,"nullable":true},
+            "container_count":{"type":"integer","minimum":1,"maximum":10000,"nullable":true},
+            "vessel_voyage":{"type":"string","maxLength":200,"nullable":true},
+            "seal_number":{"type":"string","maxLength":120,"nullable":true},
+            "port_of_loading":{"type":"string","maxLength":160,"nullable":true},
+            "port_of_discharge":{"type":"string","maxLength":160,"nullable":true},
+            "etd":{"type":"string","maxLength":10,"nullable":true},
+            "eta":{"type":"string","maxLength":10,"nullable":true}
+        }});
+    }
+    let line = json!({"type":"object","properties":{
+        "product_id":{"type":"integer","minimum":1,"nullable":true},
+        "description":{"type":"string","maxLength":500},
+        "quantity":{"type":"string","maxLength":30},
+        "unit":{"type":"string","maxLength":80},
+        "unit_price":{"type":"string","maxLength":30},
+        "tax_code":{"type":"string","maxLength":50},
+        "tax_rate":{"type":"string","maxLength":30}
+    }});
     let mut schema = json!({"type":"object","required":["company_id"],"properties":{
- "company_id":{"type":"integer","minimum":1},"id":{"type":"integer","minimum":1},"revision":{"type":"integer","minimum":1},
- "price_on":{"type":"string","maxLength":10},
- "customer_kind":{"type":"string","enum":["company","person"]},"customer_code":{"type":"string","maxLength":255},"currency_code":{"type":"string","maxLength":3},"valid_until":{"type":"string","maxLength":10},"reference":{"type":"string","maxLength":200},"quotation_id":{"type":"integer","minimum":1},"quotation_number":{"type":"integer","minimum":1},"status":{"type":"string","enum":["sent","accepted","rejected","expired","confirmed","cancelled"]},"reason":{"type":"string","maxLength":500},
- "lines":{"type":"array","items":line}}});
+        "company_id":{"type":"integer","minimum":1},
+        "id":{"type":"integer","minimum":1},
+        "revision":{"type":"integer","minimum":1},
+        "price_on":{"type":"string","maxLength":10},
+        "customer_kind":{"type":"string","enum":["company","person"]},
+        "customer_code":{"type":"string","maxLength":255},
+        "currency_code":{"type":"string","maxLength":3},
+        "valid_until":{"type":"string","maxLength":10},
+        "reference":{"type":"string","maxLength":200,"nullable":true},
+        "incoterm_code":{"type":"string","maxLength":32,"nullable":true},
+        "payment_term_code":{"type":"string","maxLength":50,"nullable":true},
+        "quotation_id":{"type":"integer","minimum":1},
+        "quotation_number":{"type":"integer","minimum":1},
+        "status":{"type":"string","enum":["sent","accepted","rejected","expired","confirmed","cancelled"]},
+        "reason":{"type":"string","maxLength":500},
+        "lines":{"type":"array","items":line},
+        "shipping":shipping::schema(),
+        "custom":custom::schema()
+    }});
     let (allowed, required): (&[&str], &[&str]) = match action {
         "quotation.create" => (
             &[
@@ -278,7 +470,10 @@ fn schema(action: &str) -> Value {
                 "price_on",
                 "valid_until",
                 "reference",
+                "incoterm_code",
+                "payment_term_code",
                 "lines",
+                "custom",
             ],
             &[
                 "company_id",
@@ -289,6 +484,24 @@ fn schema(action: &str) -> Value {
                 "lines",
             ],
         ),
+        "quotation.update" => (
+            &[
+                "company_id",
+                "id",
+                "revision",
+                "customer_kind",
+                "customer_code",
+                "currency_code",
+                "price_on",
+                "valid_until",
+                "reference",
+                "incoterm_code",
+                "payment_term_code",
+                "lines",
+                "custom",
+            ],
+            &["company_id", "id", "revision"],
+        ),
         "order.create" => (
             &[
                 "company_id",
@@ -297,11 +510,33 @@ fn schema(action: &str) -> Value {
                 "currency_code",
                 "price_on",
                 "reference",
+                "incoterm_code",
+                "payment_term_code",
                 "lines",
                 "quotation_id",
                 "quotation_number",
+                "shipping",
+                "custom",
             ],
             &["company_id"],
+        ),
+        "order.update" => (
+            &[
+                "company_id",
+                "id",
+                "revision",
+                "customer_kind",
+                "customer_code",
+                "currency_code",
+                "price_on",
+                "reference",
+                "incoterm_code",
+                "payment_term_code",
+                "lines",
+                "shipping",
+                "custom",
+            ],
+            &["company_id", "id", "revision"],
         ),
         _ => (
             &["company_id", "id", "revision", "status", "reason"],
@@ -324,12 +559,17 @@ fn schema(action: &str) -> Value {
     }
     schema
 }
-macro_rules! op {($key:literal,$title:literal,$action:literal)=>{Operation{key:$key,title:$title,summary:$title,keywords:&["sales","commerce","quotation","order","catalog"],capability:MANAGE,input:||schema($action),output:||json!({"type":"object"}),handler:Handler::SafeWrite(&Write($action)),channels:Channels::Every,step_up:&[]}};}
+macro_rules! op {($key:literal,$title:literal,$action:literal)=>{Operation{key:$key,title:$title,summary:$title,keywords:&["sales","commerce","quotation","order","return","catalog"],capability:MANAGE,input:||schema($action),output:||json!({"type":"object"}),handler:Handler::SafeWrite(&Write($action)),channels:Channels::Every,step_up:&[]}};}
 inventory::submit! {Contribution::new(DEFINITIONS,"commerce/sales.operations",Provenance{module:MODULE,source:file!(),line:line!()},&Definitions{
 operations:&[
 op!("commerce.sales.delivery.create","Create a delivery order","delivery.create"),
 op!("commerce.sales.delivery.transition","Ship, deliver or cancel a delivery order","delivery.transition"),
+op!("commerce.sales.return.create","Create a sales return order","return.create"),
+op!("commerce.sales.return.transition","Receive or cancel a sales return order","return.transition"),
 op!("commerce.sales.quotation.create","Create a quotation","quotation.create"),
+op!("commerce.sales.quotation.update","Edit a draft quotation","quotation.update"),
 op!("commerce.sales.quotation.transition","Change quotation status","quotation.transition"),
 op!("commerce.sales.order.create","Create a sales order","order.create"),
+op!("commerce.sales.order.update","Edit a draft sales order","order.update"),
+op!("commerce.sales.order.update_shipping","Update order shipping metadata","order.update_shipping"),
 op!("commerce.sales.order.transition","Confirm or cancel a sales order","order.transition")],guides:&[]})}

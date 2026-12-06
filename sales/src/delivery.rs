@@ -22,7 +22,7 @@ pub(crate) async fn has_active(
 ) -> Result<bool> {
     Ok(c.query_opt("SELECT id FROM commerce_sales_documents WHERE tenant_id=$1 AND company_id=$2 AND kind='delivery' AND (facts->>'order_id')::bigint=$3 AND status<>'cancelled' LIMIT 1", &[&s.tenant(), &co, &order]).await?.is_some())
 }
-async fn quantities(
+pub(crate) async fn quantities(
     c: &dyn OperationClient,
     s: &Scope,
     co: i64,
