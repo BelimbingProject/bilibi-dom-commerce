@@ -238,7 +238,7 @@ pub(super) fn render_view(state: &PricingState) -> Result<Html> {
     let mut currency_combo = None;
     let form_title;
     let form_event;
-    if state.editing_tier_id.is_some() {
+    if state.editing_tier.is_some() {
         form_title = "Edit price tier";
         form_event = "update_price_tier";
         form_fields.push(field(state, "min_quantity", "Minimum quantity (optional)"));
@@ -389,7 +389,7 @@ pub(super) fn render_view(state: &PricingState) -> Result<Html> {
             "Price tier"
         },
         manage: state.manage && state.selected_company.is_some(),
-        editing: state.creating || state.editing_tier_id.is_some(),
+        editing: state.creating || state.editing_tier.is_some(),
         show_picker: state.creating && state.tab == "tiers",
         picker: state.picker_html.clone(),
         currency: currency_combo,

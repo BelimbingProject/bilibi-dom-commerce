@@ -346,12 +346,7 @@ pub(crate) async fn prepare(
                 "This sales order is already fully delivered.",
             ));
         }
-        let patch = if let Some(nested) = v.get("shipping") {
-            nested
-        } else {
-            v
-        };
-        p.shipping = shipping::merge(&old.shipping, patch)?;
+        p.shipping = shipping::merge(&old.shipping, v)?;
         p.target = old.status.clone();
         return Ok(p);
     }

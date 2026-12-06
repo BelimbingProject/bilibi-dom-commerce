@@ -57,7 +57,7 @@ pub(super) struct PricingState {
     pub(super) selected_group_id: Option<i64>,
     pub(super) group_members: Vec<GroupMember>,
     pub(super) creating: bool,
-    pub(super) editing_tier_id: Option<i64>,
+    pub(super) editing_tier: Option<(i64, i64)>,
     pub(super) picker_html: Html,
     pub(super) form: HashMap<String, String>,
     pub(super) errors: BTreeMap<String, Vec<String>>,
@@ -93,7 +93,7 @@ impl PricingState {
             selected_group_id: None,
             group_members: Vec::new(),
             creating: false,
-            editing_tier_id: None,
+            editing_tier: None,
             picker_html: Html::EMPTY,
             form: HashMap::new(),
             errors: BTreeMap::new(),
@@ -276,7 +276,7 @@ impl PricingState {
             "page" => self.list.put_page(Some(text(v, "page"))),
             "new" => {
                 self.creating = true;
-                self.editing_tier_id = None;
+                self.editing_tier = None;
                 self.errors.clear();
                 self.form.clear();
                 if self.tab == "tiers" {
@@ -286,7 +286,7 @@ impl PricingState {
             }
             "close" => {
                 self.creating = false;
-                self.editing_tier_id = None;
+                self.editing_tier = None;
                 self.errors.clear();
             }
             "draft" => {
@@ -323,7 +323,7 @@ impl PricingState {
                         catalog::get_price_tier(&**c, scope.tenant(), co, id).await?
                     {
                         self.creating = false;
-                        self.editing_tier_id = Some(tier.id);
+                        self.editing_tier = Some((tier.id, tier.revision));
                         self.errors.clear();
                         self.form.clear();
                         self.form
@@ -333,8 +333,6 @@ impl PricingState {
                             .insert("valid_from".into(), tier.valid_from.unwrap_or_default());
                         self.form
                             .insert("valid_to".into(), tier.valid_to.unwrap_or_default());
-                        self.form
-                            .insert("revision".into(), tier.revision.to_string());
                     }
                 }
             }
@@ -402,14 +400,9 @@ impl PricingState {
                 let Some(co) = self.selected_company else {
                     return Ok(());
                 };
-                let Some(id) = self.editing_tier_id else {
+                let Some((id, rev)) = self.editing_tier else {
                     return Ok(());
                 };
-                let rev = self
-                    .form
-                    .get("revision")
-                    .and_then(|s| s.parse::<i64>().ok())
-                    .unwrap_or(0);
                 let opt = |key: &str| -> Value {
                     self.form
                         .get(key)
@@ -555,7 +548,7 @@ impl PricingState {
                     .map_err(|_| Error::Invalid)?;
                 self.selected_group_id = Some(id);
                 self.creating = false;
-                self.editing_tier_id = None;
+                self.editing_tier = None;
                 self.form.clear();
                 self.form.insert("customer_kind".into(), "company".into());
             }
@@ -635,7 +628,7 @@ impl PricingState {
             Ok(_) => {
                 self.flash = Some((StatusKind::Success, "Saved.".into()));
                 self.creating = false;
-                self.editing_tier_id = None;
+                self.editing_tier = None;
                 self.errors.clear();
                 self.form.clear();
             }
@@ -697,7 +690,7 @@ impl LiveState<Scope, Error> for PricingState {
                         _ => "tiers".into(),
                     };
                     self.creating = false;
-                    self.editing_tier_id = None;
+                    self.editing_tier = None;
                 }
                 LiveInput::Event(v) => self.event(r.db, r.scope, r.credential, v).await?,
                 _ => {}

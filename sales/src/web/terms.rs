@@ -52,7 +52,7 @@ pub(super) struct TermsState {
     incoterms: Vec<Incoterm>,
     payment_terms: Vec<PaymentTerm>,
     creating: bool,
-    editing_payment_id: Option<i64>,
+    editing_payment: Option<(i64, i64)>,
     form: HashMap<String, String>,
     errors: BTreeMap<String, Vec<String>>,
     statuses: CommitStates,
@@ -73,7 +73,7 @@ impl TermsState {
             incoterms: Vec::new(),
             payment_terms: Vec::new(),
             creating: false,
-            editing_payment_id: None,
+            editing_payment: None,
             form: HashMap::new(),
             errors: BTreeMap::new(),
             statuses: CommitStates::default(),
@@ -169,7 +169,7 @@ impl TermsState {
             "page" => self.list.put_page(Some(text(v, "page"))),
             "new" => {
                 self.creating = true;
-                self.editing_payment_id = None;
+                self.editing_payment = None;
                 self.form.clear();
                 self.errors.clear();
                 if self.kind == TermsKind::PaymentTerms {
@@ -186,7 +186,7 @@ impl TermsState {
                         catalog::get_payment_term_by_id(&**c, scope.tenant(), co, id).await?
                     {
                         self.creating = false;
-                        self.editing_payment_id = Some(term.id);
+                        self.editing_payment = Some((term.id, term.revision));
                         self.errors.clear();
                         self.form.clear();
                         self.form.insert("description".into(), term.description);
@@ -195,14 +195,12 @@ impl TermsState {
                             "net_days".into(),
                             term.net_days.map(|d| d.to_string()).unwrap_or_default(),
                         );
-                        self.form
-                            .insert("revision".into(), term.revision.to_string());
                     }
                 }
             }
             "close" => {
                 self.creating = false;
-                self.editing_payment_id = None;
+                self.editing_payment = None;
                 self.errors.clear();
             }
             "draft" => {
@@ -327,7 +325,7 @@ impl TermsState {
                 let Some(co) = self.selected_company else {
                     return Ok(());
                 };
-                let Some(id) = self.editing_payment_id else {
+                let Some((id, rev)) = self.editing_payment else {
                     return Ok(());
                 };
                 let rule_kind = self
@@ -335,11 +333,6 @@ impl TermsState {
                     .get("rule_kind")
                     .cloned()
                     .unwrap_or_else(|| "net_days".into());
-                let rev = self
-                    .form
-                    .get("revision")
-                    .and_then(|s| s.parse::<i64>().ok())
-                    .unwrap_or(0);
                 let mut input = json!({
                     "company_id": co,
                     "id": id,
@@ -419,7 +412,7 @@ impl TermsState {
             Ok(_) => {
                 self.flash = Some((StatusKind::Success, "Saved.".into()));
                 self.creating = false;
-                self.editing_payment_id = None;
+                self.editing_payment = None;
                 self.errors.clear();
                 self.form.clear();
             }
@@ -631,7 +624,7 @@ impl TermsState {
         let mut form_fields = Vec::new();
         let form_event;
         let form_title;
-        if self.editing_payment_id.is_some() {
+        if self.editing_payment.is_some() {
             form_title = "Edit payment term";
             form_event = "update_payment_term";
             form_fields.push(self.field("description", "Description").required());
@@ -685,7 +678,7 @@ impl TermsState {
             title,
             noun,
             manage: self.manage && self.selected_company.is_some(),
-            editing: self.creating || self.editing_payment_id.is_some(),
+            editing: self.creating || self.editing_payment.is_some(),
             form_title,
             form_event,
             flash,

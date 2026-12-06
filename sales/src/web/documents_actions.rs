@@ -4,6 +4,7 @@ use super::{
 };
 use crate::{contributions::PAGES, custom, prepare::text, MANAGE};
 use bilibi_agent_api::page::Call;
+use bilibi_custom_fields::Kind;
 use bilibi_database::{Db, Error, Result};
 use bilibi_grid::PageColumns;
 use bilibi_tenancy::Scope;
@@ -110,6 +111,29 @@ impl DocState {
             v["lines"] = json!(lines);
         }
         v
+    }
+
+    fn apply_posted_form(&mut self, v: &Value) {
+        let preserved: Vec<(String, String)> = self
+            .form
+            .iter()
+            .filter(|(k, _)| {
+                (k.starts_with("line_") && k.ends_with("_product"))
+                    || self
+                        .custom_defs
+                        .iter()
+                        .any(|d| d.kind == Kind::Reference && custom::name(&d.key) == **k)
+            })
+            .filter(|(k, _)| {
+                !v.as_object()
+                    .is_some_and(|m| m.contains_key(&format!("form[{k}]")))
+            })
+            .map(|(k, val)| (k.clone(), val.clone()))
+            .collect();
+        self.form = posted(v);
+        for (k, val) in preserved {
+            self.form.entry(k).or_insert(val);
+        }
     }
 
     pub(super) async fn submit(
@@ -266,23 +290,7 @@ impl DocState {
                 self.pending = None;
             }
             "draft" => {
-                let preserved_pickers: Vec<(String, String)> = self
-                    .form
-                    .iter()
-                    .filter(|(k, _)| {
-                        (k.starts_with("line_") && k.ends_with("_product"))
-                            || (k.starts_with("cf_") && !k.ends_with("_search"))
-                    })
-                    .filter(|(k, _)| {
-                        !v.as_object()
-                            .is_some_and(|m| m.contains_key(&format!("form[{k}]")))
-                    })
-                    .map(|(k, val)| (k.clone(), val.clone()))
-                    .collect();
-                self.form = posted(v);
-                for (k, val) in preserved_pickers {
-                    self.form.entry(k).or_insert(val);
-                }
+                self.apply_posted_form(v);
                 self.errors.clear();
             }
             "pick_create_custom_ref" => {
@@ -302,23 +310,7 @@ impl DocState {
                 }
             }
             "create_quotation" | "create_order" | "create_delivery" | "create_return" => {
-                let preserved: Vec<(String, String)> = self
-                    .form
-                    .iter()
-                    .filter(|(k, _)| {
-                        (k.starts_with("line_") && k.ends_with("_product"))
-                            || (k.starts_with("cf_") && !k.ends_with("_search"))
-                    })
-                    .filter(|(k, _)| {
-                        !v.as_object()
-                            .is_some_and(|m| m.contains_key(&format!("form[{k}]")))
-                    })
-                    .map(|(k, val)| (k.clone(), val.clone()))
-                    .collect();
-                self.form = posted(v);
-                for (k, val) in preserved {
-                    self.form.entry(k).or_insert(val);
-                }
+                self.apply_posted_form(v);
                 if matches!(self.kind, "delivery" | "return") && text(v, "intent") == "load_order" {
                     self.source = None;
                     self.source_requested = true;

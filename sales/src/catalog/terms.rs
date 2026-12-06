@@ -119,8 +119,11 @@ pub(crate) async fn get_incoterm(
                     COALESCE(c.revision, 0) AS revision, \
                     (s.code IS NOT NULL) AS standard \
              FROM commerce_sales_standard_incoterms s \
-             FULL OUTER JOIN commerce_sales_incoterms c \
-               ON c.tenant_id=$1 AND c.company_id=$2 AND c.code=s.code \
+             FULL OUTER JOIN ( \
+                 SELECT id, code, description, active, revision \
+                 FROM commerce_sales_incoterms \
+                 WHERE tenant_id=$1 AND company_id=$2 \
+             ) c ON c.code=s.code \
              WHERE COALESCE(c.code, s.code)=$3",
             &[&tenant, &company, &code],
         )
@@ -484,8 +487,18 @@ pub(crate) async fn preview_update_payment_term(
     } else {
         old.description.clone()
     };
-    let (rule_kind, net_days) = if v.get("rule_kind").is_some() {
-        validate_payment_rule(v)?
+    let (rule_kind, net_days) = if v.get("rule_kind").is_some() || v.get("net_days").is_some() {
+        let rule_kind_val = v
+            .get("rule_kind")
+            .cloned()
+            .unwrap_or_else(|| json!(old.rule_kind));
+        let mut merged = json!({ "rule_kind": rule_kind_val });
+        if let Some(nd) = v.get("net_days") {
+            merged["net_days"] = nd.clone();
+        } else if rule_kind_val.as_str() == Some(old.rule_kind.as_str()) {
+            merged["net_days"] = json!(old.net_days);
+        }
+        validate_payment_rule(&merged)?
     } else {
         (old.rule_kind.clone(), old.net_days)
     };
