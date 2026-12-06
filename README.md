@@ -31,21 +31,25 @@ Each kind of record has one list and one detail page under **Commerce**:
 
 | Page | What you can do |
 | --- | --- |
-| Quotations | Create a quotation, mark it sent, then accept, reject or expire it. |
-| Sales orders | Create directly or copy an accepted quotation, then confirm or cancel. See delivered and remaining quantities on each line. |
+| Quotations | Create a draft quotation, edit header and lines in place while in draft, mark it sent, then accept, reject or expire it. |
+| Sales orders | Create directly or copy an accepted quotation, edit draft header, lines and shipping metadata in place, then confirm or cancel. See delivered, remaining, returned and returnable quantities on each line. |
 | Delivery orders | Choose a confirmed sales order, save full or partial quantities, then ship and mark delivered. Print an A4 delivery order. |
+| Sales returns | Choose a confirmed sales order with delivered quantities, save full or partial return quantities, then receive or cancel. |
+| Customer prices | Maintain customer price groups and customer or group product price tiers with optional minimum quantity and validity dates. |
+| Incoterms | Maintain the company Incoterms catalog seeded with the standard ICC Incoterms 2020 codes. |
+| Payment terms | Maintain company payment terms with a due-date rule (`net_days` or `against_document`). |
 
 A customer is a Core Company or Person. Enter its existing Core code and choose its type. Commerce proves that you can use that record and stores its kind and ID, without creating a separate customer identity. On the Companies list, a row's actions menu offers **New quotation** and **New sales order**, which open the new form with that company filled in.
 
-Choose a product by name using the shared picker, then enter quantity, tax code and tax rate. Commerce copies the description, base unit and Core selling price when you save. The price is for the selected work company, currency and pricing date (today by default). A missing price stays missing: add a dated selling price on the Core Products page before saving. You can also leave the product unchosen and type description, quantity, unit, price and tax. A zero tax rate must be entered explicitly; Commerce supplies no company-specific tax codes, units, currency or prices.
+Choose a product by name using the shared picker, then enter quantity, tax code and tax rate. Commerce copies the description and base unit, and prefills the default unit price from any matching customer or customer-group price tier before falling back to the Core selling price for the selected work company, currency and pricing date (today by default). Draft unit prices remain editable. You can also leave the product unchosen and type description, quantity, unit, price and tax. A zero tax rate must be entered explicitly; Commerce supplies no company-specific tax codes, units, currency or prices.
 
-Documents keep their original lines and totals. Product edits do not rewrite them. To correct a quotation before sending, create a replacement; documents have no draft editor in this first slice. Each accepted quotation can create at most one sales order. Copying it retains the quoted prices and tax, even if the product or selling price has changed, but the customer must still be active and usable; you cannot also enter a customer or lines, and a currency or customer type you enter must match the quotation. A reference (such as the customer's PO number) is kept on the order.
+Draft quotations and sales orders can be edited (header, lines, terms and custom fields) in place until sent or confirmed; confirmed document facts stay immutable. Shipping container and vessel metadata on sales orders remains editable until the order is fully delivered or cancelled. Each accepted quotation can create at most one sales order. Copying it retains the quoted prices and tax, even if the product or selling price has changed, but the customer must still be active and usable; you cannot also enter a customer or lines, and a currency or customer type you enter must match the quotation. A reference (such as the customer's PO number) is kept on the order.
 
 “Sent” records that you sent the quotation yourself; Commerce does not send email. “Accept” and “Reject” record the customer's decision entered by a member of staff. A quotation may be accepted or rejected through its valid-until date. It can be expired after that date, using UTC calendar dates. Expiry is a staff action; there is no scheduled expiry job.
 
 Confirmation freezes the order for the event handoff. Cancellation remains available and publishes a separate status fact so a future consumer can reconcile a cancelled order. Cancelling an order does not reverse an invoice.
 
-The Finance consumer, stock, curated catalogs and discount tiers are follow-up work. The repository does not mount itself into a published Bilibi application.
+Quotations and sales orders opt into `base/custom_fields` (`commerce_sales_quotation` and `commerce_sales_order`) so tenants and Extensions can add fields without modifying Commerce. Finance and Factory subscribers are follow-up work. The repository does not mount itself into a published Bilibi application.
 
 ## Where to go next
 

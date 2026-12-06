@@ -1,11 +1,13 @@
 //! All business validation and exact arithmetic live here, shared by preview
-//! and commit. Product references resolve under the company lock.
-use crate::{store, Record};
+//! and commit. Product references and trade terms resolve under the company lock.
+use crate::{catalog, custom, shipping, store, Record};
 use bilibi_agent_api::{Error, OperationClient, Result};
+use bilibi_custom_fields::CustomFields;
+use bilibi_database::MutationTransaction;
 use bilibi_records::Records;
 use bilibi_tenancy::{PartyProofs, Scope};
 use rust_decimal::{Decimal, RoundingStrategy};
-use serde_json::{json, Value};
+use serde_json::{json, Map, Value};
 use std::str::FromStr;
 
 pub(crate) fn text<'a>(v: &'a Value, k: &str) -> &'a str {
@@ -54,7 +56,7 @@ pub(crate) fn decimal(v: &Value, k: &str, positive: bool) -> Result<Decimal> {
     }
     Ok(d)
 }
-fn money(d: Decimal, places: u32) -> Decimal {
+pub(crate) fn money(d: Decimal, places: u32) -> Decimal {
     let mut d = d.round_dp_with_strategy(places, RoundingStrategy::MidpointAwayFromZero);
     d.rescale(places);
     d
@@ -79,32 +81,37 @@ pub(crate) struct Prepared {
     pub code: String,
     pub old: Option<Record>,
     pub facts: Value,
+    pub shipping: Value,
+    pub custom_fields: Value,
     pub target: String,
     pub reason: String,
     pub quotation: Option<i64>,
-    /// The currency a new document takes, for the commit's `check`.
+    /// The currency a new or updated document takes, for the commit's `check`.
     pub assigns_currency: Option<String>,
 }
 impl Prepared {
     pub fn review(&self) -> Value {
-        json!({"company_id":self.company,"kind":self.kind,"code":self.code,"before":self.old.as_ref().map(Record::snapshot),"facts":self.facts,"status":self.target,"reason":self.reason,"quotation_id":self.quotation})
+        json!({
+            "company_id": self.company,
+            "kind": self.kind,
+            "code": self.code,
+            "before": self.old.as_ref().map(Record::snapshot),
+            "facts": self.facts,
+            "shipping": self.shipping,
+            "custom_fields": self.custom_fields,
+            "status": self.target,
+            "reason": self.reason,
+            "quotation_id": self.quotation
+        })
     }
 }
 
-// Preview and commit read the currency the same way: any current one may be
-// chosen. The commit then hands it to Core Currency's `check` on its own
-// transaction (`Prepared::assigns_currency`), which marks it used.
 async fn currency(
-    c: &dyn OperationClient,
+    sql: &tokio_postgres::Transaction<'_>,
     scope: &Scope,
     code: &str,
     currencies: &bilibi_currency::Currencies,
-    tx: Option<&bilibi_database::MutationTransaction<'_>>,
 ) -> Result<bilibi_currency::Currency> {
-    let sql = match tx {
-        Some(tx) => tx.sql(),
-        None => c.transaction().ok_or(bilibi_database::Error::Internal)?,
-    };
     let currency = currencies
         .get(sql, scope, code)
         .await?
@@ -118,6 +125,152 @@ async fn currency(
     Ok(currency)
 }
 
+async fn resolve_lines(
+    c: &dyn OperationClient,
+    sql: &tokio_postgres::Transaction<'_>,
+    scope: &Scope,
+    co: i64,
+    customer_kind: &str,
+    customer_id: i64,
+    currency_code: &str,
+    places: u32,
+    price_on: &str,
+    input: &[Value],
+    records: &Records,
+    products: &bilibi_product::Products,
+) -> Result<(Vec<Value>, Decimal, Decimal)> {
+    let mut lines = Vec::new();
+    let mut subtotal = Decimal::ZERO;
+    let mut tax_total = Decimal::ZERO;
+    for (i, line) in input.iter().enumerate() {
+        let mut source = line.clone();
+        let mut product_code = Value::Null;
+        let mut product_id = match line.get("product_id") {
+            None | Some(Value::Null) => None,
+            Some(_) => Some(integer(line, "product_id")?),
+        };
+        let quantity = decimal(&source, "quantity", true)?;
+        if let Some(id) = product_id {
+            let reference = records
+                .check(c, scope, "product", &id.to_string())
+                .await?
+                .map_err(|e| bilibi_agent_api::invalid("lines", e.message()))?;
+            let id = reference
+                .id
+                .parse::<i64>()
+                .map_err(|_| bilibi_database::Error::Internal)?;
+            product_id = Some(id);
+            let product = products.get(sql, scope, id).await?;
+            if text(&source, "description").is_empty() {
+                source["description"] = json!(product.name);
+            }
+            if text(&source, "unit").is_empty() {
+                source["unit"] = json!(product.base_unit);
+            }
+            if text(&source, "unit_price").is_empty() {
+                let price = catalog::resolve_unit_price(
+                    sql,
+                    scope,
+                    co,
+                    Some(customer_kind),
+                    Some(customer_id),
+                    id,
+                    currency_code,
+                    quantity,
+                    price_on,
+                    products,
+                )
+                .await?
+                .ok_or_else(|| {
+                    bilibi_agent_api::invalid(
+                        "lines",
+                        "This product has no price for the customer, selling company, currency and pricing date. Enter a unit price or add a price in Products or Customer prices.",
+                    )
+                })?;
+                source["unit_price"] = json!(price.to_string());
+            }
+            product_code = json!(product.code);
+        }
+        let price = money(decimal(&source, "unit_price", false)?, places);
+        let rate = decimal(&source, "tax_rate", false)?;
+        if rate > Decimal::from(100) {
+            return Err(bilibi_agent_api::invalid(
+                "tax_rate",
+                "Tax rate must be from 0 to 100 percent.",
+            ));
+        }
+        let net = money(
+            quantity.checked_mul(price).ok_or_else(|| {
+                bilibi_agent_api::invalid("lines", "The line amount is too large.")
+            })?,
+            places,
+        );
+        let tax = money(net * rate / Decimal::from(100), places);
+        subtotal += net;
+        tax_total += tax;
+        lines.push(json!({
+            "line_number": i + 1,
+            "product_id": product_id,
+            "product_code": product_code,
+            "description": required(&source, "description", 500)?,
+            "unit": required(&source, "unit", 80)?,
+            "quantity": quantity.to_string(),
+            "unit_price": price.to_string(),
+            "tax_code": required(&source, "tax_code", 50)?,
+            "tax_rate": rate.to_string(),
+            "subtotal": net.to_string(),
+            "tax_total": tax.to_string(),
+            "total": (net + tax).to_string(),
+        }));
+    }
+    Ok((lines, subtotal, tax_total))
+}
+
+async fn apply_terms(
+    c: &dyn OperationClient,
+    tenant: i64,
+    co: i64,
+    v: &Value,
+    facts: &mut Value,
+    held_incoterm: Option<&str>,
+    held_payment: Option<&str>,
+) -> Result<()> {
+    if let Some(raw) = v.get("incoterm_code") {
+        let code = if raw.is_null() {
+            ""
+        } else {
+            raw.as_str().unwrap_or_default().trim()
+        };
+        if let Some(term) = catalog::resolve_incoterm(c, tenant, co, code, held_incoterm).await? {
+            facts["incoterm_code"] = json!(term.code);
+            facts["incoterm_description"] = json!(term.description);
+        } else {
+            facts["incoterm_code"] = Value::Null;
+            facts["incoterm_description"] = Value::Null;
+        }
+    }
+    if let Some(raw) = v.get("payment_term_code") {
+        let code = if raw.is_null() {
+            ""
+        } else {
+            raw.as_str().unwrap_or_default().trim()
+        };
+        if let Some(term) = catalog::resolve_payment_term(c, tenant, co, code, held_payment).await?
+        {
+            facts["payment_term_code"] = json!(term.code);
+            facts["payment_term_description"] = json!(term.description);
+            facts["payment_term_rule_kind"] = json!(term.rule_kind);
+            facts["payment_term_net_days"] = json!(term.net_days);
+        } else {
+            facts["payment_term_code"] = Value::Null;
+            facts["payment_term_description"] = Value::Null;
+            facts["payment_term_rule_kind"] = Value::Null;
+            facts["payment_term_net_days"] = Value::Null;
+        }
+    }
+    Ok(())
+}
+
 pub(crate) async fn prepare(
     c: &dyn OperationClient,
     scope: &Scope,
@@ -127,13 +280,16 @@ pub(crate) async fn prepare(
     parties: &PartyProofs,
     currencies: &bilibi_currency::Currencies,
     products: &bilibi_product::Products,
-    tx: Option<&bilibi_database::MutationTransaction<'_>>,
+    custom_fields: &CustomFields,
+    tx: Option<&MutationTransaction<'_>>,
 ) -> Result<Prepared> {
     let co = integer(v, "company_id")?;
     let kind = if action.starts_with("quotation") {
         "quotation"
     } else if action.starts_with("delivery") {
         "delivery"
+    } else if action.starts_with("return") {
+        "return"
     } else {
         "order"
     };
@@ -143,12 +299,18 @@ pub(crate) async fn prepare(
         code: String::new(),
         old: None,
         facts: json!({}),
+        shipping: json!({}),
+        custom_fields: json!({}),
         target: "draft".into(),
         reason: String::new(),
         quotation: None,
         assigns_currency: None,
     };
-    if action.ends_with("transition") {
+
+    if action.ends_with("transition")
+        || action.ends_with("update")
+        || action == "order.update_shipping"
+    {
         let old = store::get(c, scope.tenant(), co, kind, integer(v, "id")?)
             .await?
             .ok_or(Error::NotFound)?;
@@ -157,11 +319,38 @@ pub(crate) async fn prepare(
         }
         p.code = old.code.clone();
         p.facts = old.facts.clone();
+        p.shipping = old.shipping.clone();
+        p.custom_fields = old.custom_fields.clone();
+        p.target = old.status.clone();
         p.old = Some(old);
     }
+
     if kind == "delivery" {
         return crate::delivery::prepare(c, scope, v, p, parties).await;
     }
+    if kind == "return" {
+        return crate::returns::prepare(c, scope, v, p, parties, currencies, tx).await;
+    }
+
+    if action == "order.update_shipping" {
+        let old = p.old.as_ref().ok_or(Error::NotFound)?;
+        if !matches!(old.status.as_str(), "draft" | "confirmed") {
+            return Err(bilibi_agent_api::invalid(
+                "status",
+                "Shipping details cannot be updated on a cancelled sales order.",
+            ));
+        }
+        if old.status == "confirmed" && shipping::is_fully_delivered(c, scope, co, old).await? {
+            return Err(bilibi_agent_api::invalid(
+                "status",
+                "This sales order is already fully delivered.",
+            ));
+        }
+        p.shipping = shipping::merge(&old.shipping, v)?;
+        p.target = old.status.clone();
+        return Ok(p);
+    }
+
     if action.ends_with("transition") {
         let old = p.old.as_ref().ok_or(Error::NotFound)?;
         let to = required(v, "status", 20)?;
@@ -209,6 +398,186 @@ pub(crate) async fn prepare(
         p.target = to;
         return Ok(p);
     }
+
+    let sql = match tx {
+        Some(tx) => tx.sql(),
+        None => c.transaction().ok_or(bilibi_database::Error::Internal)?,
+    };
+
+    if action.ends_with("update") {
+        let old = p.old.as_ref().ok_or(Error::NotFound)?.clone();
+        if old.status != "draft" {
+            return Err(bilibi_agent_api::invalid(
+                "status",
+                "Only draft documents can be edited.",
+            ));
+        }
+        let customer_kind = if v.get("customer_kind").is_some_and(|x| !x.is_null()) {
+            required(v, "customer_kind", 20)?
+        } else {
+            text(&old.facts, "customer_kind").to_owned()
+        };
+        let customer_code = if v.get("customer_code").is_some_and(|x| !x.is_null()) {
+            required(v, "customer_code", 255)?
+        } else {
+            text(&old.facts, "customer_code").to_owned()
+        };
+        let (customer_kind, customer_id, customer_code) = catalog::verify_customer(
+            c,
+            scope,
+            co,
+            records,
+            parties,
+            &customer_kind,
+            &customer_code,
+        )
+        .await?;
+
+        let old_curr = text(&old.facts, "currency_code");
+        let new_curr = if v.get("currency_code").is_some_and(|x| !x.is_null()) {
+            text(v, "currency_code")
+        } else {
+            old_curr
+        };
+        let curr = currency(sql, scope, new_curr, currencies).await?;
+        let currency_changed = curr.code != old_curr;
+        if v.get("currency_code").is_some_and(|x| !x.is_null()) {
+            p.assigns_currency = Some(curr.code.clone());
+        }
+        let places = curr.minor_units;
+
+        let price_on = if v.get("price_on").is_some_and(|x| !x.is_null()) {
+            let val = text(v, "price_on");
+            if val.is_empty() {
+                today()
+            } else {
+                date(v, "price_on")?
+            }
+        } else {
+            text(&old.facts, "price_on").to_owned()
+        };
+        let _ = price_on
+            .parse::<bilibi_product::Date>()
+            .map_err(|_| bilibi_agent_api::invalid("price_on", "Choose a pricing date."))?;
+
+        let reference = match v.get("reference") {
+            None => text(&old.facts, "reference").to_owned(),
+            Some(Value::Null) => String::new(),
+            Some(_) => {
+                let r = text(v, "reference");
+                if r.chars().count() > 200 {
+                    return Err(bilibi_agent_api::invalid(
+                        "reference",
+                        "Use up to 200 characters.",
+                    ));
+                }
+                r.to_owned()
+            }
+        };
+
+        let valid_until = if kind == "quotation" {
+            let d = if v.get("valid_until").is_some_and(|x| !x.is_null()) {
+                date(v, "valid_until")?
+            } else {
+                text(&old.facts, "valid_until").to_owned()
+            };
+            if v.get("valid_until").is_some_and(|x| !x.is_null()) && d < today() {
+                return Err(bilibi_agent_api::invalid(
+                    "valid_until",
+                    "Choose today or a later date.",
+                ));
+            }
+            Some(d)
+        } else {
+            None
+        };
+
+        let (lines, subtotal, tax_total) =
+            if let Some(raw_lines) = v.get("lines").filter(|x| !x.is_null()) {
+                let input = raw_lines
+                    .as_array()
+                    .filter(|a| !a.is_empty() && a.len() <= 100)
+                    .ok_or_else(|| {
+                        bilibi_agent_api::invalid("lines", "Add between 1 and 100 lines.")
+                    })?;
+                resolve_lines(
+                    c,
+                    sql,
+                    scope,
+                    co,
+                    &customer_kind,
+                    customer_id,
+                    &curr.code,
+                    places,
+                    &price_on,
+                    input,
+                    records,
+                    products,
+                )
+                .await?
+            } else {
+                if currency_changed {
+                    return Err(bilibi_agent_api::invalid(
+                        "lines",
+                        "Provide lines when changing the document currency.",
+                    ));
+                }
+                let existing = old.facts["lines"]
+                    .as_array()
+                    .cloned()
+                    .ok_or(bilibi_database::Error::Internal)?;
+                let sub = Decimal::from_str(text(&old.facts, "subtotal"))
+                    .map_err(|_| bilibi_database::Error::Internal)?;
+                let tax = Decimal::from_str(text(&old.facts, "tax_total"))
+                    .map_err(|_| bilibi_database::Error::Internal)?;
+                (existing, sub, tax)
+            };
+
+        let mut facts = old.facts.clone();
+        facts["customer_kind"] = json!(customer_kind);
+        facts["customer_id"] = json!(customer_id);
+        facts["customer_code"] = json!(customer_code);
+        facts["currency_code"] = json!(curr.code);
+        facts["price_on"] = json!(price_on);
+        facts["valid_until"] = json!(valid_until);
+        facts["reference"] = json!(reference);
+        facts["lines"] = json!(lines);
+        facts["subtotal"] = json!(money(subtotal, places).to_string());
+        facts["tax_total"] = json!(money(tax_total, places).to_string());
+        facts["total"] = json!(money(subtotal + tax_total, places).to_string());
+
+        let held_incoterm = old.facts["incoterm_code"].as_str();
+        let held_payment = old.facts["payment_term_code"].as_str();
+        apply_terms(
+            c,
+            scope.tenant(),
+            co,
+            v,
+            &mut facts,
+            held_incoterm,
+            held_payment,
+        )
+        .await?;
+        p.facts = facts;
+
+        if kind == "order" {
+            if let Some(patch) = v.get("shipping") {
+                p.shipping = shipping::merge(&old.shipping, patch)?;
+            }
+        }
+
+        if let Some(raw_custom) = v.get("custom") {
+            let patch = custom::parse_pairs(raw_custom)?;
+            let current = old.custom_fields.as_object().cloned().unwrap_or_default();
+            p.custom_fields =
+                custom::validate_and_merge(custom_fields, sql, tx, scope, kind, &patch, &current)
+                    .await?;
+        }
+        p.target = "draft".into();
+        return Ok(p);
+    }
+
+    // Create quotation or sales order
     if v["quotation_id"].as_i64().is_some() && v["quotation_number"].as_i64().is_some() {
         return Err(bilibi_agent_api::invalid(
             "quotation_id",
@@ -242,7 +611,12 @@ pub(crate) async fn prepare(
                 "Choose an accepted quotation.",
             ));
         }
-        if c.query_opt("SELECT id FROM commerce_sales_documents WHERE tenant_id=$1 AND company_id=$2 AND quotation_id=$3",&[&scope.tenant(),&co,&id]).await?.is_some() {return Err(bilibi_agent_api::invalid("quotation_id","A sales order already exists for this quotation."));}
+        if c.query_opt("SELECT id FROM commerce_sales_documents WHERE tenant_id=$1 AND company_id=$2 AND quotation_id=$3",&[&scope.tenant(),&co,&id]).await?.is_some() {
+            return Err(bilibi_agent_api::invalid(
+                "quotation_id",
+                "A sales order already exists for this quotation.",
+            ));
+        }
         for field in ["currency_code", "customer_kind", "price_on"] {
             let given = text(v, field);
             if !given.is_empty() && given != text(&quote.facts, field) {
@@ -254,6 +628,7 @@ pub(crate) async fn prepare(
         }
         from_quote = Some((id, quote));
     }
+
     let (customer_kind, customer_code) = match &from_quote {
         Some((_, q)) => (
             text(&q.facts, "customer_kind").to_owned(),
@@ -264,38 +639,17 @@ pub(crate) async fn prepare(
             required(v, "customer_code", 255)?,
         ),
     };
-    if !["company", "person"].contains(&customer_kind.as_str()) {
-        return Err(bilibi_agent_api::invalid(
-            "customer_kind",
-            "Choose Company or Person.",
-        ));
-    }
-    let identity = parties
-        .parties_by_codes(c, scope, std::slice::from_ref(&customer_code))
-        .await?
-        .into_iter()
-        .find(|i| i.record_kind() == customer_kind)
-        .ok_or_else(|| {
-            bilibi_agent_api::invalid(
-                "customer_code",
-                "That Core company or person is not available.",
-            )
-        })?;
-    records
-        .check(c, scope, &customer_kind, &identity.record_id().to_string())
-        .await?
-        .map_err(|_| {
-            bilibi_agent_api::invalid(
-                "customer_code",
-                "You cannot use that Core company or person.",
-            )
-        })?;
-    if identity.status != "active" || (customer_kind == "company" && identity.record_id() == co) {
-        return Err(bilibi_agent_api::invalid(
-            "customer_code",
-            "Choose an active customer other than the current company.",
-        ));
-    }
+    let (customer_kind, customer_id, customer_code) = catalog::verify_customer(
+        c,
+        scope,
+        co,
+        records,
+        parties,
+        &customer_kind,
+        &customer_code,
+    )
+    .await?;
+
     if let Some((id, quote)) = from_quote {
         if text(v, "reference").chars().count() > 200 {
             return Err(bilibi_agent_api::invalid(
@@ -303,89 +657,64 @@ pub(crate) async fn prepare(
                 "Use up to 200 characters.",
             ));
         }
-        let currency = currency(
-            c,
-            scope,
-            text(&quote.facts, "currency_code"),
-            currencies,
-            tx,
-        )
-        .await?;
-        p.assigns_currency = Some(currency.code);
-        p.facts = quote.facts;
-        p.facts["reference"] = json!(text(v, "reference"));
-        p.facts["quotation_id"] = json!(id);
+        let curr = currency(sql, scope, text(&quote.facts, "currency_code"), currencies).await?;
+        p.assigns_currency = Some(curr.code);
+        let mut facts = quote.facts.clone();
+        if !text(v, "reference").is_empty() || v.get("reference").is_some() {
+            facts["reference"] = json!(text(v, "reference"));
+        }
+        facts["quotation_id"] = json!(id);
+        apply_terms(c, scope.tenant(), co, v, &mut facts, None, None).await?;
+        p.facts = facts;
         p.quotation = Some(id);
+        if let Some(patch) = v.get("shipping") {
+            p.shipping = shipping::merge(&json!({}), patch)?;
+        }
+        let carried =
+            custom::carry_to_order(custom_fields, sql, scope, &quote.custom_fields).await?;
+        let base_map = carried.as_object().cloned().unwrap_or_default();
+        let patch = v
+            .get("custom")
+            .map(custom::parse_pairs)
+            .transpose()?
+            .unwrap_or_default();
+        p.custom_fields =
+            custom::validate_and_merge(custom_fields, sql, tx, scope, kind, &patch, &base_map)
+                .await?;
         return Ok(p);
     }
-    let currency = currency(c, scope, text(v, "currency_code"), currencies, tx).await?;
-    p.assigns_currency = Some(currency.code.clone());
-    let places = currency.minor_units;
+
+    let curr = currency(sql, scope, text(v, "currency_code"), currencies).await?;
+    p.assigns_currency = Some(curr.code.clone());
+    let places = curr.minor_units;
     let price_on = if text(v, "price_on").is_empty() {
         today()
     } else {
         date(v, "price_on")?
     };
-    let on = price_on
+    let _ = price_on
         .parse::<bilibi_product::Date>()
         .map_err(|_| bilibi_agent_api::invalid("price_on", "Choose a pricing date."))?;
     let input = v["lines"]
         .as_array()
         .filter(|a| !a.is_empty() && a.len() <= 100)
         .ok_or_else(|| bilibi_agent_api::invalid("lines", "Add between 1 and 100 lines."))?;
-    let mut lines = Vec::new();
-    let mut subtotal = Decimal::ZERO;
-    let mut tax_total = Decimal::ZERO;
-    for (i, line) in input.iter().enumerate() {
-        let mut source = line.clone();
-        let mut product_code = Value::Null;
-        let mut product_id = match line.get("product_id") {
-            None | Some(Value::Null) => None,
-            Some(_) => Some(integer(line, "product_id")?),
-        };
-        if let Some(id) = product_id {
-            let reference = records
-                .check(c, scope, "product", &id.to_string())
-                .await?
-                .map_err(|e| bilibi_agent_api::invalid("lines", e.message()))?;
-            let id = reference
-                .id
-                .parse::<i64>()
-                .map_err(|_| bilibi_database::Error::Internal)?;
-            product_id = Some(id);
-            let sql = if let Some(tx) = tx {
-                tx.sql()
-            } else {
-                c.transaction().ok_or(bilibi_database::Error::Internal)?
-            };
-            let product = products.get(sql, scope, id).await?;
-            let price = products.price(sql, scope, id, co, &currency.code, on).await?
-                .ok_or_else(|| bilibi_agent_api::invalid("lines", "This product has no price for the selling company, currency and pricing date. Add a dated selling price in Products."))?;
-            source["description"] = json!(product.name);
-            source["unit"] = json!(product.base_unit);
-            source["unit_price"] = json!(price.amount.to_string());
-            product_code = json!(product.code);
-        }
-        let quantity = decimal(&source, "quantity", true)?;
-        let price = money(decimal(&source, "unit_price", false)?, places);
-        let rate = decimal(&source, "tax_rate", false)?;
-        if rate > Decimal::from(100) {
-            return Err(bilibi_agent_api::invalid(
-                "tax_rate",
-                "Tax rate must be from 0 to 100 percent.",
-            ));
-        }
-        let net = money(
-            quantity.checked_mul(price).ok_or_else(|| {
-                bilibi_agent_api::invalid("lines", "The line amount is too large.")
-            })?,
-            places,
-        );
-        let tax = money(net * rate / Decimal::from(100), places);
-        subtotal += net;
-        tax_total += tax;
-        lines.push(json!({"line_number":i+1,"product_id":product_id,"product_code":product_code,"description":required(&source,"description",500)?,"unit":required(&source,"unit",80)?,"quantity":quantity.to_string(),"unit_price":price.to_string(),"tax_code":required(&source,"tax_code",50)?,"tax_rate":rate.to_string(),"subtotal":net.to_string(),"tax_total":tax.to_string(),"total":(net+tax).to_string()}));
-    }
+    let (lines, subtotal, tax_total) = resolve_lines(
+        c,
+        sql,
+        scope,
+        co,
+        &customer_kind,
+        customer_id,
+        &curr.code,
+        places,
+        &price_on,
+        input,
+        records,
+        products,
+    )
+    .await?;
+
     let valid_until = if kind == "quotation" {
         let d = date(v, "valid_until")?;
         if d < today() {
@@ -398,12 +727,46 @@ pub(crate) async fn prepare(
     } else {
         None
     };
-    p.facts = json!({"customer_kind":customer_kind,"customer_id":identity.record_id(),"customer_code":customer_code,"currency_code":currency.code,"price_on":price_on,"valid_until":valid_until,"reference":text(v,"reference"),"lines":lines,"subtotal":money(subtotal,places).to_string(),"tax_total":money(tax_total,places).to_string(),"total":money(subtotal+tax_total,places).to_string()});
     if text(v, "reference").chars().count() > 200 {
         return Err(bilibi_agent_api::invalid(
             "reference",
             "Use up to 200 characters.",
         ));
     }
+    let mut facts = json!({
+        "customer_kind": customer_kind,
+        "customer_id": customer_id,
+        "customer_code": customer_code,
+        "currency_code": curr.code,
+        "price_on": price_on,
+        "valid_until": valid_until,
+        "reference": text(v, "reference"),
+        "incoterm_code": Value::Null,
+        "incoterm_description": Value::Null,
+        "payment_term_code": Value::Null,
+        "payment_term_description": Value::Null,
+        "payment_term_rule_kind": Value::Null,
+        "payment_term_net_days": Value::Null,
+        "lines": lines,
+        "subtotal": money(subtotal, places).to_string(),
+        "tax_total": money(tax_total, places).to_string(),
+        "total": money(subtotal + tax_total, places).to_string(),
+    });
+    apply_terms(c, scope.tenant(), co, v, &mut facts, None, None).await?;
+    p.facts = facts;
+
+    if kind == "order" {
+        if let Some(patch) = v.get("shipping") {
+            p.shipping = shipping::merge(&json!({}), patch)?;
+        }
+    }
+    let patch = v
+        .get("custom")
+        .map(custom::parse_pairs)
+        .transpose()?
+        .unwrap_or_default();
+    p.custom_fields =
+        custom::validate_and_merge(custom_fields, sql, tx, scope, kind, &patch, &Map::new())
+            .await?;
     Ok(p)
 }

@@ -1,6 +1,6 @@
 # Sales contracts
 
-The `commerce/sales` module owns quotations, sales orders, delivery orders and their status history.
+The `commerce/sales` module owns quotations, sales orders, delivery orders, sales returns, company trade catalogs (Incoterms, payment terms, customer price groups and price tiers) and their status history.
 
 ## Writes
 
@@ -8,16 +8,25 @@ Browser actions and agents call the same registered safe-write operations. The b
 
 | Operation | Required facts beyond `company_id` |
 | --- | --- |
-| `commerce.sales.quotation.create` | `customer_kind`, `customer_code`, `currency_code`, `valid_until`, `lines`; optional `reference` |
+| `commerce.sales.quotation.create` | `customer_kind`, `customer_code`, `currency_code`, `valid_until`, `lines`; optional `reference`, `incoterm_code`, `payment_term_code`, `custom` |
+| `commerce.sales.quotation.update` | `id`, current `revision`; optional header fields, `lines`, `incoterm_code`, `payment_term_code`, `custom` (only while `draft`) |
 | `commerce.sales.quotation.transition` | `id`, current `revision`, `status`; `reason` for rejection |
-| `commerce.sales.order.create` | Either `quotation_id` (or `quotation_number`, not both) or the same customer, currency and lines as a quotation; no expiry required. With a quotation, the customer and lines come from it and are checked again, so supplying `customer_code` or `lines` is refused. `reference` is kept on the order. `currency_code` and `customer_kind` are optional and refused only when they differ from the quotation |
+| `commerce.sales.order.create` | Either `quotation_id` (or `quotation_number`, not both) or the same customer, currency and lines as a quotation; no expiry required; optional `reference`, `incoterm_code`, `payment_term_code`, `shipping`, `custom`. With a quotation, the customer and lines come from it and are checked again, so supplying `customer_code` or `lines` is refused. |
+| `commerce.sales.order.update` | `id`, current `revision`; optional header fields, `lines`, `incoterm_code`, `payment_term_code`, `shipping`, `custom` (only while `draft`) |
+| `commerce.sales.order.update_shipping` | `id`, current `revision` and any of `container_type`, `container_count`, `vessel_voyage`, `seal_number`, `port_of_loading`, `port_of_discharge`, `etd`, `eta` (editable on `draft` or `confirmed` until fully delivered) |
 | `commerce.sales.order.transition` | `id`, current `revision`, `status`; `reason` for cancellation |
 | `commerce.sales.delivery.create` | `order_id` or `order_number` (not both); optional `reference`, `ship_to` and `lines` with `order_line_number` and decimal `quantity`. Omit `lines` to deliver all available quantities |
 | `commerce.sales.delivery.transition` | `id`, current `revision`, `status` (`shipped`, `delivered` or `cancelled`); `reason` for cancellation |
+| `commerce.sales.return.create` | `order_id` or `order_number` (not both); optional `reference`, `reason` and `lines` with `order_line_number` and decimal `quantity` bounded by `delivered - already_returned`. Omit `lines` to return all returnable quantities |
+| `commerce.sales.return.transition` | `id`, current `revision`, `status` (`received` or `cancelled`); `reason` for cancellation |
+| `commerce.sales.incoterm.save` / `.set_active` | `code`, `description` (for `save`), `active` (for `set_active`), optional `revision` |
+| `commerce.sales.payment_term.create` / `.update` / `.set_active` | `code`, `description`, `rule_kind` (`net_days` or `against_document`), `net_days` (required for `net_days`, null for `against_document`), `id` and `revision` for updates, `active` for `set_active` |
+| `commerce.sales.customer_group.create` / `.update` / `.assign` / `.remove_member` | Group `code` and `name`, or `group_id` with `customer_kind` and `customer_code` / `customer_id` |
+| `commerce.sales.price_tier.create` / `.update` / `.set_active` | `target_kind` (`customer` or `group`), target customer or `group_id`, `product_id`, `currency_code`, `unit_price`, optional `min_quantity`, `valid_from`, `valid_to`; `id` and `revision` for updates; `active` for `set_active` |
 
-`customer_kind` is `company` or `person`. These are Core record kinds, with the same meaning as Finance receivables. A typed line has `description`, `quantity`, `unit`, `unit_price`, `tax_code` and `tax_rate`. A product line has a Core `product_id`, `quantity`, `tax_code` and `tax_rate`. Core supplies description, base unit and selling price; tax is a transaction fact. `price_on` selects the latest Core price on or before that date for the exact selling company and document currency, defaulting to today (UTC). A missing price refuses the save; zero is valid only when Core stores zero. New selections and saves call Records with kind `product`, so retired or inaccessible products are refused. The stored line includes all resolved facts, its 1-based `line_number`, and subtotal, tax and total.
+`customer_kind` is `company` or `person`. These are Core record kinds, with the same meaning as Finance receivables. A typed line has `description`, `quantity`, `unit`, `unit_price`, `tax_code` and `tax_rate`. A product line has a Core `product_id`, `quantity`, `tax_code` and `tax_rate`, and may optionally override `description`, `unit` or `unit_price`. When `unit_price` is omitted, Commerce resolves it from any matching active direct customer price tier, then any active customer-group price tier, then the latest Core selling price on or before `price_on` (defaulting to today UTC) for the exact selling company and document currency. A missing price refuses the save; zero is valid when stored in a matching tier or Core price, or entered explicitly. New selections and saves call Records with kind `product`, so retired or inaccessible products are refused. The stored line includes all resolved facts, its 1-based `line_number`, and subtotal, tax and total.
 
-Quantities, prices and rates are exact decimal strings with at most four decimal places and values at most 999,999,999. Quantities must be positive; prices and tax may be zero. Rates are percentages from 0 to 100. A document has 1–100 lines. Core Currency supplies the currencies (any current one; the used ones come first in the control) and their decimal places: JPY uses zero and KWD uses three. Line unit prices, subtotals, tax and totals round half away from zero to those places. Document totals add the rounded line amounts. Core prices must match the selling company and document currency; Commerce performs no conversion. A new document checks its currency with Core Currency on the write transaction, which marks a first use. Existing snapshots remain readable after ISO withdraws a currency.
+Quantities, prices and rates are exact decimal strings with at most four decimal places and values at most 999,999,999. Quantities must be positive; prices and tax may be zero. Rates are percentages from 0 to 100. A document has 1–100 lines. Core Currency supplies the currencies (any current one; the used ones come first in the control) and their decimal places: JPY uses zero and KWD uses three. Line unit prices, subtotals, tax and totals round half away from zero to those places. Document totals add the rounded line amounts. Customer price tiers and Core prices must match the selling company and document currency; Commerce performs no conversion. A new document checks its currency with Core Currency on the write transaction, which marks a first use. Existing snapshots remain readable after ISO withdraws a currency.
 
 Quotations move `draft → sent → accepted | rejected | expired`. Sales orders move `draft → confirmed → cancelled`, and drafts may be cancelled. A status change requires the current revision, so stale browser or agent actions are refused. Status history records creation and each transition with account, impersonator, reason and UTC instant. History and document facts are protected against changes and deletion by database triggers.
 
@@ -37,7 +46,7 @@ The sales order record shows delivered, remaining and available quantities per l
 
 ## Record references
 
-Other modules can refer to `commerce.sales.quotation`, `commerce.sales.order` and `commerce.sales.delivery` through Base Records, using the record ID as text. Names and links come from the matching Grid declaration. Each owner checks the tenant, document kind, company desk access and `commerce.sales.view` before revealing a record. Core owns the `product` kind and its single Products list and page. Commerce has no product master, product operations or additional product panel; current delivery quantities belong to documents and need no product-level facts.
+Other modules can refer to `commerce.sales.quotation`, `commerce.sales.order`, `commerce.sales.delivery` and `commerce.sales.return` through Base Records, using the record ID as text. Names and links come from the matching Grid declaration. Each owner checks the tenant, document kind, company desk access and `commerce.sales.view` before revealing a record. Quotations (`commerce_sales_quotation`) and sales orders (`commerce_sales_order`) opt into `base/custom_fields`, storing values in `custom_fields` and exposing `cf_<key>` fields through Grid. Core owns the `product` kind and its single Products list and page. Commerce has no product master, product operations or additional product panel; current delivery and return quantities belong to documents and need no product-level facts.
 
 ## Actions on a company
 
@@ -48,19 +57,20 @@ Commerce registers two Base Records drop targets in `src/web/drops.rs`, so every
 | New quotation | Quotations, with the New quotation form open | `commerce.sales.quotation.create` |
 | New sales order | Sales orders, with the New sales order form open | `commerce.sales.order.create` |
 
-Each takes one company (`?drop=company:<id>`, or a company dropped on the list) and fills Customer type and Customer code with it. It saves nothing: you still add lines and save, and the create contract checks the customer again. A company you cannot see is refused with the Base Records message. Your own work company is refused at save, as when you type its code. Delivery orders and record pages take no drop.
+Each takes one company (`?drop=company:<id>`, or a company dropped on the list) and fills Customer type and Customer code with it. It saves nothing: you still add lines and save, and the create contract checks the customer again. A company you cannot see is refused with the Base Records message. Your own work company is refused at save, as when you type its code. Delivery orders, sales returns and record pages take no drop.
 
-## Events for invoice consumers
+## Events for invoice and stock consumers
 
-Commerce declares three Base event types, each at **version 1**:
+Commerce declares four Base event types for downstream consumers, each at **version 1**:
 
 - `commerce/sales.order_confirmed`: an order moved from draft to confirmed.
 - `commerce/sales.order_status_changed`: an order was confirmed or cancelled.
 - `commerce/sales.delivery_delivered`: a shipped delivery was marked delivered.
+- `commerce/sales.return_received`: a draft sales return order was marked received.
 
-Publication happens on the order's audited transaction. Refusal or publication failure rolls back the complete write. There is no Finance dependency, port, SQL reference or invoice write.
+Publication happens on the document's audited transaction. Refusal or publication failure rolls back the complete write. There is no Finance or Factory dependency, port, SQL reference or invoice write.
 
-Each event carries one line per part to stay within the Base event payload limits. The subject is `order:<id>` and the idempotency key is `order:<id>:revision:<revision>:<status|confirmed>:line:<line_number>`. The Base event envelope supplies tenant, event type version, actor and event time. The payload contains:
+Each order event carries one line per part to stay within the Base event payload limits. The subject is `order:<id>` and the idempotency key is `order:<id>:revision:<revision>:<status|confirmed>:line:<line_number>`. The Base event envelope supplies tenant, event type version, actor and event time. The payload includes additive optional fields `incoterm_code`, `payment_term_code`, `payment_term_rule_kind`, `payment_term_net_days`, `shipping` and `custom_fields`:
 
 ```json
 {
@@ -74,6 +84,12 @@ Each event carries one line per part to stay within the Base event payload limit
   "customer_id": 15,
   "customer_code": "C001",
   "currency_code": "MYR",
+  "incoterm_code": "FOB",
+  "payment_term_code": "NET30",
+  "payment_term_rule_kind": "net_days",
+  "payment_term_net_days": 30,
+  "shipping": {},
+  "custom_fields": {},
   "subtotal": "10.00",
   "tax_total": "0.00",
   "total": "10.00",
@@ -96,9 +112,11 @@ Each event carries one line per part to stay within the Base event payload limit
 }
 ```
 
-The example uses arbitrary company data, not built-in defaults. Consumers keep their own types and copy the parts they need. Deduplicate by event identity, collect every part for an order revision, and reconcile later cancellation from the status event. Do not create an invoice once per part. The Finance consumer is outside this slice.
+The example uses arbitrary company data, not built-in defaults. Consumers keep their own types and copy the parts they need. Deduplicate by event identity, collect every part for an order revision, and reconcile later cancellation from the status event. Do not create an invoice once per part.
 
 The delivered event is recorded on the same audited transaction as the delivered status and history. It uses subject `delivery:<id>` and key `delivery:<id>:revision:<revision>:delivered:line:<part_index>`. Each part contains `company_id`, `delivery_id`, `delivery_number`, delivery `revision`, `status`, `order_id`, `order_number`, `order_revision`, `customer_kind`, `customer_id`, `customer_code`, `reference`, `part_index`, `part_count` and one line in `lines`. Each line contains `line_number`, `order_line_number`, `product_id`, `product_code`, `description`, `unit`, `ordered_quantity` and delivered `quantity`. Base supplies the version, actor and event instant. Consumers deduplicate event identity and collect every part for the delivery revision. A delivered delivery cannot be cancelled, so there is no reversal event in this slice.
+
+The return received event is recorded on the same audited transaction as the received status and history. It uses subject `return:<id>` and key `return:<id>:revision:<revision>:received:line:<part_index>`. Each part contains `company_id`, `return_id`, `return_number`, return `revision`, `status`, `order_id`, `order_number`, `order_revision`, `customer_kind`, `customer_id`, `customer_code`, `currency_code`, `incoterm_code`, `payment_term_code`, `reference`, `reason`, `subtotal`, `tax_total`, `total`, `part_index`, `part_count` and one line in `lines`. Each line contains `line_number`, `order_line_number`, `product_id`, `product_code`, `description`, `unit`, `ordered_quantity`, `delivered_quantity`, `quantity`, `unit_price`, `tax_code`, `tax_rate`, `subtotal`, `tax_total` and `total`. A received return cannot be cancelled.
 
 ## Where to go next
 

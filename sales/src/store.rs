@@ -5,6 +5,8 @@ use bilibi_tenancy::Scope;
 use serde_json::{json, Value};
 use tokio_postgres::Row;
 
+const COLS: &str = "id,revision,number::text,status,facts,shipping,custom_fields";
+
 fn row(r: &Row, kind: &str, company: i64) -> Result<Record> {
     if company < 1 {
         return Err(bilibi_database::Error::NotFound);
@@ -16,6 +18,8 @@ fn row(r: &Row, kind: &str, company: i64) -> Result<Record> {
         code: r.try_get(2)?,
         status: r.try_get(3)?,
         facts: r.try_get(4)?,
+        shipping: r.try_get(5)?,
+        custom_fields: r.try_get(6)?,
         kind: kind.into(),
     })
 }
@@ -29,7 +33,10 @@ pub(crate) async fn get(
     if co < 1 {
         return Err(bilibi_database::Error::NotFound);
     }
-    let r = c.query_opt("SELECT id,revision,number::text,status,facts FROM commerce_sales_documents WHERE tenant_id=$1 AND company_id=$2 AND id=$3 AND kind=$4", &[&t,&co,&id,&k]).await?;
+    let sql = format!(
+        "SELECT {COLS} FROM commerce_sales_documents WHERE tenant_id=$1 AND company_id=$2 AND id=$3 AND kind=$4"
+    );
+    let r = c.query_opt(&sql, &[&t, &co, &id, &k]).await?;
     r.as_ref().map(|r| row(r, k, co)).transpose()
 }
 pub(crate) async fn list(
@@ -49,10 +56,18 @@ pub(crate) async fn list(
         return Err(bilibi_database::Error::NotFound);
     }
     let query = format!("%{}%", q.replace('%', "\\%").replace('_', "\\_"));
-    let rows = c.query("SELECT id,revision,number::text,status,facts,company_id FROM commerce_sales_documents WHERE tenant_id=$1 AND company_id = ANY($2) AND company_id > 0 AND kind=$3 AND ($4='' OR status=$4) AND (number::text ILIKE $5 OR facts->>'customer_code' ILIKE $5) ORDER BY id DESC LIMIT $6 OFFSET $7",&[&t,&companies,&k,&status,&query,&limit,&offset]).await?;
+    let sql = format!(
+        "SELECT {COLS},company_id FROM commerce_sales_documents WHERE tenant_id=$1 AND company_id = ANY($2) AND company_id > 0 AND kind=$3 AND ($4='' OR status=$4) AND (number::text ILIKE $5 OR facts->>'customer_code' ILIKE $5) ORDER BY id DESC LIMIT $6 OFFSET $7"
+    );
+    let rows = c
+        .query(
+            &sql,
+            &[&t, &companies, &k, &status, &query, &limit, &offset],
+        )
+        .await?;
     rows.iter()
         .map(|r| {
-            let company: i64 = r.try_get(5)?;
+            let company: i64 = r.try_get(7)?;
             row(r, k, company)
         })
         .collect()
@@ -74,6 +89,8 @@ pub(crate) async fn apply(
     _code: &str,
     old: Option<Record>,
     facts: Value,
+    shipping: Value,
+    custom_fields: Value,
     target: &str,
     reason: &str,
     quotation: Option<i64>,
@@ -88,19 +105,58 @@ pub(crate) async fn apply(
     let target = target.to_owned();
     let reason = reason.to_owned();
     tx.mutate(move |sql|Box::pin(async move {
-        let r=if let Some(before)=&old {
-            sql.query_one("UPDATE commerce_sales_documents SET status=$4,revision=revision+1 WHERE tenant_id=$1 AND company_id=$2 AND id=$3 RETURNING id,revision,number::text,status,facts",&[&t,&co,&before.id,&target]).await?
+        let r = if let Some(before) = &old {
+            if before.status == "draft" && target == "draft" {
+                let q = format!(
+                    "UPDATE commerce_sales_documents SET facts=$4,shipping=$5,custom_fields=$6,revision=revision+1 WHERE tenant_id=$1 AND company_id=$2 AND id=$3 RETURNING {COLS}"
+                );
+                sql.query_one(&q, &[&t, &co, &before.id, &facts, &shipping, &custom_fields]).await?
+            } else if before.kind == "order" && before.status != "cancelled" && target == before.status && shipping != before.shipping {
+                let q = format!(
+                    "UPDATE commerce_sales_documents SET shipping=$4,revision=revision+1 WHERE tenant_id=$1 AND company_id=$2 AND id=$3 RETURNING {COLS}"
+                );
+                sql.query_one(&q, &[&t, &co, &before.id, &shipping]).await?
+            } else {
+                let q = format!(
+                    "UPDATE commerce_sales_documents SET status=$4,revision=revision+1 WHERE tenant_id=$1 AND company_id=$2 AND id=$3 RETURNING {COLS}"
+                );
+                sql.query_one(&q, &[&t, &co, &before.id, &target]).await?
+            }
         } else {
-            sql.query_one("INSERT INTO commerce_sales_documents(tenant_id,company_id,kind,number,status,quotation_id,facts) SELECT $1,$2,$3,COALESCE(MAX(number),0)+1,$4,$5,$6 FROM commerce_sales_documents WHERE tenant_id=$1 AND company_id=$2 AND kind=$3 RETURNING id,revision,number::text,status,facts",&[&t,&co,&kind,&target,&quotation,&facts]).await?
+            let q = format!(
+                "INSERT INTO commerce_sales_documents(tenant_id,company_id,kind,number,status,quotation_id,facts,shipping,custom_fields) SELECT $1,$2,$3,COALESCE(MAX(number),0)+1,$4,$5,$6,$7,$8 FROM commerce_sales_documents WHERE tenant_id=$1 AND company_id=$2 AND kind=$3 RETURNING {COLS}"
+            );
+            sql.query_one(&q, &[&t, &co, &kind, &target, &quotation, &facts, &shipping, &custom_fields]).await?
         };
-        let saved=row(&r,&kind,co)?;
-        let mut changes=vec![Change{kind:format!("commerce.sales.{kind}"),id:saved.id,old:old.as_ref().map_or(json!({}),Record::snapshot),new:saved.snapshot()}];
-        {
-            let from=old.as_ref().map(|r|r.status.clone());
-            let h=sql.query_one("INSERT INTO commerce_sales_history(tenant_id,company_id,document_id,from_status,to_status,user_id,impersonator_id,reason) VALUES($1,$2,$3,$4,$5,$6,$7,$8) RETURNING id",&[&t,&co,&saved.id,&from,&target,&user,&impersonator,&reason]).await?;
-            changes.push(Change{kind:"commerce.sales.history".into(),id:h.try_get(0)?,old:json!({}),new:json!({"document_id":saved.id,"from_status":from,"to_status":target,"user_id":user,"impersonator_id":impersonator,"reason":reason})});
+        let saved = row(&r, &kind, co)?;
+        let mut changes = vec![Change{
+            kind: format!("commerce.sales.{kind}"),
+            id: saved.id,
+            old: old.as_ref().map_or(json!({}), Record::snapshot),
+            new: saved.snapshot(),
+        }];
+        let record_history = old.as_ref().is_none_or(|before| before.status != target);
+        if record_history {
+            let from = old.as_ref().map(|r| r.status.clone());
+            let h = sql.query_one(
+                "INSERT INTO commerce_sales_history(tenant_id,company_id,document_id,from_status,to_status,user_id,impersonator_id,reason) VALUES($1,$2,$3,$4,$5,$6,$7,$8) RETURNING id",
+                &[&t, &co, &saved.id, &from, &target, &user, &impersonator, &reason],
+            ).await?;
+            changes.push(Change{
+                kind: "commerce.sales.history".into(),
+                id: h.try_get(0)?,
+                old: json!({}),
+                new: json!({
+                    "document_id": saved.id,
+                    "from_status": from,
+                    "to_status": target,
+                    "user_id": user,
+                    "impersonator_id": impersonator,
+                    "reason": reason
+                }),
+            });
         }
-        Ok((saved,changes))
+        Ok((saved, changes))
     })).await
 }
 pub(crate) async fn count(

@@ -42,7 +42,7 @@ bilibi_records::drop_target!(
     }
 );
 
-/// The target of a document list; a record page and Delivery orders take none.
+/// The target of a document list; record pages, Delivery orders and Sales returns take none.
 fn target(kind: &str) -> Option<&'static str> {
     match kind {
         "quotation" => Some(QUOTATION_TARGET),

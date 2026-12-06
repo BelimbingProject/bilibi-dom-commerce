@@ -1,0 +1,254 @@
+use crate::{prepare::text, Sales};
+use askama::Template;
+use bilibi_agent_api::page::PageContracts;
+use bilibi_custom_fields::CustomFields;
+use bilibi_database::{Error, Result};
+use bilibi_datetime::DisplayPolicy;
+use bilibi_grid::PageViews;
+use bilibi_tenancy::Scope;
+use bilibi_ui::{
+    page::{LiveState, MountFuture, Page, PageBody, PageFuture, PageRequest},
+    Html,
+};
+use serde_json::Value;
+use std::{collections::HashMap, sync::Arc};
+
+mod custom_ui;
+mod documents;
+mod documents_actions;
+mod documents_facts;
+mod documents_inline;
+mod documents_view;
+mod drops;
+mod pricing;
+mod pricing_view;
+mod terms;
+
+use documents::DocState as State;
+
+pub(crate) struct Pages {
+    pub(super) sales: Arc<Sales>,
+    pub(super) currencies: Arc<bilibi_currency::Currencies>,
+    pub(super) products: Arc<bilibi_product::Products>,
+    pub(super) records: Arc<bilibi_records::Records>,
+    pub(super) parties: Arc<bilibi_tenancy::PartyProofs>,
+    pub(super) custom_fields: Arc<CustomFields>,
+    pub(super) contracts: Arc<PageContracts>,
+    pub(super) views: Arc<PageViews>,
+    pub(super) display: Arc<DisplayPolicy>,
+    pub(super) locales: Arc<bilibi_locale::Locales>,
+}
+
+impl Pages {
+    #[allow(clippy::too_many_arguments)]
+    pub fn new(
+        sales: Arc<Sales>,
+        contracts: Arc<PageContracts>,
+        views: Arc<PageViews>,
+        display: Arc<DisplayPolicy>,
+        locales: Arc<bilibi_locale::Locales>,
+        currencies: Arc<bilibi_currency::Currencies>,
+        products: Arc<bilibi_product::Products>,
+        records: Arc<bilibi_records::Records>,
+        parties: Arc<bilibi_tenancy::PartyProofs>,
+        custom_fields: Arc<CustomFields>,
+    ) -> Self {
+        Self {
+            sales,
+            currencies,
+            products,
+            records,
+            parties,
+            custom_fields,
+            contracts,
+            views,
+            display,
+            locales,
+        }
+    }
+}
+
+pub(super) fn render(t: &impl Template) -> Result<Html> {
+    Html::render(t).map_err(|_| Error::Internal)
+}
+
+pub(super) fn current_company(scope: &Scope) -> Option<i64> {
+    scope
+        .current_company()
+        .map(|company| company.get())
+        .filter(|id| *id > 0)
+}
+
+pub(super) fn review_refusal(review: &Value) -> String {
+    let messages = review["results"]
+        .as_array()
+        .into_iter()
+        .flatten()
+        .filter_map(|r| r["error"]["fields"].as_object())
+        .flat_map(|fields| fields.values())
+        .filter_map(Value::as_array)
+        .flatten()
+        .filter_map(Value::as_str)
+        .collect::<Vec<_>>();
+    if messages.is_empty() {
+        "This change is no longer available. Reload the record and try again.".into()
+    } else {
+        messages.join(" ")
+    }
+}
+
+pub(super) fn posted(v: &Value) -> HashMap<String, String> {
+    v.as_object()
+        .into_iter()
+        .flatten()
+        .filter_map(|(k, val)| {
+            let key = k
+                .strip_suffix("[]")
+                .unwrap_or(k)
+                .strip_prefix("form[")?
+                .strip_suffix(']')?;
+            let value = if let Some(s) = val.as_str() {
+                if key == "ship_to" {
+                    s.to_owned()
+                } else {
+                    s.chars().take(1024).collect()
+                }
+            } else {
+                val.as_array()?
+                    .iter()
+                    .filter_map(Value::as_str)
+                    .map(str::trim)
+                    .filter(|s| !s.is_empty())
+                    .collect::<Vec<_>>()
+                    .join(",")
+            };
+            Some((key.to_owned(), value))
+        })
+        .take(810)
+        .collect()
+}
+
+pub(super) fn kind_from_op(op: &str) -> &'static str {
+    match op {
+        "quotation" | "quotations" => "quotation",
+        "delivery" | "deliveries" => "delivery",
+        "return" | "returns" => "return",
+        _ => "order",
+    }
+}
+
+pub(super) fn title_for_kind(k: &str) -> &'static str {
+    match k {
+        "quotation" => "Quotations",
+        "delivery" => "Delivery orders",
+        "return" => "Sales returns",
+        _ => "Sales orders",
+    }
+}
+
+pub(super) fn path_for_kind(k: &str) -> &'static str {
+    match k {
+        "quotation" => "/commerce/quotations",
+        "delivery" => "/commerce/delivery-orders",
+        "return" => "/commerce/sales-returns",
+        _ => "/commerce/sales-orders",
+    }
+}
+
+pub(super) fn contract_error_message(e: &bilibi_agent_api::Error) -> String {
+    match e {
+        bilibi_agent_api::Error::InvalidInput(fields) => fields
+            .values()
+            .flatten()
+            .cloned()
+            .collect::<Vec<_>>()
+            .join(" "),
+        other => other.to_string(),
+    }
+}
+
+pub(super) fn clear_flash_only(v: &Value) -> bool {
+    text(v, "type") == "clear-flash"
+}
+
+impl Page<Scope, Error> for Pages {
+    fn title(&self, op: &str) -> Option<&'static str> {
+        match op {
+            "incoterms" => Some("Incoterms"),
+            "payment_terms" => Some("Payment terms"),
+            "customer_prices" => Some("Customer prices"),
+            _ => Some(title_for_kind(kind_from_op(op))),
+        }
+    }
+    fn render<'a>(&'a self, r: PageRequest<'a, Scope>) -> PageFuture<'a, Error> {
+        Box::pin(async move {
+            let scope = r.scope.ok_or(Error::Unauthorized)?;
+            match r.operation {
+                "incoterms" => {
+                    let mut state =
+                        terms::TermsState::new(self, terms::TermsKind::Incoterms, r.query)?;
+                    state.load(r.db, scope).await?;
+                    Ok(PageBody {
+                        html: state.view()?.to_string(),
+                        live: true,
+                        title: Some("Incoterms".into()),
+                    })
+                }
+                "payment_terms" => {
+                    let mut state =
+                        terms::TermsState::new(self, terms::TermsKind::PaymentTerms, r.query)?;
+                    state.load(r.db, scope).await?;
+                    Ok(PageBody {
+                        html: state.view()?.to_string(),
+                        live: true,
+                        title: Some("Payment terms".into()),
+                    })
+                }
+                "customer_prices" => {
+                    let mut state = pricing::PricingState::new(self, r.query, r.framed)?;
+                    state.load(r.db, scope).await?;
+                    Ok(PageBody {
+                        html: state.view()?.to_string(),
+                        live: true,
+                        title: Some("Customer prices".into()),
+                    })
+                }
+                _ => {
+                    let mut state =
+                        documents::DocState::new(self, r.operation, r.path, r.query, r.framed)?;
+                    state.load(r.db, scope).await?;
+                    Ok(PageBody {
+                        html: state.view()?.to_string(),
+                        live: true,
+                        title: Some(state.heading()),
+                    })
+                }
+            }
+        })
+    }
+    fn mount<'a>(&'a self, r: PageRequest<'a, Scope>) -> MountFuture<'a, Scope, Error> {
+        Box::pin(async move {
+            let boxed: Box<dyn LiveState<Scope, Error>> = match r.operation {
+                "incoterms" => Box::new(terms::TermsState::new(
+                    self,
+                    terms::TermsKind::Incoterms,
+                    r.query,
+                )?),
+                "payment_terms" => Box::new(terms::TermsState::new(
+                    self,
+                    terms::TermsKind::PaymentTerms,
+                    r.query,
+                )?),
+                "customer_prices" => Box::new(pricing::PricingState::new(self, r.query, r.framed)?),
+                _ => Box::new(documents::DocState::new(
+                    self,
+                    r.operation,
+                    r.path,
+                    r.query,
+                    r.framed,
+                )?),
+            };
+            Ok(Some(boxed))
+        })
+    }
+}
