@@ -102,7 +102,11 @@ pub(super) fn posted(v: &Value) -> HashMap<String, String> {
         .into_iter()
         .flatten()
         .filter_map(|(k, val)| {
-            let key = k.strip_prefix("form[")?.strip_suffix(']')?;
+            let key = k
+                .strip_suffix("[]")
+                .unwrap_or(k)
+                .strip_prefix("form[")?
+                .strip_suffix(']')?;
             let value = if let Some(s) = val.as_str() {
                 if key == "ship_to" {
                     s.to_owned()

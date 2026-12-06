@@ -21,7 +21,8 @@ impl DocState {
         let mut v = json!({ "company_id": company });
         let mut shipping_patch = serde_json::Map::new();
         for (k, val) in &self.form {
-            if k == "company_id" || k.starts_with("line_") || k.starts_with("cf_") || val.is_empty() {
+            if k == "company_id" || k.starts_with("line_") || k.starts_with("cf_") || val.is_empty()
+            {
                 continue;
             }
             if let Some(ship_key) = k.strip_prefix("ship_") {
