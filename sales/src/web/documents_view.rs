@@ -19,7 +19,7 @@ bilibi_ui::record_fields! {
     "commerce/sales",
     mod doc_fields {
         PRICE_ON: bilibi_ui::RecordField::new("price_on", "Pricing date", bilibi_ui::RecordFieldType::Date),
-        ORDER: bilibi_ui::RecordField::new("order_number", "Sales order number", bilibi_ui::RecordFieldType::String),
+        ORDER: bilibi_ui::RecordField::new("order_number", "Sales order number", bilibi_ui::RecordFieldType::String).slot("order"),
         CODE: bilibi_ui::RecordField::new("code", "Number", bilibi_ui::RecordFieldType::String),
         CUSTOMER: bilibi_ui::RecordField::new("customer_code", "Customer code", bilibi_ui::RecordFieldType::String).slot("customer"),
         CURRENCY: bilibi_ui::RecordField::new("currency_code", "Currency", bilibi_ui::RecordFieldType::String),

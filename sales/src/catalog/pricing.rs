@@ -494,6 +494,9 @@ pub(crate) async fn resolve_unit_price(
     price_on: &str,
     products: &bilibi_product::Products,
 ) -> Result<Option<Decimal>> {
+    let on = price_on
+        .parse::<bilibi_product::Date>()
+        .map_err(|_| bilibi_agent_api::invalid("price_on", "Choose a pricing date."))?;
     if let (Some(ck), Some(cid)) = (customer_kind, customer_id) {
         let qty_str = quantity.to_string();
         let row = sql
@@ -533,9 +536,6 @@ pub(crate) async fn resolve_unit_price(
             return Ok(Some(decimal));
         }
     }
-    let on = price_on
-        .parse::<bilibi_product::Date>()
-        .map_err(|_| bilibi_agent_api::invalid("price_on", "Choose a pricing date."))?;
     Ok(products
         .price(sql, scope, product_id, company, currency_code, on)
         .await?

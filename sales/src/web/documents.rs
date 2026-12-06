@@ -570,7 +570,7 @@ impl DocState {
         } else {
             None
         };
-        let price = if !currency.is_empty() && !price_on.is_empty() {
+        let price = if !currency.is_empty() && price_on.parse::<jiff::civil::Date>().is_ok() {
             catalog::resolve_unit_price(
                 &**client,
                 scope,
