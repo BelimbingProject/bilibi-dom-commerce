@@ -14,19 +14,17 @@ bilibi-agent-api.workspace = true
 bilibi-authz.workspace = true
 bilibi-base.workspace = true
 bilibi-commerce-sales = { path = "../../sales" }
-bilibi-company.workspace = true
 bilibi-core.workspace = true
 bilibi-database.workspace = true
 bilibi-database-pool.workspace = true
 bilibi-domains.workspace = true
-bilibi-events.workspace = true
 bilibi-extensions.workspace = true
 bilibi-module-registry.workspace = true
+bilibi-person.workspace = true
 bilibi-tenancy.workspace = true
+bilibi-user.workspace = true
 bilibi-walkthrough-fixture = { path = "../../../../../fixtures/walkthrough" }
 bilibi-web.workspace = true
-inventory.workspace = true
-rust_decimal.workspace = true
 serde_json.workspace = true
 tokio.workspace = true
 tokio-postgres.workspace = true
