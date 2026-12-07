@@ -57,7 +57,7 @@ pub(crate) async fn list(
     }
     let query = format!("%{}%", q.replace('%', "\\%").replace('_', "\\_"));
     let sql = format!(
-        "SELECT {COLS},company_id FROM commerce_sales_documents WHERE tenant_id=$1 AND company_id = ANY($2) AND company_id > 0 AND kind=$3 AND ($4='' OR status=$4) AND (number::text ILIKE $5 OR facts->>'customer_code' ILIKE $5) ORDER BY id DESC LIMIT $6 OFFSET $7"
+        "SELECT {COLS},company_id FROM commerce_sales_documents WHERE tenant_id=$1 AND company_id = ANY($2) AND company_id > 0 AND kind=$3 AND ($4='' OR status=$4) AND (number::text ILIKE $5 OR facts->>'customer_code' ILIKE $5 OR facts->>'packing_number' ILIKE $5) ORDER BY id DESC LIMIT $6 OFFSET $7"
     );
     let rows = c
         .query(
@@ -174,6 +174,6 @@ pub(crate) async fn count(
         return Err(bilibi_database::Error::NotFound);
     }
     let query = format!("%{}%", q.replace('%', "\\%").replace('_', "\\_"));
-    let row = c.query_opt("SELECT COUNT(*) FROM commerce_sales_documents WHERE tenant_id=$1 AND company_id = ANY($2) AND company_id > 0 AND kind=$3 AND ($4='' OR status=$4) AND (number::text ILIKE $5 OR facts->>'customer_code' ILIKE $5)",&[&t,&companies,&k,&status,&query]).await?;
+    let row = c.query_opt("SELECT COUNT(*) FROM commerce_sales_documents WHERE tenant_id=$1 AND company_id = ANY($2) AND company_id > 0 AND kind=$3 AND ($4='' OR status=$4) AND (number::text ILIKE $5 OR facts->>'customer_code' ILIKE $5 OR facts->>'packing_number' ILIKE $5)",&[&t,&companies,&k,&status,&query]).await?;
     Ok(row.ok_or(bilibi_database::Error::Internal)?.try_get(0)?)
 }

@@ -326,7 +326,7 @@ pub(crate) async fn prepare(
     }
 
     if kind == "delivery" {
-        return crate::delivery::prepare(c, scope, v, p, parties).await;
+        return crate::delivery::prepare(c, scope, v, p, parties, tx).await;
     }
     if kind == "return" {
         return crate::returns::prepare(c, scope, v, p, parties, currencies, tx).await;

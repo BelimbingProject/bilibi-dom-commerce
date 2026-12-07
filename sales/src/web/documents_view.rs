@@ -20,6 +20,7 @@ bilibi_ui::record_fields! {
     mod doc_fields {
         PRICE_ON: bilibi_ui::RecordField::new("price_on", "Pricing date", bilibi_ui::RecordFieldType::Date),
         ORDER: bilibi_ui::RecordField::new("order_number", "Sales order number", bilibi_ui::RecordFieldType::String).slot("order"),
+        PACKING_LIST: bilibi_ui::RecordField::new("packing_number", "Packing list", bilibi_ui::RecordFieldType::String),
         CODE: bilibi_ui::RecordField::new("code", "Number", bilibi_ui::RecordFieldType::String),
         CUSTOMER: bilibi_ui::RecordField::new("customer_code", "Customer code", bilibi_ui::RecordFieldType::String).slot("customer"),
         CURRENCY: bilibi_ui::RecordField::new("currency_code", "Currency", bilibi_ui::RecordFieldType::String),
@@ -229,8 +230,10 @@ pub(super) fn render_view(state: &DocState) -> Result<Html> {
                             body: Html::text(&r.code),
                         })?,
                     );
+                let packing = super::documents_facts::format_packing_label(&r.facts);
                 for (key, value) in [
                     ("order", text(&r.facts, "order_number")),
+                    ("packing_number", packing.as_str()),
                     ("currency_code", text(&r.facts, "currency_code")),
                     ("incoterm_code", text(&r.facts, "incoterm_code")),
                     ("payment_term_code", text(&r.facts, "payment_term_code")),

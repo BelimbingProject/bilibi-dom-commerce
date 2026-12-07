@@ -42,6 +42,7 @@ inventory::submit! {
             "base/grid",
             "base/locale",
             "base/menu",
+            "base/queue",
             "base/records",
             "base/party_ids",
             "base/tenancy",
@@ -55,6 +56,7 @@ inventory::submit! {
             ("commerce-sales-002-deliveries", include_str!("../migrations/002-deliveries.sql")),
             ("commerce-sales-003-core-products", include_str!("../migrations/003-core-products.sql")),
             ("commerce-sales-004-com-exp-1", include_str!("../migrations/004-com-exp-1.sql")),
+            ("commerce-sales-005-packing-deliveries", include_str!("../migrations/005-packing-deliveries.sql")),
         ],
         services: &[
             Service {
@@ -84,6 +86,14 @@ inventory::submit! {
                         services.get(bilibi_branding::SERVICE)?,
                         services.get("base/settings.store")?,
                     )))))
+                },
+            },
+            Service {
+                id: crate::packing_subscriber::PACKING_WORKER_SERVICE,
+                factory: |services| {
+                    Ok(crate::packing_subscriber::worker_service(
+                        services.get(bilibi_agent_api::job::SERVICE)?,
+                    ))
                 },
             },
             Service {
@@ -144,7 +154,10 @@ inventory::submit! {
                 },
                 RoleDefinition::staff(&[VIEW, MANAGE, CONFIRM, crate::follow_up::MANAGE]),
             ],
-            system_principals: &[],
+            system_principals: &[bilibi_authz::SystemPrincipalDefinition {
+                name: crate::packing_subscriber::PACKING_PRINCIPAL,
+                capabilities: &[MANAGE],
+            }],
         },
     )
 }

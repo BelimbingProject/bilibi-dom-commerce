@@ -383,6 +383,8 @@ fn schema(action: &str) -> Value {
             "company_id":{"type":"integer","minimum":1},
             "order_id":{"type":"integer","minimum":1},
             "order_number":{"type":"integer","minimum":1},
+            "packing_list_id":{"type":"integer","minimum":1},
+            "packing_number":{"type":"string","maxLength":64},
             "reference":{"type":"string","maxLength":200},
             "ship_to":{"type":"string","maxLength":1600},
             "lines":{"type":"array","items":{"type":"object","required":["order_line_number","quantity"],"properties":{"order_line_number":{"type":"integer","minimum":1},"quantity":{"type":"string","maxLength":30}}}}
