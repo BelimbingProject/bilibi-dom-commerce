@@ -5,10 +5,11 @@ use bilibi_agent_api::plans::{PlanAuthority, PlanIdentity, PlannedOperation, Pla
 use bilibi_authz::{
     grants::Grants,
     roles::{Query as RoleQuery, Sort as RoleSort},
+    SystemScope,
 };
-use bilibi_base::queue::{Config, Executor};
+use bilibi_base::queue::{Config, Executor, Queue};
 use bilibi_commerce_sales::{Sales, SERVICE as SALES_SERVICE};
-use bilibi_database::{Db, Error, Result};
+use bilibi_database::{Db, Error, MutationBoundary, Result};
 use bilibi_module_registry::Services;
 use bilibi_tenancy::{Authentication, ProofFuture, Scope};
 use serde_json::{json, Value};
@@ -124,6 +125,9 @@ async fn wait_for_intake(
 }
 
 async fn enqueue_synthetic_packing_event(
+    db: &mut Db,
+    boundary: &MutationBoundary,
+    queue: &Queue,
     checking: &bilibi_walkthrough_fixture::Checking,
     packing_list_id: i64,
     part_index: i32,
@@ -146,13 +150,24 @@ async fn enqueue_synthetic_packing_event(
             &[&event_id],
         )
         .await?;
-    checking
-        .execute(
-            "INSERT INTO base_queue_jobs(tenant_id,actor_kind,actor_user_id,system_principal,worker_id,args,state,attempt,max_attempts,trace_id) \
-             VALUES($1,'system',0,'domain-events','base/events-delivery',$2,'pending',0,100,'walkthrough')",
-            &[&TENANT, &json!({ "event_id": event_id })],
+    let client = db.get_mut().await?;
+    let sys_scope = SystemScope::rehydrate(&*client, TENANT, Some("domain-events")).await?;
+    let mut tx = boundary
+        .begin(
+            client,
+            sys_scope.mutation_context("walkthrough.enqueue_packing_event"),
         )
         .await?;
+    queue
+        .enqueue_system(
+            &mut tx,
+            &sys_scope,
+            "base/events-delivery",
+            json!({ "event_id": event_id }),
+        )
+        .await?;
+    tx.commit().await?;
+    db.release();
     Ok(())
 }
 
@@ -320,6 +335,8 @@ pub async fn run(url: &str) -> Result<()> {
     grants.reconcile(db).await?;
     let auth = services.get::<Authentication>("base/tenancy.authentication")?;
     let plans = services.get::<Plans>("base/agent_api.plans")?;
+    let boundary = services.get::<MutationBoundary>(bilibi_database::MUTATIONS)?;
+    let queue = services.get::<Queue>(bilibi_base::queue::SERVICE)?;
     let sales = services.get::<Sales>(SALES_SERVICE)?;
     let checking = bilibi_walkthrough_fixture::checking().await?;
 
@@ -554,12 +571,36 @@ pub async fn run(url: &str) -> Result<()> {
                 }
             })
         };
-        enqueue_synthetic_packing_event(&checking, pkg_id, 1, base_payload(1, 1, 1, "LOT-A", "3"))
-            .await?;
-        enqueue_synthetic_packing_event(&checking, pkg_id, 2, base_payload(2, 2, 1, "LOT-B", "2"))
-            .await?;
-        enqueue_synthetic_packing_event(&checking, pkg_id, 3, base_payload(3, 1, 2, "LOT-C", "4"))
-            .await?;
+        enqueue_synthetic_packing_event(
+            db,
+            &boundary,
+            &queue,
+            &checking,
+            pkg_id,
+            1,
+            base_payload(1, 1, 1, "LOT-A", "3"),
+        )
+        .await?;
+        enqueue_synthetic_packing_event(
+            db,
+            &boundary,
+            &queue,
+            &checking,
+            pkg_id,
+            2,
+            base_payload(2, 2, 1, "LOT-B", "2"),
+        )
+        .await?;
+        enqueue_synthetic_packing_event(
+            db,
+            &boundary,
+            &queue,
+            &checking,
+            pkg_id,
+            3,
+            base_payload(3, 1, 2, "LOT-C", "4"),
+        )
+        .await?;
 
         let delivery_id = run_until(&pool, &services, async {
             wait_for_intake(&checking, pkg_id, "created").await
@@ -618,6 +659,9 @@ pub async fn run(url: &str) -> Result<()> {
 
     // Open-quantity bounding: packing 8 on line 1 (only 5 open) and 3 on line 2 (only 1 open).
     enqueue_synthetic_packing_event(
+        db,
+        &boundary,
+        &queue,
         &checking,
         102,
         1,
@@ -631,6 +675,9 @@ pub async fn run(url: &str) -> Result<()> {
     )
     .await?;
     enqueue_synthetic_packing_event(
+        db,
+        &boundary,
+        &queue,
         &checking,
         102,
         2,
@@ -661,6 +708,9 @@ pub async fn run(url: &str) -> Result<()> {
 
     // Zero open quantity: packing list 103 skips cleanly without failing or creating empty draft.
     enqueue_synthetic_packing_event(
+        db,
+        &boundary,
+        &queue,
         &checking,
         103,
         1,
@@ -692,6 +742,9 @@ pub async fn run(url: &str) -> Result<()> {
 
     // Standalone packing list (no sales_order_id) is acknowledged cleanly.
     enqueue_synthetic_packing_event(
+        db,
+        &boundary,
+        &queue,
         &checking,
         104,
         1,
@@ -745,6 +798,9 @@ pub async fn run(url: &str) -> Result<()> {
     )
     .await?;
     enqueue_synthetic_packing_event(
+        db,
+        &boundary,
+        &queue,
         &checking,
         105,
         1,
