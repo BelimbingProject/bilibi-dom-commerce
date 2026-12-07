@@ -23,6 +23,7 @@ const TENANT: i64 = 1;
 const COMPANY: i64 = 1;
 const MANAGER: i64 = 1;
 const ADMIN: i64 = 4;
+const CORE_ADMIN: i64 = 6;
 
 struct Held<'a>(&'a Scope);
 impl PlanAuthority for Held<'_> {
@@ -212,6 +213,11 @@ async fn give_admin_desk(
         auth.authenticate(&**client, TENANT, ADMIN, "walkthrough".into())
             .await?
     };
+    let operator = {
+        let client = db.get().await?;
+        auth.authenticate(&**client, TENANT, CORE_ADMIN, "walkthrough".into())
+            .await?
+    };
     db.release();
     let users = services.get::<bilibi_user::UserService>("core/user.accounts")?;
     let person = if let Some(person) = admin.actor().person() {
@@ -220,7 +226,7 @@ async fn give_admin_desk(
         let created = write(
             db,
             plans,
-            &admin,
+            &operator,
             "core.person.create",
             json!({"name":"Commerce packing proof admin","kind":"human"}),
         )
@@ -228,14 +234,14 @@ async fn give_admin_desk(
         let pid = bilibi_person::PersonId::new(created["id"].as_i64().ok_or(Error::Invalid)?)
             .map_err(|_| Error::Invalid)?;
         users
-            .link_person(db, &admin, ADMIN, pid)
+            .link_person(db, &operator, ADMIN, pid)
             .await
             .map_err(|_| Error::Invalid)?;
         pid
     };
     if admin.current_company().is_none() {
         users
-            .set_desk(db, &admin, COMPANY, person.get(), true)
+            .set_desk(db, &operator, COMPANY, person.get(), true)
             .await?;
     }
     let client = db.get().await?;
@@ -330,6 +336,11 @@ pub async fn run(url: &str) -> Result<()> {
     services.provide("bootstrap.composition", Arc::new(bilibi_web::composition()))?;
     services.install(&modules)?;
     bilibi_database::seeds::run(db, &modules, services.catalog()?, &services).await?;
+    if std::env::var("BILIBI_ENV").as_deref() == Ok("development") {
+        services
+            .get::<bilibi_base::step_up::StepUp>(bilibi_base::step_up::SERVICE)?
+            .set_enforced(false);
+    }
 
     let grants = services.get::<Grants>("base/authz.grants")?;
     grants.reconcile(db).await?;
@@ -435,11 +446,11 @@ pub async fn run(url: &str) -> Result<()> {
             }),
         )
         .await?;
-        let pkl_id = pkl["id"].as_i64().ok_or(Error::Invalid)?;
-        let pkl_lines = pkl["lines"].as_array().ok_or(Error::Invalid)?;
+        let pkl_id = pkl["record"]["id"].as_i64().ok_or(Error::Invalid)?;
+        let pkl_lines = pkl["record"]["lines"].as_array().ok_or(Error::Invalid)?;
         let line1_id = pkl_lines[0]["id"].as_i64().ok_or(Error::Invalid)?;
         let line2_id = pkl_lines[1]["id"].as_i64().ok_or(Error::Invalid)?;
-        let rev = pkl["revision"].as_i64().ok_or(Error::Invalid)?;
+        let rev = pkl["record"]["revision"].as_i64().ok_or(Error::Invalid)?;
 
         let picked = write(
             db,
@@ -458,7 +469,9 @@ pub async fn run(url: &str) -> Result<()> {
             }),
         )
         .await?;
-        let allocs = picked["allocations"].as_array().ok_or(Error::Invalid)?;
+        let allocs = picked["record"]["allocations"]
+            .as_array()
+            .ok_or(Error::Invalid)?;
         let find_alloc = |lot: &str| {
             allocs
                 .iter()
@@ -502,12 +515,12 @@ pub async fn run(url: &str) -> Result<()> {
             }),
         )
         .await?;
-        let pkg_id = pkg["id"].as_i64().ok_or(Error::Invalid)?;
-        let pkg_num = pkg["packing_number"]
+        let pkg_id = pkg["record"]["id"].as_i64().ok_or(Error::Invalid)?;
+        let pkg_num = pkg["record"]["packing_number"]
             .as_i64()
             .ok_or(Error::Invalid)?
             .to_string();
-        let pkg_rev = pkg["revision"].as_i64().ok_or(Error::Invalid)?;
+        let pkg_rev = pkg["record"]["revision"].as_i64().ok_or(Error::Invalid)?;
 
         write(
             db,
