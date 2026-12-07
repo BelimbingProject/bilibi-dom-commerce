@@ -151,7 +151,7 @@ async fn enqueue_synthetic_packing_event(
         )
         .await?;
     let client = db.get_mut().await?;
-    let sys_scope = SystemScope::rehydrate(&*client, TENANT, Some("domain-events")).await?;
+    let sys_scope = SystemScope::rehydrate(&**client, TENANT, Some("domain-events")).await?;
     let mut tx = boundary
         .begin(
             client,
@@ -335,7 +335,7 @@ pub async fn run(url: &str) -> Result<()> {
     grants.reconcile(db).await?;
     let auth = services.get::<Authentication>("base/tenancy.authentication")?;
     let plans = services.get::<Plans>("base/agent_api.plans")?;
-    let boundary = services.get::<MutationBoundary>(bilibi_database::MUTATIONS)?;
+    let boundary = services.get::<MutationBoundary>("base/database.mutations")?;
     let queue = services.get::<Queue>(bilibi_base::queue::SERVICE)?;
     let sales = services.get::<Sales>(SALES_SERVICE)?;
     let checking = bilibi_walkthrough_fixture::checking().await?;
