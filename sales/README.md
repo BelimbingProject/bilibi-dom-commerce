@@ -15,7 +15,7 @@ Browser actions and agents call the same registered safe-write operations. The b
 | `commerce.sales.order.update` | `id`, current `revision`; optional header fields, `lines`, `incoterm_code`, `payment_term_code`, `shipping`, `custom` (only while `draft`) |
 | `commerce.sales.order.update_shipping` | `id`, current `revision` and any of `container_type`, `container_count`, `vessel_voyage`, `seal_number`, `port_of_loading`, `port_of_discharge`, `etd`, `eta` (editable on `draft` or `confirmed` until fully delivered) |
 | `commerce.sales.order.transition` | `id`, current `revision`, `status`; `reason` for cancellation |
-| `commerce.sales.delivery.create` | `order_id` or `order_number` (not both); optional `reference`, `ship_to` and `lines` with `order_line_number` and decimal `quantity`. Omit `lines` to deliver all available quantities |
+| `commerce.sales.delivery.create` | `order_id` or `order_number` (not both); optional `reference`, `ship_to` and `lines` with `order_line_number` and decimal `quantity` (omit `lines` to deliver all available quantities); optional `packing_list_id` and `packing_number` (both together, `commerce-sales` principal only) |
 | `commerce.sales.delivery.transition` | `id`, current `revision`, `status` (`shipped`, `delivered` or `cancelled`); `reason` for cancellation |
 | `commerce.sales.return.create` | `order_id` or `order_number` (not both); optional `reference`, `reason` and `lines` with `order_line_number` and decimal `quantity` bounded by `delivered - already_returned`. Omit `lines` to return all returnable quantities |
 | `commerce.sales.return.transition` | `id`, current `revision`, `status` (`received` or `cancelled`); `reason` for cancellation |
