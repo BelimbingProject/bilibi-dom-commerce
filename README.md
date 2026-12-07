@@ -33,7 +33,7 @@ Each kind of record has one list and one detail page under **Commerce**:
 | --- | --- |
 | Quotations | Create a draft quotation, edit header and lines in place while in draft, mark it sent, then accept, reject or expire it. |
 | Sales orders | Create directly or copy an accepted quotation, edit draft header, lines and shipping metadata in place, then confirm or cancel. See delivered, remaining, returned and returnable quantities on each line. |
-| Delivery orders | Choose a confirmed sales order, save full or partial quantities, then ship and mark delivered. Print an A4 delivery order. |
+| Delivery orders | Choose a confirmed sales order (or review drafts raised automatically when warehouse packing completes), save full or partial quantities, then ship and mark delivered. Print an A4 delivery order. |
 | Sales returns | Choose a confirmed sales order with delivered quantities, save full or partial return quantities, then receive or cancel. |
 | Customer prices | Maintain customer price groups and customer or group product price tiers with optional minimum quantity and validity dates. |
 | Incoterms | Maintain the company Incoterms catalog seeded with the standard ICC Incoterms 2020 codes. |
@@ -49,7 +49,7 @@ Draft quotations and sales orders can be edited (header, lines, terms and custom
 
 Confirmation freezes the order for the event handoff. Cancellation remains available and publishes a separate status fact so a future consumer can reconcile a cancelled order. Cancelling an order does not reverse an invoice.
 
-Quotations and sales orders opt into `base/custom_fields` (`commerce_sales_quotation` and `commerce_sales_order`) so tenants and Extensions can add fields without modifying Commerce. Finance and Factory subscribers are follow-up work. The repository does not mount itself into a published Bilibi application.
+Quotations and sales orders opt into `base/custom_fields` (`commerce_sales_quotation` and `commerce_sales_order`) so tenants and Extensions can add fields without modifying Commerce. The repository does not mount itself into a published Bilibi application.
 
 ## Where to go next
 

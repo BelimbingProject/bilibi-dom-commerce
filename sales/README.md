@@ -15,7 +15,7 @@ Browser actions and agents call the same registered safe-write operations. The b
 | `commerce.sales.order.update` | `id`, current `revision`; optional header fields, `lines`, `incoterm_code`, `payment_term_code`, `shipping`, `custom` (only while `draft`) |
 | `commerce.sales.order.update_shipping` | `id`, current `revision` and any of `container_type`, `container_count`, `vessel_voyage`, `seal_number`, `port_of_loading`, `port_of_discharge`, `etd`, `eta` (editable on `draft` or `confirmed` until fully delivered) |
 | `commerce.sales.order.transition` | `id`, current `revision`, `status`; `reason` for cancellation |
-| `commerce.sales.delivery.create` | `order_id` or `order_number` (not both); optional `reference`, `ship_to` and `lines` with `order_line_number` and decimal `quantity`. Omit `lines` to deliver all available quantities |
+| `commerce.sales.delivery.create` | `order_id` or `order_number` (not both); optional `reference`, `ship_to` and `lines` with `order_line_number` and decimal `quantity` (omit `lines` to deliver all available quantities); optional `packing_list_id` and `packing_number` (both together, `commerce-sales` principal only) |
 | `commerce.sales.delivery.transition` | `id`, current `revision`, `status` (`shipped`, `delivered` or `cancelled`); `reason` for cancellation |
 | `commerce.sales.return.create` | `order_id` or `order_number` (not both); optional `reference`, `reason` and `lines` with `order_line_number` and decimal `quantity` bounded by `delivered - already_returned`. Omit `lines` to return all returnable quantities |
 | `commerce.sales.return.transition` | `id`, current `revision`, `status` (`received` or `cancelled`); `reason` for cancellation |
@@ -43,6 +43,12 @@ Every write holds the same company lock used by sales orders. Preview and commit
 The sales order record shows delivered, remaining and available quantities per line. These are current read values, not changes to the original order snapshot. Delivery snapshots retain the source order ID, number and revision, customer kind, ID and code, and each original product ID/code, description, unit and ordered quantity. The delivery quantity and 1-based source line number identify the partial delivery precisely. Deliveries have no prices or accounting totals, and do not change stock or invoices.
 
 **Print delivery order** opens the private PDF from the existing action. Base Templates supplies English and Bahasa Melayu A4 layouts, with Letter available through Customisations. The draft captures the issuing identity, recipient and any entered ship-to address with the exact source order, line quantities and units. An absent address is identified on the PDF. The dispatch date comes from the immutable shipped event in UTC and remains absent on a draft. Base Artifacts owns offline rendering and rechecks access on publication and read.
+
+### Warehouse packing intake
+
+Commerce subscribes to `supply_chain/warehouse.packing_completed` (version 1) as `commerce/sales.packing_completed` without depending on Supply Chain. Supply Chain stays optional: when unmounted, Commerce works unchanged.
+
+Each packed-line event is staged idempotently per packing list in `commerce_sales_packing_intakes` and `commerce_sales_packing_parts`. Packing lists without a `sales_order_id` or without order-line references are acknowledged without creating a delivery. Once all `part_count` parts arrive for a sales order's packing list, the subscriber hands off to the `commerce/sales/packing-delivery` queue worker running as the `commerce-sales` system principal (grant `commerce-sales` `commerce.sales.manage` and `domain-events` `events.delivery.deliver` on Automation access). The worker aggregates packed quantities per `source_order_line_number`, bounds each line to the order's open available quantity, skips cleanly if the order is cancelled or has zero open quantity, and commits a `draft` delivery order through `commerce.sales.delivery.create` recording `packing_list_id` and `packing_number`. Staff still review and transition the draft through `shipped` and `delivered`, so Factory stock deduction and Finance invoicing follow the existing path.
 
 ## Record references
 

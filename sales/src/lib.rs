@@ -10,6 +10,7 @@ mod delivery_layout;
 mod follow_up;
 mod operations;
 mod operations_catalog;
+mod packing_subscriber;
 mod prepare;
 mod print;
 mod records;

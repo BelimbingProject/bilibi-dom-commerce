@@ -249,6 +249,21 @@ fn render_inline_fact(
     render(&InlineEdit { field })
 }
 
+pub(super) fn format_packing_label(facts: &serde_json::Value) -> String {
+    let num = text(facts, "packing_number");
+    if !num.is_empty() {
+        if num.starts_with("PKG-") {
+            num.to_owned()
+        } else {
+            format!("PKG-{num}")
+        }
+    } else if let Some(id) = facts["packing_list_id"].as_i64().filter(|id| *id > 0) {
+        format!("PKG-{id}")
+    } else {
+        String::new()
+    }
+}
+
 pub(super) fn render_detail_facts(state: &DocState, record: &Record) -> Result<Html> {
     let editable_draft =
         state.manage && record.status == "draft" && matches!(state.kind, "quotation" | "order");
@@ -286,6 +301,16 @@ pub(super) fn render_detail_facts(state: &DocState, record: &Record) -> Result<H
                 value: Html::text(text(&record.facts, "reference")),
             },
         ];
+        if state.kind == "delivery" {
+            let packing = format_packing_label(&record.facts);
+            if !packing.is_empty() {
+                facts.push(Fact {
+                    title: "Packing list",
+                    id: "packing_list",
+                    value: Html::text(&packing),
+                });
+            }
+        }
         if state.kind == "return" {
             for (k, label) in [
                 ("reason", "Reason"),

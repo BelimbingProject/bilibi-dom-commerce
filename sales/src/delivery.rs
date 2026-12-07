@@ -5,6 +5,7 @@ use crate::{
     store, Record,
 };
 use bilibi_agent_api::{Error, OperationClient, Result};
+use bilibi_database::MutationTransaction;
 use bilibi_party_ids::{OrganisationId, PartyId, PersonId};
 use bilibi_tenancy::{PartyProofs, Scope};
 use rust_decimal::Decimal;
@@ -78,6 +79,7 @@ pub(crate) async fn prepare(
     v: &Value,
     mut p: Prepared,
     parties: &PartyProofs,
+    tx: Option<&MutationTransaction<'_>>,
 ) -> Result<Prepared> {
     if let Some(old) = &p.old {
         let to = required(v, "status", 20)?;
@@ -188,19 +190,67 @@ pub(crate) async fn prepare(
         ),
         _ => return Err(bilibi_database::Error::Internal.into()),
     };
+    let packing_ref = match (
+        v.get("packing_list_id").filter(|x| !x.is_null()),
+        v.get("packing_number").filter(|x| !x.is_null()),
+    ) {
+        (None, None) => None,
+        (Some(_), None) | (None, Some(_)) => {
+            return Err(bilibi_agent_api::invalid(
+                "packing_list_id",
+                "Supply both packing list ID and packing number.",
+            ));
+        }
+        (Some(_), Some(_)) => {
+            if s.principal() != Some(crate::packing_subscriber::PACKING_PRINCIPAL) {
+                return Err(bilibi_agent_api::invalid(
+                    "packing_list_id",
+                    "Packing list references are recorded automatically from warehouse packing.",
+                ));
+            }
+            let pl_id = integer(v, "packing_list_id")?;
+            let pl_num = required(v, "packing_number", 64)?;
+            let exists = c
+                .query_opt(
+                    "SELECT id FROM commerce_sales_documents \
+                     WHERE tenant_id=$1 AND company_id=$2 AND kind='delivery' \
+                       AND facts->>'packing_list_id' IS NOT NULL \
+                       AND (facts->>'packing_list_id')::bigint=$3 \
+                     LIMIT 1",
+                    &[&s.tenant(), &p.company, &pl_id],
+                )
+                .await?
+                .is_some();
+            if exists {
+                return Err(bilibi_database::Error::Conflict.into());
+            }
+            Some((pl_id, pl_num))
+        }
+    };
     let recipient = parties.party_identity(c, s, customer).await?;
-    let (issuer, _) = bilibi_company::detail(c, s, p.company).await?;
+    let sql = match tx {
+        Some(tx) => tx.sql(),
+        None => c.transaction().ok_or(bilibi_database::Error::Internal)?,
+    };
+    let issuer = bilibi_company::identity(sql, s, p.company)
+        .await?
+        .ok_or(Error::NotFound)?;
     let ship_to = text(v, "ship_to");
     if !ship_to.is_empty() {
         required(v, "ship_to", 1600)?;
     }
-    p.facts = json!({
+    let mut facts = json!({
         "order_id":order.id,"order_number":order.code,"order_revision":order.revision,
         "customer_kind":order.facts["customer_kind"],"customer_id":customer_id,
         "customer_code":order.facts["customer_code"],"customer_name":recipient.name,
-        "issuer_name":issuer.display_name(),
+        "issuer_name":issuer.display_name,
         "ship_to":ship_to,"reference":text(v,"reference"),"lines":lines,
     });
+    if let Some((pl_id, pl_num)) = packing_ref {
+        facts["packing_list_id"] = json!(pl_id);
+        facts["packing_number"] = json!(pl_num);
+    }
+    p.facts = facts;
     if text(v, "reference").chars().count() > 200 {
         return Err(bilibi_agent_api::invalid(
             "reference",
