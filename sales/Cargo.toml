@@ -37,3 +37,6 @@ jiff = "0.2.38"
 rust_decimal.workspace = true
 serde_json.workspace = true
 tokio-postgres.workspace = true
+
+[dev-dependencies]
+bilibi-commerce-walkthrough = { path = "../fixtures/walkthrough" }
