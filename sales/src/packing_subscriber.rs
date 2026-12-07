@@ -534,7 +534,7 @@ async fn process_intake(
         let ordered = Decimal::from_str(text(orig, "quantity")).map_err(|_| Error::Internal)?;
         let reserved = used.get(&order_line_number).copied().unwrap_or_default().0;
         let available = (ordered - reserved).max(Decimal::ZERO);
-        let bounded = packed_qty.min(available);
+        let bounded = packed_qty.min(available).normalize();
         if bounded > Decimal::ZERO {
             delivery_lines.push(json!({
                 "order_line_number": order_line_number,
