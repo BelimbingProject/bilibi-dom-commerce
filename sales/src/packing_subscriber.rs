@@ -167,7 +167,8 @@ fn parse_part(payload: &Value) -> Result<ParsedPart> {
     let picking_list_id = opt_pos_i64(payload.get("picking_list_id"))?;
     let picking_number = opt_num_or_str(payload.get("picking_number"), 64)?;
     let sales_order_id = opt_pos_i64(payload.get("sales_order_id"))?;
-    let sales_order_number = opt_num_or_str(payload.get("sales_order_number"), 64)?.unwrap_or_default();
+    let sales_order_number =
+        opt_num_or_str(payload.get("sales_order_number"), 64)?.unwrap_or_default();
     let ship_to = opt_str(payload.get("ship_to"), 1600)?.unwrap_or_default();
     let reference = opt_str(payload.get("reference"), 200)?.unwrap_or_default();
     let part_index = req_pos_i32(payload.get("part_index"))?;
@@ -531,11 +532,7 @@ async fn process_intake(
             continue;
         };
         let ordered = Decimal::from_str(text(orig, "quantity")).map_err(|_| Error::Internal)?;
-        let reserved = used
-            .get(&order_line_number)
-            .copied()
-            .unwrap_or_default()
-            .0;
+        let reserved = used.get(&order_line_number).copied().unwrap_or_default().0;
         let available = (ordered - reserved).max(Decimal::ZERO);
         let bounded = packed_qty.min(available);
         if bounded > Decimal::ZERO {
@@ -580,7 +577,9 @@ async fn process_intake(
         Err(AgentError::Backend(Error::Unauthorized | Error::Forbidden)) => {
             Ok(Outcome::Cancel("actor_refused"))
         }
-        Err(AgentError::Backend(Error::Conflict)) => Ok(Outcome::Retry("packing_delivery_conflict")),
+        Err(AgentError::Backend(Error::Conflict)) => {
+            Ok(Outcome::Retry("packing_delivery_conflict"))
+        }
         Err(AgentError::Backend(Error::NotFound)) => Ok(Outcome::Cancel("sales_order_not_found")),
         Err(AgentError::InvalidInput(_)) => Ok(Outcome::Cancel("invalid_delivery_input")),
         Err(_) => Ok(Outcome::Retry("packing_delivery_unavailable")),
@@ -705,7 +704,10 @@ fn opt_num_or_str(value: Option<&Value>, max_chars: usize) -> Result<Option<Stri
 }
 
 fn req_positive_decimal(value: Option<&Value>) -> Result<Decimal> {
-    let raw = value.and_then(Value::as_str).map(str::trim).ok_or(Error::Invalid)?;
+    let raw = value
+        .and_then(Value::as_str)
+        .map(str::trim)
+        .ok_or(Error::Invalid)?;
     let d = Decimal::from_str(raw).map_err(|_| Error::Invalid)?;
     if d <= Decimal::ZERO || d.scale() > 4 || d > Decimal::from(999_999_999_i64) {
         return Err(Error::Invalid);
