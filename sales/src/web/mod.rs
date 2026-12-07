@@ -5,6 +5,10 @@ use bilibi_custom_fields::CustomFields;
 use bilibi_database::{Error, Result};
 use bilibi_datetime::DisplayPolicy;
 use bilibi_grid::PageViews;
+use bilibi_module_registry::{
+    contributions::{Access, Embed, EmbedContext, EMBEDS},
+    Contribution,
+};
 use bilibi_tenancy::Scope;
 use bilibi_ui::{
     page::{LiveState, MountFuture, Page, PageBody, PageFuture, PageRequest},
@@ -26,6 +30,62 @@ mod terms;
 
 use documents::DocState as State;
 
+#[derive(Clone)]
+pub(crate) struct RecordPanel {
+    pub(crate) id: String,
+    pub(crate) record_kind: &'static str,
+    pub(crate) slot: &'static str,
+    pub(crate) embed: &'static str,
+    pub(crate) access: Access,
+}
+
+pub(crate) fn record_kind_for(kind: &str) -> &'static str {
+    match kind {
+        "quotation" => "commerce/sales.quotation",
+        "delivery" => "commerce/sales.delivery",
+        "return" => "commerce/sales.return",
+        _ => "commerce/sales.order",
+    }
+}
+
+pub(crate) fn header_action_slot(kind: &str) -> &'static str {
+    match kind {
+        "quotation" => "record.sales_quotation.actions",
+        "delivery" => "record.sales_delivery.actions",
+        "return" => "record.sales_return.actions",
+        _ => "record.sales_order.actions",
+    }
+}
+
+pub(crate) fn record_panels() -> bilibi_module_registry::Result<Vec<RecordPanel>> {
+    let mut panels = Vec::new();
+    for entry in inventory::iter::<Contribution>
+        .into_iter()
+        .filter(|entry| entry.consumer == EMBEDS)
+    {
+        let embed = entry.get::<Embed>()?;
+        if let EmbedContext::Record { kind } = embed.context {
+            if matches!(
+                kind,
+                "commerce/sales.quotation"
+                    | "commerce/sales.order"
+                    | "commerce/sales.delivery"
+                    | "commerce/sales.return"
+            ) {
+                panels.push(RecordPanel {
+                    id: format!("sales-record-panel-{}", entry.id.replace(['.', '/'], "-")),
+                    record_kind: kind,
+                    slot: embed.slot,
+                    embed: entry.id,
+                    access: embed.access,
+                });
+            }
+        }
+    }
+    panels.sort_by(|a, b| a.embed.cmp(b.embed));
+    Ok(panels)
+}
+
 pub(crate) struct Pages {
     pub(super) sales: Arc<Sales>,
     pub(super) currencies: Arc<bilibi_currency::Currencies>,
@@ -37,6 +97,7 @@ pub(crate) struct Pages {
     pub(super) views: Arc<PageViews>,
     pub(super) display: Arc<DisplayPolicy>,
     pub(super) locales: Arc<bilibi_locale::Locales>,
+    pub(super) panels: Vec<RecordPanel>,
 }
 
 impl Pages {
@@ -64,7 +125,13 @@ impl Pages {
             views,
             display,
             locales,
+            panels: Vec::new(),
         }
+    }
+
+    pub(crate) fn with_panels(mut self, panels: Vec<RecordPanel>) -> Self {
+        self.panels = panels;
+        self
     }
 }
 

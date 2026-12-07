@@ -12,6 +12,7 @@
 {% if kind == "delivery" %}{% let pdf_url = "/commerce/delivery-orders/{}/pdf"|format(record_id) %}{% call ui::action_link(id="delivery-print",icon="",title="Print delivery order",href=pdf_url) %}Print delivery order{% endcall %}{% endif %}
 {% if manage && !delivery_link.is_empty() %}{% call ui::action_link(id="order-delivery",icon="",title="Create a delivery order",href=delivery_link) %}+ Delivery order{% endcall %}{% endif %}
 {% if manage && !return_link.is_empty() %}{% call ui::action_link(id="order-return",icon="",title="Create a sales return",href=return_link) %}+ Sales return{% endcall %}{% endif %}
+{{ header_panels }}
 {% call ui::card(id="commerce-record",title="Details") %}{{ detail }}{% endcall %}
 {% if !shipping_html.is_empty() %}
 {% call ui::card(id="commerce-shipping",title="Shipping details") %}{{ shipping_html }}{% endcall %}
@@ -44,6 +45,7 @@
 {% endcall %}{% endcall %}
 {% endif %}
 {{ history }}
+{{ bottom_panels }}
 {% else %}
 {% if manage %}{% call ui::button(event="new",button_type="button",variant=bilibi_ui::ButtonVariant::Primary) %}{% if kind == "quotation" %}+ Quotation{% elif kind == "delivery" %}+ Delivery order{% elif kind == "return" %}+ Sales return{% else %}+ Sales order{% endif %}{% endcall %}{% endif %}
 {{ toolbar }}{{ body }}{{ pagination }}
