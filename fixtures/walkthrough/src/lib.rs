@@ -156,25 +156,24 @@ async fn enqueue_synthetic_packing_event(
     Ok(())
 }
 
-async fn grant_tenant_owner_to_manager(
-    checking: &bilibi_walkthrough_fixture::Checking,
-    grants: &Grants,
-    db: &mut Db,
-    admin: &Scope,
-) -> Result<()> {
-    let roles = bilibi_authz::roles::list(
-        &**checking,
-        admin,
-        &[],
-        &RoleQuery {
-            search: String::new(),
-            sort: RoleSort::Name,
-            descending: false,
-            page: 1,
-            page_size: 100,
-        },
-    )
-    .await?;
+async fn grant_tenant_owner_to_manager(grants: &Grants, db: &mut Db, admin: &Scope) -> Result<()> {
+    let roles = {
+        let client = db.get().await?;
+        bilibi_authz::roles::list(
+            &**client,
+            admin,
+            &[],
+            &RoleQuery {
+                search: String::new(),
+                sort: RoleSort::Name,
+                descending: false,
+                page: 1,
+                page_size: 100,
+            },
+        )
+        .await?
+    };
+    db.release();
     let owner_role = roles
         .entries
         .iter()
@@ -192,11 +191,13 @@ async fn give_admin_desk(
     plans: &Plans,
     services: &Services,
     auth: &Authentication,
-    checking: &bilibi_walkthrough_fixture::Checking,
 ) -> Result<Scope> {
-    let admin = auth
-        .authenticate(&**checking, TENANT, ADMIN, "walkthrough".into())
-        .await?;
+    let admin = {
+        let client = db.get().await?;
+        auth.authenticate(&**client, TENANT, ADMIN, "walkthrough".into())
+            .await?
+    };
+    db.release();
     let users = services.get::<bilibi_user::UserService>("core/user.accounts")?;
     let person = if let Some(person) = admin.actor().person() {
         person
@@ -222,8 +223,12 @@ async fn give_admin_desk(
             .set_desk(db, &admin, COMPANY, person.get(), true)
             .await?;
     }
-    auth.authenticate(&**checking, TENANT, ADMIN, "walkthrough".into())
-        .await
+    let client = db.get().await?;
+    let refreshed = auth
+        .authenticate(&**client, TENANT, ADMIN, "walkthrough".into())
+        .await?;
+    db.release();
+    Ok(refreshed)
 }
 
 async fn create_confirmed_order(
@@ -318,12 +323,15 @@ pub async fn run(url: &str) -> Result<()> {
     let sales = services.get::<Sales>(SALES_SERVICE)?;
     let checking = bilibi_walkthrough_fixture::checking().await?;
 
-    let admin = give_admin_desk(db, &plans, &services, &auth, &checking).await?;
+    let admin = give_admin_desk(db, &plans, &services, &auth).await?;
     let has_supply_chain = modules.iter().any(|m| m.id == "supply_chain/warehouse");
-    grant_tenant_owner_to_manager(&checking, &grants, db, &admin).await?;
-    let manager = auth
-        .authenticate(&**checking, TENANT, MANAGER, "walkthrough".into())
-        .await?;
+    grant_tenant_owner_to_manager(&grants, db, &admin).await?;
+    let manager = {
+        let client = db.get().await?;
+        auth.authenticate(&**client, TENANT, MANAGER, "walkthrough".into())
+            .await?
+    };
+    db.release();
 
     grants
         .set_system(
