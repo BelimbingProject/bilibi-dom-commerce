@@ -1,6 +1,7 @@
 //! List, create and detail live state for quotations, sales orders, delivery orders and sales returns.
 use super::{
-    current_company, custom_ui, documents_view, kind_from_op, render, title_for_kind, Pages,
+    current_company, custom_ui, documents_view, kind_from_op, record_kind_for, render,
+    title_for_kind, Pages, RecordPanel,
 };
 use crate::{
     catalog::{self, Incoterm, PaymentTerm},
@@ -13,9 +14,10 @@ use bilibi_custom_fields::{CustomFields, Definition};
 use bilibi_database::{Db, Error, Result};
 use bilibi_datetime::{DisplayContext, DisplayPolicy};
 use bilibi_grid::PageColumns;
+use bilibi_module_registry::contributions::Viewer;
 use bilibi_tenancy::Scope;
 use bilibi_ui::{
-    page::{LiveBody, LiveFuture, LiveInput, LiveRequest, LiveState},
+    page::{LiveBody, LiveFuture, LiveInput, LiveRequest, LiveState, PanelSpec},
     *,
 };
 use rust_decimal::Decimal;
@@ -67,6 +69,11 @@ pub(super) fn grid_table(kind: &str) -> &'static str {
         "return" => "commerce_sales_returns",
         _ => "commerce_sales_orders",
     }
+}
+
+pub(super) struct DocPanel {
+    pub(super) slot: &'static str,
+    pub(super) spec: PanelSpec,
 }
 
 pub(super) struct DocState {
@@ -122,6 +129,8 @@ pub(super) struct DocState {
     pub(super) total: u64,
     pub(super) companies: Vec<crate::companies::Company>,
     pub(super) company_touched: bool,
+    pub(super) available_panels: Vec<RecordPanel>,
+    pub(super) panels: Vec<DocPanel>,
 }
 
 impl DocState {
@@ -227,6 +236,8 @@ impl DocState {
             pending: None,
             redirect: None,
             total: 0,
+            available_panels: p.panels.clone(),
+            panels: Vec::new(),
         })
     }
 
@@ -376,9 +387,52 @@ impl DocState {
                                 .is_ok_and(|rem| rem <= Decimal::ZERO)
                         })
                 });
+            let (held, is_operator, is_owner) = {
+                let c = db.get().await?;
+                let held = bilibi_authz::effective_capabilities(&**c, s).await?;
+                let is_operator = match bilibi_tenancy::prove_operator(&**c, s).await {
+                    Ok(_) => true,
+                    Err(Error::Forbidden) => false,
+                    Err(error) => return Err(error),
+                };
+                let is_owner = match bilibi_tenancy::prove_owner(&**c, s).await {
+                    Ok(_) => true,
+                    Err(Error::Forbidden) => false,
+                    Err(error) => return Err(error),
+                };
+                (held, is_operator, is_owner)
+            };
+            let viewer = Viewer {
+                capabilities: &held,
+                operator: is_operator,
+                owner: is_owner,
+            };
+            let rec_kind = record_kind_for(&record.kind);
+            self.panels = self
+                .available_panels
+                .iter()
+                .filter(|panel| panel.record_kind == rec_kind && panel.access.admits(&viewer))
+                .map(|panel| DocPanel {
+                    slot: panel.slot,
+                    spec: PanelSpec {
+                        id: panel.id.clone(),
+                        embed: panel.embed.into(),
+                        path: [
+                            ("id".into(), record.id.to_string()),
+                            ("company_id".into(), record.company_id.to_string()),
+                            ("kind".into(), record.kind.clone()),
+                            ("status".into(), record.status.clone()),
+                            ("panel".into(), panel.id.clone()),
+                        ]
+                        .into(),
+                        query: HashMap::new(),
+                    },
+                })
+                .collect();
             self.record = Some(record);
             self.history = self.sales.history(db, s, company, id).await?;
         } else {
+            self.panels.clear();
             let listed = self.listed_companies();
             let status = self.list.filters.get("status").cloned().unwrap_or_default();
             self.rows = self
@@ -710,6 +764,10 @@ impl DocState {
 }
 
 impl LiveState<Scope, Error> for DocState {
+    fn panels(&self) -> Vec<PanelSpec> {
+        self.panels.iter().map(|p| p.spec.clone()).collect()
+    }
+
     fn update<'a>(&'a mut self, r: LiveRequest<'a, Scope>) -> LiveFuture<'a, Error> {
         Box::pin(async move {
             match &r.input {

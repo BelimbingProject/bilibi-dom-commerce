@@ -5,7 +5,7 @@ use super::{
         create_fields, draft_line_fields, format_date, line_fields, render_detail_facts,
         render_shipping_facts, shipping_create_fields,
     },
-    path_for_kind, render, title_for_kind,
+    header_action_slot, path_for_kind, render, title_for_kind,
 };
 use crate::{prepare::text, MODULE};
 use askama::Template;
@@ -396,6 +396,25 @@ pub(super) fn render_view(state: &DocState) -> Result<Html> {
         )
     });
 
+    let action_slot = header_action_slot(state.kind);
+    let mut header_panels = Html::EMPTY;
+    let mut bottom_panel_ids: Vec<&str> = Vec::new();
+    for panel in &state.panels {
+        if panel.slot == action_slot {
+            header_panels.push(&render(&LivePanelAnchor { id: &panel.spec.id })?);
+        } else {
+            bottom_panel_ids.push(&panel.spec.id);
+        }
+    }
+    let bottom_panels = if bottom_panel_ids.is_empty() {
+        Html::EMPTY
+    } else {
+        render(&LivePanelStack {
+            parts: &[],
+            panel_ids: &bottom_panel_ids,
+        })?
+    };
+
     render(&View {
         variant: if state.id.is_some() {
             PageVariant::Detail
@@ -507,6 +526,8 @@ pub(super) fn render_view(state: &DocState) -> Result<Html> {
         action_fields,
         actions: state.manage && !action_options.is_empty(),
         confirmation,
+        header_panels,
+        bottom_panels,
         errors: state.errors.values().flatten().cloned().collect(),
     })
     .map(|html| state.drop_zone(html))
@@ -557,6 +578,8 @@ struct View<'a> {
     action_fields: Vec<Field>,
     actions: bool,
     confirmation: Html,
+    header_panels: Html,
+    bottom_panels: Html,
     errors: Vec<String>,
 }
 

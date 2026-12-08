@@ -100,18 +100,21 @@ inventory::submit! {
                 id: PAGES,
                 factory: |services| {
                     Ok(Arc::new(PageService::<Scope, bilibi_database::Error>(
-                        Arc::new(crate::web::Pages::new(
-                            services.get::<Sales>(SERVICE)?,
-                            services.get(bilibi_agent_api::page::SERVICE)?,
-                            services.get(bilibi_grid::PAGE_VIEWS)?,
-                            services.get("base/datetime.display")?,
-                            services.get("base/locale.locales")?,
-                            services.get(bilibi_currency::SERVICE)?,
-                            services.get(bilibi_product::SERVICE)?,
-                            services.get(bilibi_records::SERVICE)?,
-                            services.get("base/tenancy.parties")?,
-                            services.get(bilibi_custom_fields::SERVICE)?,
-                        )),
+                        Arc::new(
+                            crate::web::Pages::new(
+                                services.get::<Sales>(SERVICE)?,
+                                services.get(bilibi_agent_api::page::SERVICE)?,
+                                services.get(bilibi_grid::PAGE_VIEWS)?,
+                                services.get("base/datetime.display")?,
+                                services.get("base/locale.locales")?,
+                                services.get(bilibi_currency::SERVICE)?,
+                                services.get(bilibi_product::SERVICE)?,
+                                services.get(bilibi_records::SERVICE)?,
+                                services.get("base/tenancy.parties")?,
+                                services.get(bilibi_custom_fields::SERVICE)?,
+                            )
+                            .with_panels(crate::web::record_panels()?),
+                        ),
                     )))
                 },
             },
