@@ -1,0 +1,162 @@
+//! Proof of the write port `commerce/sales.quotation_create`: another Domain
+//! raises a draft quotation inside its own write. The walkthrough is the
+//! consumer: it names only the port ID and the documented JSON shape.
+use crate::{check, COMPANY, TENANT};
+use bilibi_database::{Db, Error, MutationBoundary, Result};
+use bilibi_module_registry::Services;
+use bilibi_ports::{PortError, Ports};
+use bilibi_tenancy::Scope;
+use serde_json::{json, Value};
+
+const PORT: &str = "commerce/sales.quotation_create";
+
+fn request(customer: i64, valid_until: &str) -> Value {
+    json!({
+        "company_id": COMPANY,
+        "customer_kind": "company",
+        "customer_id": customer,
+        "currency_code": "MYR",
+        "valid_until": valid_until,
+        "reference": "Q-1001",
+        "lines": [{
+            "description": "Handed-off Widget",
+            "quantity": "3",
+            "unit": "pcs",
+            "unit_price": "19.99",
+            "tax_code": "SST",
+            "tax_rate": "8"
+        }]
+    })
+}
+
+/// A port error the walkthrough did not expect, printed before it fails.
+fn refusal(error: PortError) -> Error {
+    println!("FAILED: the quotation port answered {error:?}");
+    Error::Invalid
+}
+
+pub(crate) async fn run(
+    db: &mut Db,
+    services: &Services,
+    checking: &bilibi_walkthrough_fixture::Checking,
+    manager: &Scope,
+    outsider: &Scope,
+) -> Result<()> {
+    let ports = services.get::<Ports>(bilibi_ports::SERVICE)?;
+    let boundary = services.get::<MutationBoundary>("base/database.mutations")?;
+    check(ports.writable(PORT), "the quotation write port is mounted")?;
+    let customer: i64 = checking
+        .query_one(
+            "SELECT id FROM companies WHERE tenant_id=$1 AND code='company_002'",
+            &[&TENANT],
+        )
+        .await?
+        .get(0);
+    let count = async || -> Result<i64> {
+        Ok(checking
+            .query_one(
+                "SELECT count(*) FROM commerce_sales_documents WHERE tenant_id=$1 AND kind='quotation' AND facts->>'reference'='Q-1001'",
+                &[&TENANT],
+            )
+            .await?
+            .get(0))
+    };
+
+    // A refusal the person can correct is an answer, and writes nothing.
+    let client = db.get_mut().await?;
+    let mut tx = boundary
+        .begin(client, manager.mutation_context("walkthrough.handoff"))
+        .await?;
+    let answer: Value = ports
+        .write(&mut tx, manager, PORT, &request(customer, "2000-01-01"))
+        .await
+        .map_err(refusal)?;
+    check(
+        answer["refused"][0]["field"] == "valid_until" && answer.get("quotation").is_none(),
+        "a past validity date is answered as a refusal on valid_until",
+    )?;
+    tx.commit().await?;
+    check(count().await? == 0, "a refused request wrote no quotation")?;
+
+    // A person without commerce.sales.manage is refused by Commerce itself,
+    // and the caller's write can no longer commit.
+    let client = db.get_mut().await?;
+    let mut tx = boundary
+        .begin(client, outsider.mutation_context("walkthrough.handoff"))
+        .await?;
+    let refused = ports
+        .write::<_, Value>(&mut tx, outsider, PORT, &request(customer, "2999-12-31"))
+        .await;
+    check(
+        matches!(refused, Err(PortError::Refused(_))),
+        "a caller without Commerce's capability is refused by the port",
+    )?;
+    check(
+        tx.commit().await.is_err(),
+        "the caller's write cannot commit after the port refused",
+    )?;
+
+    // The quotation is written on the caller's write: rolled back with it...
+    let client = db.get_mut().await?;
+    let mut tx = boundary
+        .begin(client, manager.mutation_context("walkthrough.handoff"))
+        .await?;
+    let answer: Value = ports
+        .write(&mut tx, manager, PORT, &request(customer, "2999-12-31"))
+        .await
+        .map_err(refusal)?;
+    check(
+        answer["quotation"]["status"] == "draft",
+        "the port answers the draft quotation",
+    )?;
+    tx.rollback().await?;
+    check(
+        count().await? == 0,
+        "the quotation rolled back with the caller's write",
+    )?;
+
+    // ...and committed with it, audited as the caller's own person.
+    let client = db.get_mut().await?;
+    let mut tx = boundary
+        .begin(client, manager.mutation_context("walkthrough.handoff"))
+        .await?;
+    let answer: Value = ports
+        .write(&mut tx, manager, PORT, &request(customer, "2999-12-31"))
+        .await
+        .map_err(refusal)?;
+    tx.commit().await?;
+    let quotation = &answer["quotation"];
+    let id = quotation["id"].as_i64().ok_or(Error::Invalid)?;
+    check(
+        quotation["subtotal"] == "59.97"
+            && quotation["tax_total"] == "4.80"
+            && quotation["total"] == "64.77"
+            && quotation["currency_code"] == "MYR",
+        "the answer carries Commerce's own totals (59.97 + 8 % tax 4.80 = 64.77)",
+    )?;
+    let row = checking
+        .query_one(
+            "SELECT status, facts->>'customer_code', facts->>'reference' FROM commerce_sales_documents WHERE tenant_id=$1 AND company_id=$2 AND id=$3 AND kind='quotation'",
+            &[&TENANT, &COMPANY, &id],
+        )
+        .await?;
+    check(
+        row.get::<_, String>(0) == "draft"
+            && row.get::<_, String>(1) == "company_002"
+            && row.get::<_, String>(2) == "Q-1001",
+        "the draft quotation is stored for the customer, with the caller's reference",
+    )?;
+    let audited: i64 = checking
+        .query_one(
+            "SELECT count(*) FROM base_audit_mutations WHERE tenant_id=$1 AND auditable_type='commerce.sales.quotation' AND auditable_id=$2 AND actor_type='user' AND actor_id=$3",
+            &[&TENANT, &id.to_string(), &manager.user()],
+        )
+        .await?
+        .get(0);
+    check(
+        audited == 1,
+        "the quotation is audited once, as the caller's own person",
+    )?;
+    db.release();
+    Ok(())
+}

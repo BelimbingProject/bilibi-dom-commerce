@@ -16,6 +16,7 @@ bilibi-branding.workspace = true
 bilibi-settings.workspace = true
 bilibi-templates.workspace = true
 bilibi-party-ids.workspace = true
+bilibi-ports.workspace = true
 bilibi-authz.workspace = true
 bilibi-company.workspace = true
 bilibi-currency.workspace = true
@@ -35,6 +36,7 @@ bilibi-ui.workspace = true
 inventory.workspace = true
 jiff = "0.2.38"
 rust_decimal.workspace = true
+serde.workspace = true
 serde_json.workspace = true
 tokio-postgres.workspace = true
 
