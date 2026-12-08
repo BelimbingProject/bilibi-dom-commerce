@@ -5,15 +5,19 @@
 //! requires a Finance customer id, a document series and Finance tax-code ids,
 //! and it has no field for the Commerce source. Registry reads cannot run a
 //! write, and this platform revision has no write port, so this operation
-//! does not insert ledger rows. It records the request on the source, copies
-//! the source into the preview, and stores a Finance document id only when
-//! one is already known. The reverse link on the invoice needs a Finance change.
+//! does not insert ledger rows. Commit publishes `commerce/sales.invoice_requested`.
+//! `finance/receivables.invoice_draft_created` stores the invoice id. Boot
+//! allows that subscription when Finance is not mounted.
 use crate::{operations::services, prepare::integer, store, MANAGE, MODULE};
 use bilibi_agent_api::{
     Channels, Definitions, Error, Handler, Operation, OperationClient, OperationFuture, Result,
     WriteHandler, DEFINITIONS,
 };
+use bilibi_authz::SystemScope;
 use bilibi_database::{Change, MutationTransaction};
+use bilibi_events::{
+    Event, NewEvent, On, Subscribe, Subscriber, SubscriberFuture, EVENTS, SUBSCRIBERS,
+};
 use bilibi_module_registry::{Contribution, Provenance};
 use bilibi_party_ids::OrganisationId;
 use bilibi_settings::{
@@ -24,6 +28,9 @@ use serde_json::{json, Value};
 
 pub(crate) const SETTING: &str = "commerce.sales.invoice_from_document";
 pub(crate) const OPERATION: &str = "commerce.sales.document.invoice";
+/// Platform event name: the module id, a dot, then the name.
+pub(crate) const INVOICE_REQUESTED: &str = "commerce/sales.invoice_requested";
+pub(crate) const INVOICE_DRAFT_CREATED: &str = "finance/receivables.invoice_draft_created";
 /// Existing page sentence. The history row and the setting control reuse it.
 pub(crate) const NOTE: &str = "Finance can use this confirmed order to prepare an invoice.";
 
@@ -59,6 +66,86 @@ inventory::submit! {
         Provenance { module: MODULE, source: file!(), line: line!() },
         &INVOICE_FROM_DOCUMENT,
     )
+}
+inventory::submit! {
+    Contribution::new(
+        EVENTS,
+        INVOICE_REQUESTED,
+        Provenance { module: MODULE, source: file!(), line: line!() },
+        &bilibi_events::EventType { version: 1 },
+    )
+}
+inventory::submit! {
+    Contribution::new(
+        SUBSCRIBERS,
+        "commerce/sales.invoice_draft_created",
+        Provenance { module: MODULE, source: file!(), line: line!() },
+        &Subscriber {
+            events: &[On { event: INVOICE_DRAFT_CREATED, versions: &[1] }],
+            handler: &InvoiceDraftCreated,
+        },
+    )
+}
+
+struct InvoiceDraftCreated;
+impl Subscribe for InvoiceDraftCreated {
+    fn handle<'a>(
+        &'a self,
+        tx: &'a tokio_postgres::Transaction<'_>,
+        scope: &'a SystemScope,
+        event: &'a Event,
+    ) -> SubscriberFuture<'a> {
+        Box::pin(async move { link_draft(tx, scope.tenant(), event).await })
+    }
+}
+
+fn source_kind(raw: &str) -> Option<&'static str> {
+    match raw {
+        "quotation" | "commerce/quotation" => Some("quotation"),
+        "order" | "commerce/sales_order" | "sales_order" => Some("order"),
+        _ => None,
+    }
+}
+
+async fn link_draft(
+    tx: &tokio_postgres::Transaction<'_>,
+    tenant: i64,
+    event: &Event,
+) -> bilibi_database::Result<Vec<Change>> {
+    let company = event.payload.get("company_id").and_then(Value::as_i64);
+    let source = event.payload.get("source_id").and_then(Value::as_i64);
+    let document = event.payload.get("document_id").and_then(Value::as_i64);
+    let kind = event
+        .payload
+        .get("source_kind")
+        .and_then(Value::as_str)
+        .and_then(source_kind);
+    let (Some(company), Some(source), Some(document), Some(kind)) =
+        (company, source, document, kind)
+    else {
+        return Ok(Vec::new());
+    };
+    if company < 1 || source < 1 || document < 1 {
+        return Ok(Vec::new());
+    }
+    let updated = tx
+        .query_opt(
+            "UPDATE commerce_sales_documents SET invoice_document_id=$4 WHERE tenant_id=$1 AND company_id=$2 AND id=$3 AND kind=$5 AND (invoice_document_id IS NULL OR invoice_document_id=$4) RETURNING id",
+            &[&tenant, &company, &source, &document, &kind],
+        )
+        .await?;
+    let Some(row) = updated else {
+        return Ok(Vec::new());
+    };
+    let id: i64 = row
+        .try_get(0)
+        .map_err(|_| bilibi_database::Error::Internal)?;
+    Ok(vec![Change {
+        kind: format!("commerce.sales.{kind}"),
+        id,
+        old: json!({"invoice_document_id": null}),
+        new: json!({"invoice_document_id": document}),
+    }])
 }
 
 pub(crate) async fn allowed(c: &dyn OperationClient, scope: &Scope, company: i64) -> Result<bool> {
@@ -121,6 +208,7 @@ impl WriteHandler for Invoice {
             let id = integer(v, "id")?;
             let revision = integer(v, "revision")?;
             let kind = review["kind"].as_str().unwrap_or("order").to_owned();
+            let kind_for_event = kind.clone();
             let status = review["status"].as_str().unwrap_or("draft").to_owned();
             let user = s.user();
             let impersonator = s.impersonator().map(|operator| operator.user());
@@ -180,6 +268,41 @@ impl WriteHandler for Invoice {
                     ))
                 })
             })
+            .await?;
+            let subject = format!("{kind_for_event}:{id}");
+            let event_key = format!("invoice:{kind_for_event}:{id}");
+            let lines = review["lines"]
+                .as_array()
+                .cloned()
+                .unwrap_or_default()
+                .into_iter()
+                .map(|line| {
+                    json!({
+                        "description": line.get("description").cloned().unwrap_or(Value::Null),
+                        "quantity": line.get("quantity").cloned().unwrap_or(Value::Null),
+                        "unit_price": line.get("unit_price").cloned().unwrap_or(Value::Null),
+                        "tax_code": line.get("tax_code").cloned().unwrap_or(Value::Null),
+                        "tax_rate": line.get("tax_rate").cloned().unwrap_or(Value::Null),
+                    })
+                })
+                .collect::<Vec<_>>();
+            services()?.events.record(
+                tx,
+                NewEvent {
+                    name: INVOICE_REQUESTED,
+                    subject: &subject,
+                    key: &event_key,
+                    payload: json!({
+                        "company_id": company,
+                        "id": id,
+                        "kind": kind_for_event,
+                        "customer_kind": review.get("customer_kind").cloned().unwrap_or(Value::Null),
+                        "customer_id": review.get("customer_id").cloned().unwrap_or(Value::Null),
+                        "currency_code": review.get("currency_code").cloned().unwrap_or(Value::Null),
+                        "lines": lines,
+                    }),
+                },
+            )
             .await?;
             let mut saved = review;
             saved["invoice"]["requested"] = json!(true);
