@@ -195,11 +195,8 @@ pub(super) fn render_view(state: &DocState) -> Result<Html> {
                             at,
                             from: text(h, "from").into(),
                             to: text(h, "to").into(),
-                            user: h["user_id"].to_string(),
-                            impersonator: h["impersonator_id"]
-                                .as_i64()
-                                .map(|i| i.to_string())
-                                .unwrap_or_default(),
+                            user: text(h, "user_label").into(),
+                            impersonator: text(h, "impersonator_label").into(),
                             reason: text(h, "reason").into(),
                         }
                     })
@@ -358,11 +355,11 @@ pub(super) fn render_view(state: &DocState) -> Result<Html> {
             "Required when rejecting a quotation or cancelling an order, delivery or return.",
         ),
     ];
-    let confirmation = if let Some((_, _, input)) = &state.pending {
-        render(&ConfirmDialog {
-            id: "commerce-confirm",
-            consequence: "Change this record?",
-            detail: &format!(
+    let confirmation = if let Some((_, key, input)) = &state.pending {
+        let detail = if key == crate::invoice::OPERATION {
+            crate::invoice::NOTE.to_owned()
+        } else {
+            format!(
                 "Set status to {}. {}",
                 text(input, "status"),
                 match text(input, "status") {
@@ -370,7 +367,12 @@ pub(super) fn render_view(state: &DocState) -> Result<Html> {
                     "received" => "Receiving this return publishes the return event for stock and credit notes.",
                     _ => "The change stays in the status history.",
                 }
-            ),
+            )
+        };
+        render(&ConfirmDialog {
+            id: "commerce-confirm",
+            consequence: "Change this record?",
+            detail: &detail,
             confirm: "Confirm",
             working: "Saving…",
             confirm_event: "confirm_action",
@@ -448,6 +450,11 @@ pub(super) fn render_view(state: &DocState) -> Result<Html> {
             .map(|r| format!("/commerce/delivery-orders?order_number={}", r.code))
             .unwrap_or_default(),
         return_link,
+        invoice_notice: state.invoice_notice.clone(),
+        invoice_href: state
+            .invoice_document_id
+            .map(|id| format!("/finance/receivables/invoices/{id}"))
+            .unwrap_or_default(),
         source_loaded: state.source.is_some(),
         record_id: state.id.map(|id| id.to_string()).unwrap_or_default(),
         back: path_for_kind(state.kind),
@@ -463,20 +470,39 @@ pub(super) fn render_view(state: &DocState) -> Result<Html> {
         },
         line_picker: state.line_picker.clone(),
         draft_line_fields: draft_line_fields(state),
-        line_errors: state.line_errors.values().flatten().cloned().collect(),
+        line_errors: state
+            .line_errors
+            .iter()
+            .filter(|(key, _)| !super::documents_pickers::shows_beside_field(key))
+            .flat_map(|(_, messages)| messages.clone())
+            .collect(),
         flash,
         fields: create_fields(state),
-        currency: Combobox::new("form-currency_code", "form[currency_code]")
-            .label("Currency")
-            .options(state.currency_choices.clone())
-            .value(state.form.get("currency_code").cloned().unwrap_or_default())
-            .errors(
-                state
-                    .errors
-                    .get("currency_code")
-                    .cloned()
-                    .unwrap_or_default(),
-            ),
+        customer_picker: state.customer_picker.clone(),
+        currency: {
+            let mut currency = Combobox::new("form-currency_code", "form[currency_code]")
+                .label(if state.kind == "quotation" {
+                    "Currency *"
+                } else {
+                    "Currency"
+                })
+                .options(state.currency_choices.clone())
+                .value(state.form.get("currency_code").cloned().unwrap_or_default())
+                .errors(
+                    state
+                        .errors
+                        .get("currency_code")
+                        .cloned()
+                        .unwrap_or_default(),
+                );
+            if state.kind == "quotation" {
+                currency = currency.attrs(Attrs {
+                    required: true,
+                    ..Attrs::default()
+                });
+            }
+            currency
+        },
         incoterm: Combobox::new("form-incoterm_code", "form[incoterm_code]")
             .label("Incoterm (optional)")
             .options(state.incoterm_choices.clone())
@@ -525,10 +551,20 @@ pub(super) fn render_view(state: &DocState) -> Result<Html> {
         pagination,
         action_fields,
         actions: state.manage && !action_options.is_empty(),
+        invoice_action: state.manage
+            && state.invoice_allowed
+            && !state.invoice_draft
+            && matches!(state.kind, "quotation" | "order")
+            && state.record.is_some(),
         confirmation,
         header_panels,
         bottom_panels,
-        errors: state.errors.values().flatten().cloned().collect(),
+        errors: state
+            .errors
+            .iter()
+            .filter(|(key, _)| !super::documents_pickers::shows_beside_field(key))
+            .flat_map(|(_, messages)| messages.clone())
+            .collect(),
     })
     .map(|html| state.drop_zone(html))
 }
@@ -545,6 +581,8 @@ struct View<'a> {
     record_id: String,
     delivery_link: String,
     return_link: String,
+    invoice_notice: String,
+    invoice_href: String,
     source_loaded: bool,
     back: &'a str,
     is_detail: bool,
@@ -558,6 +596,7 @@ struct View<'a> {
     line_errors: Vec<String>,
     flash: FlashMap<'a>,
     fields: Vec<Field>,
+    customer_picker: Html,
     currency: Combobox,
     incoterm: Combobox,
     payment_term: Combobox,
@@ -577,6 +616,7 @@ struct View<'a> {
     pagination: Html,
     action_fields: Vec<Field>,
     actions: bool,
+    invoice_action: bool,
     confirmation: Html,
     header_panels: Html,
     bottom_panels: Html,

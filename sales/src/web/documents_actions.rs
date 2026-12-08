@@ -21,7 +21,12 @@ impl DocState {
         let mut v = json!({ "company_id": company });
         let mut shipping_patch = serde_json::Map::new();
         for (k, val) in &self.form {
-            if k == "company_id" || k.starts_with("line_") || k.starts_with("cf_") || val.is_empty()
+            if k == "company_id"
+                || k == "customer"
+                || k.ends_with("_search")
+                || k.starts_with("line_")
+                || k.starts_with("cf_")
+                || val.is_empty()
             {
                 continue;
             }
@@ -166,7 +171,7 @@ impl DocState {
                 }
             }
             Err(bilibi_agent_api::Error::InvalidInput(fields)) => {
-                self.errors = fields;
+                self.errors = super::documents_pickers::place_errors(fields);
                 self.flash = Some((
                     StatusKind::Error,
                     "The record was not saved. Check the fields below.".into(),
@@ -290,9 +295,26 @@ impl DocState {
                 self.editing_line = None;
                 self.pending = None;
             }
-            "draft" => {
+            "draft" | "customer_lookup" => {
                 self.apply_posted_form(v);
+                self.apply_customer_choice(db, scope).await?;
                 self.errors.clear();
+            }
+            "pick_customer" => {
+                let raw = text(v, "record");
+                if !raw.contains(':') {
+                    return Err(Error::Invalid);
+                }
+                self.form.insert("customer".into(), raw.to_owned());
+                self.form.remove("customer_search");
+                self.apply_customer_choice(db, scope).await?;
+                self.save_customer(db, scope, credential).await?;
+            }
+            "clear_customer" => {
+                self.form.remove("customer");
+                self.form.insert("customer_search".into(), String::new());
+                self.form.remove("customer_kind");
+                self.form.remove("customer_code");
             }
             "pick_create_custom_ref" => {
                 let key = text(v, "key");
@@ -312,6 +334,8 @@ impl DocState {
             }
             "create_quotation" | "create_order" | "create_delivery" | "create_return" => {
                 self.apply_posted_form(v);
+                self.apply_customer_choice(db, scope).await?;
+                self.fill_product_lines(db, scope).await?;
                 if matches!(self.kind, "delivery" | "return") && text(v, "intent") == "load_order" {
                     self.source = None;
                     self.source_requested = true;
@@ -411,6 +435,8 @@ impl DocState {
             }
             "draft_line_change" => {
                 let keep_product = self.line_form.get("product").cloned();
+                let keep_unit = self.line_form.get("unit").cloned();
+                let keep_description = self.line_form.get("description").cloned();
                 self.line_form = v
                     .as_object()
                     .into_iter()
@@ -422,6 +448,24 @@ impl DocState {
                     .collect();
                 if let Some(p) = keep_product {
                     self.line_form.entry("product".into()).or_insert(p);
+                    if self
+                        .line_form
+                        .get("unit")
+                        .is_none_or(|value| value.is_empty())
+                    {
+                        if let Some(unit) = keep_unit {
+                            self.line_form.insert("unit".into(), unit);
+                        }
+                    }
+                    if self
+                        .line_form
+                        .get("description")
+                        .is_none_or(|value| value.is_empty())
+                    {
+                        if let Some(description) = keep_description {
+                            self.line_form.insert("description".into(), description);
+                        }
+                    }
                 }
                 self.line_errors.clear();
             }
@@ -536,7 +580,7 @@ impl DocState {
                         self.line_errors.clear();
                     }
                     Err(bilibi_agent_api::Error::InvalidInput(fields)) => {
-                        self.line_errors = fields;
+                        self.line_errors = super::documents_pickers::place_line_errors(fields);
                         self.flash = Some((
                             StatusKind::Error,
                             "The line was not saved. Check the fields below.".into(),
@@ -589,6 +633,33 @@ impl DocState {
                     Err(e) => self.flash = Some((StatusKind::Error, contract_error_message(&e))),
                 }
             }
+            "create_invoice" => {
+                if let Some(record) = self.record.as_ref().filter(|record| record.company_id > 0) {
+                    let input = json!({
+                        "company_id": record.company_id,
+                        "id": record.id,
+                        "revision": record.revision,
+                        "kind": self.kind,
+                    });
+                    let call = Call {
+                        scope,
+                        credential,
+                        service: PAGES,
+                        event,
+                        contract: crate::invoice::OPERATION,
+                    };
+                    match self.contracts.preview(db, &call, input.clone()).await {
+                        Ok(review) if review["valid"] == true => {
+                            self.pending =
+                                Some((event.into(), crate::invoice::OPERATION.into(), input));
+                        }
+                        Ok(review) => {
+                            self.flash = Some((StatusKind::Error, review_refusal(&review)));
+                        }
+                        Err(e) => self.flash = Some((StatusKind::Error, e.to_string())),
+                    }
+                }
+            }
             "quotation_transition"
             | "order_transition"
             | "delivery_transition"
@@ -637,6 +708,7 @@ impl DocState {
                             "commerce.sales.delivery.transition"
                         }
                         "commerce.sales.return.transition" => "commerce.sales.return.transition",
+                        crate::invoice::OPERATION => crate::invoice::OPERATION,
                         _ => "commerce.sales.order.transition",
                     };
                     let call = Call {

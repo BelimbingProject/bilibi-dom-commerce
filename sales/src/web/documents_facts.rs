@@ -49,25 +49,11 @@ pub(super) fn create_fields(state: &DocState) -> Vec<Field> {
             form_field(state, "reason", "Return reason"),
         ];
     }
-    let mut customer_kind = form_field(state, "customer_kind", "Customer type")
-        .kind(InputKind::Select)
-        .options(vec![
-            Choice::new("Company", "company"),
-            Choice::new("Person", "person"),
-        ]);
-    let mut customer_code = form_field(state, "customer_code", "Customer code")
-        .hint("Use the code from Core Companies or Contacts.");
-    if state.kind == "quotation" {
-        customer_kind = customer_kind.required();
-        customer_code = customer_code.required();
-    }
     let mut fields = vec![
         company_field(state),
         form_field(state, "price_on", "Pricing date")
             .kind(InputKind::Date)
             .hint("Use selling prices effective on this date."),
-        customer_kind,
-        customer_code,
         form_field(state, "reference", "Reference"),
     ];
     if state.kind == "quotation" {
@@ -286,9 +272,9 @@ pub(super) fn render_detail_facts(state: &DocState, record: &Record) -> Result<H
                 value: Html::text(&record.code),
             },
             Fact {
-                title: "Customer code",
-                id: "customer_code",
-                value: Html::text(text(&record.facts, "customer_code")),
+                title: "Customer",
+                id: "customer",
+                value: state.customer_display.clone(),
             },
             Fact {
                 title: "Sales order number",
@@ -331,40 +317,6 @@ pub(super) fn render_detail_facts(state: &DocState, record: &Record) -> Result<H
             items: facts,
         });
     }
-
-    let ck_val = text(&record.facts, "customer_kind").to_owned();
-    let ck_field = {
-        let mut f = InlineField::new(
-            "doc-customer-kind",
-            "customer_kind",
-            "Edit customer type",
-            ck_val.clone(),
-        )
-        .version(record.revision)
-        .status(state.statuses.get("customer_kind"));
-        f.id_value = record.id.to_string();
-        f.save_event = save_event.into();
-        f.editable = editable_draft;
-        let editor = Field::named("customer_kind")
-            .id("doc-customer-kind-input")
-            .label("Customer type")
-            .kind(InputKind::Select)
-            .value(&ck_val)
-            .options(vec![
-                Choice::new("Company", "company"),
-                Choice::new("Person", "person"),
-            ])
-            .wrapper_class("mb-0");
-        render(&InlineChoice {
-            field: f,
-            display: Html::text(if ck_val == "person" {
-                "Person"
-            } else {
-                "Company"
-            }),
-            editor: render(&editor)?,
-        })?
-    };
 
     let curr_val = text(&record.facts, "currency_code").to_owned();
     let curr_field = {
@@ -480,22 +432,9 @@ pub(super) fn render_detail_facts(state: &DocState, record: &Record) -> Result<H
             value: Html::text(&record.code),
         },
         Fact {
-            title: "Customer type",
-            id: "customer_kind",
-            value: ck_field,
-        },
-        Fact {
-            title: "Customer code",
-            id: "customer_code",
-            value: render_inline_fact(
-                state,
-                record,
-                "customer_code",
-                "Customer code",
-                editable_draft,
-                false,
-                false,
-            )?,
+            title: "Customer",
+            id: "customer",
+            value: state.customer_display.clone(),
         },
         Fact {
             title: "Currency",

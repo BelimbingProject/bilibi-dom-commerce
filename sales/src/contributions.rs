@@ -45,6 +45,7 @@ inventory::submit! {
             "base/queue",
             "base/records",
             "base/party_ids",
+            "base/principal_directory",
             "base/tenancy",
             "base/ui",
             "core/company",
@@ -57,6 +58,8 @@ inventory::submit! {
             ("commerce-sales-003-core-products", include_str!("../migrations/003-core-products.sql")),
             ("commerce-sales-004-com-exp-1", include_str!("../migrations/004-com-exp-1.sql")),
             ("commerce-sales-005-packing-deliveries", include_str!("../migrations/005-packing-deliveries.sql")),
+            ("commerce-sales-006-invoice-link", include_str!("../migrations/006-invoice-link.sql")),
+            ("commerce-sales-007-invoice-failure", include_str!("../migrations/007-invoice-failure.sql")),
         ],
         services: &[
             Service {
@@ -69,6 +72,7 @@ inventory::submit! {
                         services.get(bilibi_currency::SERVICE)?,
                         services.get(bilibi_product::SERVICE)?,
                         services.get(bilibi_custom_fields::SERVICE)?,
+                        services.get("base/settings.store")?,
                     )?;
                     Ok(Arc::new(Sales))
                 },
@@ -112,6 +116,7 @@ inventory::submit! {
                                 services.get(bilibi_records::SERVICE)?,
                                 services.get("base/tenancy.parties")?,
                                 services.get(bilibi_custom_fields::SERVICE)?,
+                                services.get("base/principal_directory.directory")?,
                             )
                             .with_panels(crate::web::record_panels()?),
                         ),
@@ -205,6 +210,8 @@ inventory::submit! {
                 ("save_shipping_field", "commerce.sales.order.update_shipping"),
                 ("order_transition", "commerce.sales.order.transition"),
                 ("confirm_action", "commerce.sales.order.transition"),
+                ("create_invoice", "commerce.sales.document.invoice"),
+                ("confirm_action", "commerce.sales.document.invoice"),
                 ("save_incoterm", "commerce.sales.incoterm.save"),
                 ("save_incoterm_field", "commerce.sales.incoterm.save"),
                 ("toggle_incoterm", "commerce.sales.incoterm.set_active"),
