@@ -31,6 +31,7 @@ pub(crate) const OPERATION: &str = "commerce.sales.document.invoice";
 /// Platform event name: the module id, a dot, then the name.
 pub(crate) const INVOICE_REQUESTED: &str = "commerce/sales.invoice_requested";
 pub(crate) const INVOICE_DRAFT_CREATED: &str = "finance/receivables.invoice_draft_created";
+pub(crate) const INVOICE_DRAFT_FAILED: &str = "finance/receivables.invoice_draft_failed";
 /// Existing page sentence. The history row and the setting control reuse it.
 pub(crate) const NOTE: &str = "Finance can use this confirmed order to prepare an invoice.";
 
@@ -86,6 +87,17 @@ inventory::submit! {
         },
     )
 }
+inventory::submit! {
+    Contribution::new(
+        SUBSCRIBERS,
+        "commerce/sales.invoice_draft_failed",
+        Provenance { module: MODULE, source: file!(), line: line!() },
+        &Subscriber {
+            events: &[On { event: INVOICE_DRAFT_FAILED, versions: &[1] }],
+            handler: &InvoiceDraftFailed,
+        },
+    )
+}
 
 struct InvoiceDraftCreated;
 impl Subscribe for InvoiceDraftCreated {
@@ -96,6 +108,18 @@ impl Subscribe for InvoiceDraftCreated {
         event: &'a Event,
     ) -> SubscriberFuture<'a> {
         Box::pin(async move { link_draft(tx, scope.tenant(), event).await })
+    }
+}
+
+struct InvoiceDraftFailed;
+impl Subscribe for InvoiceDraftFailed {
+    fn handle<'a>(
+        &'a self,
+        tx: &'a tokio_postgres::Transaction<'_>,
+        scope: &'a SystemScope,
+        event: &'a Event,
+    ) -> SubscriberFuture<'a> {
+        Box::pin(async move { note_failure(tx, scope.tenant(), event).await })
     }
 }
 
@@ -130,7 +154,7 @@ async fn link_draft(
     }
     let updated = tx
         .query_opt(
-            "UPDATE commerce_sales_documents SET invoice_document_id=$4 WHERE tenant_id=$1 AND company_id=$2 AND id=$3 AND kind=$5 AND (invoice_document_id IS NULL OR invoice_document_id=$4) RETURNING id",
+            "UPDATE commerce_sales_documents SET invoice_document_id=$4, invoice_failure=NULL WHERE tenant_id=$1 AND company_id=$2 AND id=$3 AND kind=$5 AND (invoice_document_id IS NULL OR invoice_document_id=$4) RETURNING id",
             &[&tenant, &company, &source, &document, &kind],
         )
         .await?;
@@ -157,26 +181,85 @@ pub(crate) async fn allowed(c: &dyn OperationClient, scope: &Scope, company: i64
     Ok(resolved.value.as_bool().unwrap_or(true))
 }
 
+async fn note_failure(
+    tx: &tokio_postgres::Transaction<'_>,
+    tenant: i64,
+    event: &Event,
+) -> bilibi_database::Result<Vec<Change>> {
+    let company = event.payload.get("company_id").and_then(Value::as_i64);
+    let source = event.payload.get("source_id").and_then(Value::as_i64);
+    let kind = event
+        .payload
+        .get("source_kind")
+        .and_then(Value::as_str)
+        .and_then(source_kind);
+    let reason = event
+        .payload
+        .get("reason")
+        .and_then(Value::as_str)
+        .unwrap_or("failed");
+    let reason: String = reason.chars().take(200).collect();
+    let (Some(company), Some(source), Some(kind)) = (company, source, kind) else {
+        return Ok(Vec::new());
+    };
+    if company < 1 || source < 1 || reason.is_empty() {
+        return Ok(Vec::new());
+    }
+    let updated = tx
+        .query_opt(
+            "UPDATE commerce_sales_documents SET invoice_draft=false, invoice_failure=$4 WHERE tenant_id=$1 AND company_id=$2 AND id=$3 AND kind=$5 AND invoice_document_id IS NULL RETURNING id",
+            &[&tenant, &company, &source, &reason, &kind],
+        )
+        .await?;
+    let Some(row) = updated else {
+        return Ok(Vec::new());
+    };
+    let id: i64 = row
+        .try_get(0)
+        .map_err(|_| bilibi_database::Error::Internal)?;
+    Ok(vec![Change {
+        kind: format!("commerce.sales.{kind}"),
+        id,
+        old: json!({"invoice_draft": true}),
+        new: json!({"invoice_draft": false, "invoice_failure": reason}),
+    }])
+}
+
+/// What the page shows for a stored Finance refusal. The raw reason is not rendered.
+pub(crate) fn failure_message(reason: &str) -> &'static str {
+    // TODO(copy) actor_refused: the Finance invoice worker is not allowed; a tenant administrator denied it.
+    // TODO(copy) any other reason: the invoice draft was not created.
+    if reason == "actor_refused" {
+        "You cannot create documents for this company."
+    } else {
+        "This change is no longer available. Reload the record and try again."
+    }
+}
+
 pub(crate) async fn link(
     c: &dyn OperationClient,
     tenant: i64,
     company: i64,
     id: i64,
-) -> Result<(bool, Option<i64>)> {
+) -> Result<(bool, Option<i64>, String)> {
     let row = c
         .query_opt(
-            "SELECT invoice_draft, invoice_document_id FROM commerce_sales_documents WHERE tenant_id=$1 AND company_id=$2 AND id=$3",
+            "SELECT invoice_draft, invoice_document_id, invoice_failure FROM commerce_sales_documents WHERE tenant_id=$1 AND company_id=$2 AND id=$3",
             &[&tenant, &company, &id],
         )
         .await?;
     let Some(row) = row else {
-        return Ok((false, None));
+        return Ok((false, None, String::new()));
     };
+    let failure: Option<String> = row
+        .try_get(2)
+        .map_err(|_| bilibi_database::Error::Internal)?;
     Ok((
         row.try_get(0)
             .map_err(|_| bilibi_database::Error::Internal)?,
         row.try_get(1)
             .map_err(|_| bilibi_database::Error::Internal)?,
+        failure.unwrap_or_default(),
     ))
 }
 
@@ -218,7 +301,7 @@ impl WriteHandler for Invoice {
                 Box::pin(async move {
                     let updated = sql
                         .query_opt(
-                            "UPDATE commerce_sales_documents SET invoice_draft=true, revision=revision+1 WHERE tenant_id=$1 AND company_id=$2 AND id=$3 AND revision=$4 AND invoice_draft=false RETURNING id",
+                            "UPDATE commerce_sales_documents SET invoice_draft=true, invoice_failure=NULL, revision=revision+1 WHERE tenant_id=$1 AND company_id=$2 AND id=$3 AND revision=$4 AND invoice_draft=false RETURNING id",
                             &[&tenant, &company, &id, &revision],
                         )
                         .await?;
@@ -270,7 +353,7 @@ impl WriteHandler for Invoice {
             })
             .await?;
             let subject = format!("{kind_for_event}:{id}");
-            let event_key = format!("invoice:{kind_for_event}:{id}");
+            let event_key = format!("invoice:{kind_for_event}:{id}:{revision}");
             let lines = review["lines"]
                 .as_array()
                 .cloned()
@@ -363,7 +446,7 @@ async fn prepare(c: &dyn OperationClient, s: &Scope, v: &Value, lock: bool) -> R
             "That Core company or person is not available.",
         ));
     }
-    let (requested, document_id) = link(c, s.tenant(), company, id).await?;
+    let (requested, document_id, _) = link(c, s.tenant(), company, id).await?;
     let copied: Vec<Value> = lines
         .iter()
         .map(|line| {

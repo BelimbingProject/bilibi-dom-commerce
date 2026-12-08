@@ -450,6 +450,7 @@ pub(super) fn render_view(state: &DocState) -> Result<Html> {
             .map(|r| format!("/commerce/delivery-orders?order_number={}", r.code))
             .unwrap_or_default(),
         return_link,
+        invoice_notice: state.invoice_notice.clone(),
         invoice_href: state
             .invoice_document_id
             .map(|id| format!("/finance/receivables/invoices/{id}"))
@@ -580,6 +581,7 @@ struct View<'a> {
     record_id: String,
     delivery_link: String,
     return_link: String,
+    invoice_notice: String,
     invoice_href: String,
     source_loaded: bool,
     back: &'a str,

@@ -101,6 +101,7 @@ pub(super) struct DocState {
     pub(super) invoice_allowed: bool,
     pub(super) invoice_draft: bool,
     pub(super) invoice_document_id: Option<i64>,
+    pub(super) invoice_notice: String,
     pub(super) kind: &'static str,
     pub(super) id: Option<i64>,
     pub(super) framed: bool,
@@ -195,6 +196,7 @@ impl DocState {
             invoice_allowed: false,
             invoice_draft: false,
             invoice_document_id: None,
+            invoice_notice: String::new(),
             currency_choices: Vec::new(),
             incoterm_choices: Vec::new(),
             payment_term_choices: Vec::new(),
@@ -446,12 +448,15 @@ impl DocState {
                 self.invoice_allowed = crate::invoice::allowed(&**c, s, record.company_id)
                     .await
                     .map_err(|_| Error::Internal)?;
-                let (draft, document) =
+                let (draft, document, failure) =
                     crate::invoice::link(&**c, s.tenant(), record.company_id, record.id)
                         .await
                         .map_err(|_| Error::Internal)?;
                 self.invoice_draft = draft;
                 self.invoice_document_id = document;
+                if document.is_none() && !failure.is_empty() {
+                    self.invoice_notice = crate::invoice::failure_message(&failure).to_owned();
+                }
             }
             self.record = Some(record);
             self.history = self.sales.history(db, s, company, id).await?;

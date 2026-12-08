@@ -12,6 +12,7 @@
 {% if kind == "delivery" %}{% let pdf_url = "/commerce/delivery-orders/{}/pdf"|format(record_id) %}{% call ui::action_link(id="delivery-print",icon="",title="Print delivery order",href=pdf_url) %}Print delivery order{% endcall %}{% endif %}
 {% if manage && !delivery_link.is_empty() %}{% call ui::action_link(id="order-delivery",icon="",title="Create a delivery order",href=delivery_link) %}+ Delivery order{% endcall %}{% endif %}
 {% if manage && !return_link.is_empty() %}{% call ui::action_link(id="order-return",icon="",title="Create a sales return",href=return_link) %}+ Sales return{% endcall %}{% endif %}
+{% if !invoice_notice.is_empty() %}{% call feedback::alert(kind=bilibi_ui::StatusKind::Error) %}{{ invoice_notice }}{% endcall %}{% endif %}
 {% if invoice_action %}{% call ui::button(id="create-invoice",event="create_invoice",button_type="button") %}Finance can use this confirmed order to prepare an invoice.{% endcall %}{% endif %}
 {% if !invoice_href.is_empty() %}{% call ui::action_link(id="source-invoice",icon="",title="Finance can use this confirmed order to prepare an invoice.",href=invoice_href) %}Finance can use this confirmed order to prepare an invoice.{% endcall %}{% endif %}
 {{ header_panels }}
