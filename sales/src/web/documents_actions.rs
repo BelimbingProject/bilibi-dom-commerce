@@ -633,6 +633,33 @@ impl DocState {
                     Err(e) => self.flash = Some((StatusKind::Error, contract_error_message(&e))),
                 }
             }
+            "create_invoice" => {
+                if let Some(record) = self.record.as_ref().filter(|record| record.company_id > 0) {
+                    let input = json!({
+                        "company_id": record.company_id,
+                        "id": record.id,
+                        "revision": record.revision,
+                        "kind": self.kind,
+                    });
+                    let call = Call {
+                        scope,
+                        credential,
+                        service: PAGES,
+                        event,
+                        contract: crate::invoice::OPERATION,
+                    };
+                    match self.contracts.preview(db, &call, input.clone()).await {
+                        Ok(review) if review["valid"] == true => {
+                            self.pending =
+                                Some((event.into(), crate::invoice::OPERATION.into(), input));
+                        }
+                        Ok(review) => {
+                            self.flash = Some((StatusKind::Error, review_refusal(&review)));
+                        }
+                        Err(e) => self.flash = Some((StatusKind::Error, e.to_string())),
+                    }
+                }
+            }
             "quotation_transition"
             | "order_transition"
             | "delivery_transition"
@@ -681,6 +708,7 @@ impl DocState {
                             "commerce.sales.delivery.transition"
                         }
                         "commerce.sales.return.transition" => "commerce.sales.return.transition",
+                        crate::invoice::OPERATION => crate::invoice::OPERATION,
                         _ => "commerce.sales.order.transition",
                     };
                     let call = Call {

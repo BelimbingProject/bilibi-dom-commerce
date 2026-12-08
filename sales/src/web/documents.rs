@@ -98,6 +98,9 @@ pub(super) struct DocState {
     pub(super) customer_picker: Html,
     pub(super) customer_display: Html,
     pub(super) directory: Arc<bilibi_principal_directory::PrincipalDirectory>,
+    pub(super) invoice_allowed: bool,
+    pub(super) invoice_draft: bool,
+    pub(super) invoice_document_id: Option<i64>,
     pub(super) kind: &'static str,
     pub(super) id: Option<i64>,
     pub(super) framed: bool,
@@ -189,6 +192,9 @@ impl DocState {
             customer_picker: Html::EMPTY,
             customer_display: Html::EMPTY,
             directory: p.directory.clone(),
+            invoice_allowed: false,
+            invoice_draft: false,
+            invoice_document_id: None,
             currency_choices: Vec::new(),
             incoterm_choices: Vec::new(),
             payment_term_choices: Vec::new(),
@@ -436,6 +442,17 @@ impl DocState {
                     },
                 })
                 .collect();
+            if matches!(record.kind.as_str(), "quotation" | "order") {
+                self.invoice_allowed = crate::invoice::allowed(&**c, s, record.company_id)
+                    .await
+                    .map_err(|_| Error::Internal)?;
+                let (draft, document) =
+                    crate::invoice::link(&**c, s.tenant(), record.company_id, record.id)
+                        .await
+                        .map_err(|_| Error::Internal)?;
+                self.invoice_draft = draft;
+                self.invoice_document_id = document;
+            }
             self.record = Some(record);
             self.history = self.sales.history(db, s, company, id).await?;
         } else {

@@ -1,0 +1,303 @@
+//! One company setting and one safe write for turning a quotation or sales
+//! order into an invoice draft.
+//!
+//! Finance receivables owns the invoice. `finance.receivables.draft.create`
+//! requires a Finance customer id, a document series and Finance tax-code ids,
+//! and it has no field for the Commerce source. Registry reads cannot run a
+//! write, and this platform revision has no write port, so this operation
+//! does not insert ledger rows. It records the request on the source, copies
+//! the source into the preview, and stores a Finance document id only when
+//! one is already known. The reverse link on the invoice needs a Finance change.
+use crate::{operations::services, prepare::integer, store, MANAGE, MODULE};
+use bilibi_agent_api::{
+    Channels, Definitions, Error, Handler, Operation, OperationClient, OperationFuture, Result,
+    WriteHandler, DEFINITIONS,
+};
+use bilibi_database::{Change, MutationTransaction};
+use bilibi_module_registry::{Contribution, Provenance};
+use bilibi_party_ids::OrganisationId;
+use bilibi_settings::{
+    Definition, Editor, ScopeKind, Setting, Target, ValueType, DEFINITIONS as SETTINGS,
+};
+use bilibi_tenancy::Scope;
+use serde_json::{json, Value};
+
+pub(crate) const SETTING: &str = "commerce.sales.invoice_from_document";
+pub(crate) const OPERATION: &str = "commerce.sales.document.invoice";
+/// Existing page sentence. The history row and the setting control reuse it.
+pub(crate) const NOTE: &str = "Finance can use this confirmed order to prepare an invoice.";
+
+fn default_allowed() -> Value {
+    Value::Bool(true)
+}
+
+// TODO(copy) replace this label and help with a short setting name once copy
+// exists. Both strings are already on the sales order page.
+static INVOICE_FROM_DOCUMENT: Setting = Definition {
+    value_type: ValueType::Boolean,
+    scopes: &[ScopeKind::Company],
+    default: default_allowed,
+    nullable: false,
+    encrypted: false,
+    minimum: None,
+    maximum: None,
+    validator: None,
+    editor: Some(Editor {
+        group: "Commerce",
+        label: NOTE,
+        help: NOTE,
+        capability: Some(MANAGE),
+        reveal_duration_ms: 5_000,
+    }),
+}
+.manage_capability(MANAGE);
+
+inventory::submit! {
+    Contribution::new(
+        SETTINGS,
+        SETTING,
+        Provenance { module: MODULE, source: file!(), line: line!() },
+        &INVOICE_FROM_DOCUMENT,
+    )
+}
+
+pub(crate) async fn allowed(c: &dyn OperationClient, scope: &Scope, company: i64) -> Result<bool> {
+    let id = OrganisationId::new(company).map_err(|_| Error::NotFound)?;
+    let resolved = services()?
+        .settings
+        .get(c, scope, Target::Company(id), SETTING)
+        .await?;
+    Ok(resolved.value.as_bool().unwrap_or(true))
+}
+
+pub(crate) async fn link(
+    c: &dyn OperationClient,
+    tenant: i64,
+    company: i64,
+    id: i64,
+) -> Result<(bool, Option<i64>)> {
+    let row = c
+        .query_opt(
+            "SELECT invoice_draft, invoice_document_id FROM commerce_sales_documents WHERE tenant_id=$1 AND company_id=$2 AND id=$3",
+            &[&tenant, &company, &id],
+        )
+        .await?;
+    let Some(row) = row else {
+        return Ok((false, None));
+    };
+    Ok((
+        row.try_get(0)
+            .map_err(|_| bilibi_database::Error::Internal)?,
+        row.try_get(1)
+            .map_err(|_| bilibi_database::Error::Internal)?,
+    ))
+}
+
+struct Invoice;
+impl WriteHandler for Invoice {
+    fn owner(&self) -> &'static str {
+        MODULE
+    }
+    fn preview<'a>(
+        &'a self,
+        c: &'a dyn OperationClient,
+        s: &'a Scope,
+        v: &'a Value,
+    ) -> OperationFuture<'a> {
+        Box::pin(async move { Ok(prepare(c, s, v, false).await?.into()) })
+    }
+    fn commit<'a>(
+        &'a self,
+        tx: &'a mut MutationTransaction<'_>,
+        s: &'a Scope,
+        v: &'a Value,
+    ) -> OperationFuture<'a> {
+        Box::pin(async move {
+            let review = prepare(tx.sql(), s, v, true).await?;
+            if review["invoice"]["requested"] == true {
+                return Ok(review.into());
+            }
+            let company = integer(v, "company_id")?;
+            let id = integer(v, "id")?;
+            let revision = integer(v, "revision")?;
+            let kind = review["kind"].as_str().unwrap_or("order").to_owned();
+            let status = review["status"].as_str().unwrap_or("draft").to_owned();
+            let user = s.user();
+            let impersonator = s.impersonator().map(|operator| operator.user());
+            let reason = NOTE.to_owned();
+            let tenant = s.tenant();
+            tx.mutate(move |sql| {
+                Box::pin(async move {
+                    let updated = sql
+                        .query_opt(
+                            "UPDATE commerce_sales_documents SET invoice_draft=true, revision=revision+1 WHERE tenant_id=$1 AND company_id=$2 AND id=$3 AND revision=$4 AND invoice_draft=false RETURNING id",
+                            &[&tenant, &company, &id, &revision],
+                        )
+                        .await?;
+                    let Some(updated) = updated else {
+                        return Err(bilibi_database::Error::Conflict);
+                    };
+                    let saved: i64 = updated.try_get(0)?;
+                    let history = sql
+                        .query_one(
+                            "INSERT INTO commerce_sales_history(tenant_id,company_id,document_id,from_status,to_status,user_id,impersonator_id,reason) VALUES($1,$2,$3,$4,$5,$6,$7,$8) RETURNING id",
+                            &[
+                                &tenant,
+                                &company,
+                                &id,
+                                &status,
+                                &status,
+                                &user,
+                                &impersonator,
+                                &reason,
+                            ],
+                        )
+                        .await?;
+                    let history_id: i64 = history.try_get(0)?;
+                    Ok((
+                        (),
+                        vec![
+                            Change {
+                                kind: format!("commerce.sales.{kind}"),
+                                id: saved,
+                                old: json!({"invoice_draft": false}),
+                                new: json!({"invoice_draft": true, "invoice_document_id": null}),
+                            },
+                            Change {
+                                kind: "commerce.sales.history".into(),
+                                id: history_id,
+                                old: json!({}),
+                                new: json!({
+                                    "document_id": id,
+                                    "from_status": status,
+                                    "to_status": status,
+                                    "reason": reason,
+                                    "user_id": user,
+                                    "impersonator_id": impersonator
+                                }),
+                            },
+                        ],
+                    ))
+                })
+            })
+            .await?;
+            let mut saved = review;
+            saved["invoice"]["requested"] = json!(true);
+            saved["invoice"]["status"] = json!("draft");
+            Ok(saved.into())
+        })
+    }
+}
+
+async fn prepare(c: &dyn OperationClient, s: &Scope, v: &Value, lock: bool) -> Result<Value> {
+    let company = integer(v, "company_id")?;
+    crate::authorize(c, s, company, MANAGE).await?;
+    bilibi_company::require_writable(c, s, company, lock)
+        .await
+        .map_err(|e| match e {
+            bilibi_company::WriteError::Archived => bilibi_agent_api::invalid(
+                "company_id",
+                "This company is archived; nothing in it can change.",
+            ),
+            bilibi_company::WriteError::NotFound => Error::NotFound,
+            bilibi_company::WriteError::Access(error) => error.into(),
+            _ => bilibi_database::Error::Internal.into(),
+        })?;
+    if !allowed(c, s, company).await? {
+        return Err(bilibi_agent_api::invalid(
+            "company_id",
+            "You cannot create documents for this company.",
+        ));
+    }
+    let id = integer(v, "id")?;
+    let kind = match v.get("kind").and_then(Value::as_str) {
+        Some("quotation") => "quotation",
+        Some("order") => "order",
+        _ => return Err(Error::NotFound),
+    };
+    let record = store::get(c, s.tenant(), company, kind, id)
+        .await?
+        .ok_or(Error::NotFound)?;
+    if integer(v, "revision")? != record.revision {
+        return Err(bilibi_database::Error::Conflict.into());
+    }
+    let lines = record
+        .facts
+        .get("lines")
+        .and_then(Value::as_array)
+        .cloned()
+        .unwrap_or_default();
+    if lines.is_empty() {
+        return Err(bilibi_agent_api::invalid(
+            "lines",
+            "A draft document must keep at least one line.",
+        ));
+    }
+    let customer_id = record.facts.get("customer_id").and_then(Value::as_i64);
+    if customer_id.is_none_or(|id| id < 1) {
+        return Err(bilibi_agent_api::invalid(
+            "customer_code",
+            "That Core company or person is not available.",
+        ));
+    }
+    let (requested, document_id) = link(c, s.tenant(), company, id).await?;
+    let copied: Vec<Value> = lines
+        .iter()
+        .map(|line| {
+            json!({
+                "description": line.get("description").cloned().unwrap_or(Value::Null),
+                "quantity": line.get("quantity").cloned().unwrap_or(Value::Null),
+                "unit": line.get("unit").cloned().unwrap_or(Value::Null),
+                "unit_price": line.get("unit_price").cloned().unwrap_or(Value::Null),
+                "tax_code": line.get("tax_code").cloned().unwrap_or(Value::Null),
+                "tax_rate": line.get("tax_rate").cloned().unwrap_or(Value::Null),
+            })
+        })
+        .collect();
+    let path = document_id.map(|document| format!("/finance/receivables/invoices/{document}"));
+    Ok(json!({
+        "company_id": company,
+        "kind": kind,
+        "id": record.id,
+        "code": record.code,
+        "status": record.status,
+        "revision": record.revision,
+        "customer_kind": record.facts.get("customer_kind").cloned().unwrap_or(Value::Null),
+        "customer_id": customer_id,
+        "customer_code": record.facts.get("customer_code").cloned().unwrap_or(Value::Null),
+        "currency_code": record.facts.get("currency_code").cloned().unwrap_or(Value::Null),
+        "lines": copied,
+        "source": {"kind": kind, "id": record.id, "code": record.code},
+        "invoice": {
+            "status": "draft",
+            "requested": requested,
+            "document_id": document_id,
+            "path": path,
+        }
+    }))
+}
+
+inventory::submit! {
+    Contribution::new(
+        DEFINITIONS,
+        "commerce/sales.invoice",
+        Provenance { module: MODULE, source: file!(), line: line!() },
+        &Definitions { operations: &[Operation {
+            key: OPERATION,
+            title: NOTE,
+            summary: NOTE,
+            keywords: &["sales", "commerce", "quotation", "order", "invoice"],
+            capability: MANAGE,
+            input: || json!({"type":"object","required":["company_id","id","revision","kind"],"properties":{
+                "company_id":{"type":"integer","minimum":1},
+                "id":{"type":"integer","minimum":1},
+                "revision":{"type":"integer","minimum":1},
+                "kind":{"type":"string","enum":["quotation","order"]}
+            }}),
+            output: || json!({"type":"object"}),
+            handler: Handler::SafeWrite(&Invoice),
+            channels: Channels::Every,
+            step_up: &[],
+        }], guides: &[] },
+    )
+}

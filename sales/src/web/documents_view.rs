@@ -355,11 +355,11 @@ pub(super) fn render_view(state: &DocState) -> Result<Html> {
             "Required when rejecting a quotation or cancelling an order, delivery or return.",
         ),
     ];
-    let confirmation = if let Some((_, _, input)) = &state.pending {
-        render(&ConfirmDialog {
-            id: "commerce-confirm",
-            consequence: "Change this record?",
-            detail: &format!(
+    let confirmation = if let Some((_, key, input)) = &state.pending {
+        let detail = if key == crate::invoice::OPERATION {
+            crate::invoice::NOTE.to_owned()
+        } else {
+            format!(
                 "Set status to {}. {}",
                 text(input, "status"),
                 match text(input, "status") {
@@ -367,7 +367,12 @@ pub(super) fn render_view(state: &DocState) -> Result<Html> {
                     "received" => "Receiving this return publishes the return event for stock and credit notes.",
                     _ => "The change stays in the status history.",
                 }
-            ),
+            )
+        };
+        render(&ConfirmDialog {
+            id: "commerce-confirm",
+            consequence: "Change this record?",
+            detail: &detail,
             confirm: "Confirm",
             working: "Saving…",
             confirm_event: "confirm_action",
@@ -445,6 +450,10 @@ pub(super) fn render_view(state: &DocState) -> Result<Html> {
             .map(|r| format!("/commerce/delivery-orders?order_number={}", r.code))
             .unwrap_or_default(),
         return_link,
+        invoice_href: state
+            .invoice_document_id
+            .map(|id| format!("/finance/receivables/invoices/{id}"))
+            .unwrap_or_default(),
         source_loaded: state.source.is_some(),
         record_id: state.id.map(|id| id.to_string()).unwrap_or_default(),
         back: path_for_kind(state.kind),
@@ -541,6 +550,11 @@ pub(super) fn render_view(state: &DocState) -> Result<Html> {
         pagination,
         action_fields,
         actions: state.manage && !action_options.is_empty(),
+        invoice_action: state.manage
+            && state.invoice_allowed
+            && !state.invoice_draft
+            && matches!(state.kind, "quotation" | "order")
+            && state.record.is_some(),
         confirmation,
         header_panels,
         bottom_panels,
@@ -566,6 +580,7 @@ struct View<'a> {
     record_id: String,
     delivery_link: String,
     return_link: String,
+    invoice_href: String,
     source_loaded: bool,
     back: &'a str,
     is_detail: bool,
@@ -599,6 +614,7 @@ struct View<'a> {
     pagination: Html,
     action_fields: Vec<Field>,
     actions: bool,
+    invoice_action: bool,
     confirmation: Html,
     header_panels: Html,
     bottom_panels: Html,

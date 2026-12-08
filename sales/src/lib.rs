@@ -8,6 +8,7 @@ mod custom;
 mod delivery;
 mod delivery_layout;
 mod follow_up;
+mod invoice;
 mod operations;
 mod operations_catalog;
 mod packing_subscriber;
