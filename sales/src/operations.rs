@@ -377,6 +377,59 @@ impl WriteHandler for Write {
         })
     }
 }
+const QUOTATION_CREATE: &str = "commerce.sales.quotation.create";
+/// The create contract's checks on a caller's own write, with no write: the
+/// write port decides its refusals with this before it commits.
+pub(crate) async fn preview_quotation(
+    tx: &MutationTransaction<'_>,
+    scope: &Scope,
+    input: &Value,
+) -> bilibi_agent_api::Result<()> {
+    Write("quotation.create")
+        .preview(&OnWrite(tx.sql()), scope, input)
+        .await
+        .map(|_| ())
+}
+/// A caller's open write as the contract's preview client. The preview reads
+/// through the transaction itself, so it sees what the write has done so far
+/// and takes no second connection.
+struct OnWrite<'a, 'b>(&'a tokio_postgres::Transaction<'b>);
+impl bilibi_tenancy::ProofClient for OnWrite<'_, '_> {
+    fn query_opt<'a>(
+        &'a self,
+        sql: &'a str,
+        params: &'a [&'a (dyn tokio_postgres::types::ToSql + Sync)],
+    ) -> bilibi_tenancy::ProofFuture<'a, Option<tokio_postgres::Row>> {
+        Box::pin(async move { Ok(self.0.query_opt(sql, params).await?) })
+    }
+}
+impl bilibi_tenancy::ReadClient for OnWrite<'_, '_> {
+    fn query<'a>(
+        &'a self,
+        sql: &'a str,
+        params: &'a [&'a (dyn tokio_postgres::types::ToSql + Sync)],
+    ) -> bilibi_tenancy::ProofFuture<'a, Vec<tokio_postgres::Row>> {
+        Box::pin(async move { Ok(self.0.query(sql, params).await?) })
+    }
+}
+impl OperationClient for OnWrite<'_, '_> {
+    fn sql_client(&self) -> bilibi_tenancy::ProofFuture<'_, &tokio_postgres::Client> {
+        Box::pin(async move { Ok(self.0.client()) })
+    }
+    fn transaction(&self) -> Option<&tokio_postgres::Transaction<'_>> {
+        Some(self.0)
+    }
+}
+/// The create contract's commit on a caller's own write, answering the
+/// quotation's snapshot (`Record::snapshot`).
+pub(crate) async fn create_quotation(
+    tx: &mut MutationTransaction<'_>,
+    scope: &Scope,
+    input: &Value,
+) -> bilibi_agent_api::Result<Value> {
+    let output = Write("quotation.create").commit(tx, scope, input).await?;
+    Ok(output.envelope(QUOTATION_CREATE)["result"]["record"].take())
+}
 fn schema(action: &str) -> Value {
     if action == "delivery.create" {
         return json!({"type":"object","required":["company_id"],"properties":{

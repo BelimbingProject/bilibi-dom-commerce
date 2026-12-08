@@ -21,6 +21,7 @@ bilibi-domains.workspace = true
 bilibi-extensions.workspace = true
 bilibi-module-registry.workspace = true
 bilibi-person.workspace = true
+bilibi-ports.workspace = true
 bilibi-tenancy.workspace = true
 bilibi-user.workspace = true
 bilibi-walkthrough-fixture = { path = "../../../../../fixtures/walkthrough" }

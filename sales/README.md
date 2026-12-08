@@ -56,6 +56,35 @@ Other modules can refer to `commerce.sales.quotation`, `commerce.sales.order`, `
 
 Detail pages (`/commerce/quotations/{id}`, `/commerce/sales-orders/{id}`, `/commerce/delivery-orders/{id}`, `/commerce/sales-returns/{id}`) also mount registered `EMBEDS` contributions for `EmbedContext::Record` (`commerce/sales.quotation`, `commerce/sales.order`, `commerce/sales.delivery`, `commerce/sales.return`) admitted for the viewer (`Access`). Contributions with the header action slot (`record.sales_quotation.actions`, `record.sales_order.actions`, `record.sales_delivery.actions`, `record.sales_return.actions`) render in the header actions via `LivePanelAnchor`, and other slots mount below the history section via `LivePanelStack`. Each embed receives `id`, `company_id`, `kind`, `status`, and `panel` in `request.path`.
 
+## Quotations from another Domain
+
+Another Domain can raise a draft quotation inside its own write, for example a sales deal that hands its quote over. It calls the write port `commerce/sales.quotation_create` (Platform `apps/base/ports/README.md`, "A port that writes") and needs no dependency on Commerce: when Commerce is not mounted the caller gets `Unavailable` and carries on.
+
+The port runs `commerce.sales.quotation.create` for the caller's own person, on the caller's transaction. So the person needs `commerce.sales.manage` at the selling company, every rule of that contract applies, the quotation is audited as theirs, and it commits or rolls back with the caller's write.
+
+Request:
+
+| Field | Type | Meaning |
+| --- | --- | --- |
+| `company_id` | integer | The selling company (the work company the quotation belongs to) |
+| `customer_kind` | string | `company` or `person` |
+| `customer_id` | integer | The Core record ID of the customer |
+| `currency_code` | string | ISO 4217 |
+| `valid_until` | string | `YYYY-MM-DD`, today or later (UTC) |
+| `reference` | string, optional | The caller's own number for it, at most 200 characters |
+| `lines` | array, 1 to 100 | Each line as in the contract: `quantity`, `tax_code` and `tax_rate`, with a Core `product_id` or a typed `description` and `unit`; `unit_price` is optional for a product line |
+
+Any other field is refused. Decimals are exact strings.
+
+Answer, exactly one of:
+
+- `quotation`: `id`, `number`, `status` (`draft`), `currency_code`, and Commerce's own `subtotal`, `tax_total` and `total` as exact decimal strings. Refer to it as the record `commerce.sales.quotation` with `id` as text.
+- `refused`: a list of `{field, message}` the person can correct (a customer that cannot be used, a product with no price, a past date). Nothing was written; show the messages.
+
+Commerce rounds each unit price to the currency's places, so its subtotal can differ from a caller's own sum by a rounding step. The quotation's figures are Commerce's.
+
+A port error is different from `refused`: the person lacks `commerce.sales.manage` at that company (`Forbidden`), the company cannot be found, or the request has another shape. The caller's write can then no longer commit.
+
 ## Actions on a company
 
 Commerce registers two Base Records drop targets in `src/web/drops.rs`, so every Companies row offers them in its actions menu to people who hold `commerce.sales.manage`:

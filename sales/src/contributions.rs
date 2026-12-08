@@ -45,6 +45,7 @@ inventory::submit! {
             "base/queue",
             "base/records",
             "base/party_ids",
+            "base/ports",
             "base/tenancy",
             "base/ui",
             "core/company",
