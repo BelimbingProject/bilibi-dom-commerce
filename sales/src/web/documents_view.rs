@@ -195,11 +195,8 @@ pub(super) fn render_view(state: &DocState) -> Result<Html> {
                             at,
                             from: text(h, "from").into(),
                             to: text(h, "to").into(),
-                            user: h["user_id"].to_string(),
-                            impersonator: h["impersonator_id"]
-                                .as_i64()
-                                .map(|i| i.to_string())
-                                .unwrap_or_default(),
+                            user: text(h, "user_label").into(),
+                            impersonator: text(h, "impersonator_label").into(),
                             reason: text(h, "reason").into(),
                         }
                     })
@@ -463,20 +460,39 @@ pub(super) fn render_view(state: &DocState) -> Result<Html> {
         },
         line_picker: state.line_picker.clone(),
         draft_line_fields: draft_line_fields(state),
-        line_errors: state.line_errors.values().flatten().cloned().collect(),
+        line_errors: state
+            .line_errors
+            .iter()
+            .filter(|(key, _)| !super::documents_pickers::shows_beside_field(key))
+            .flat_map(|(_, messages)| messages.clone())
+            .collect(),
         flash,
         fields: create_fields(state),
-        currency: Combobox::new("form-currency_code", "form[currency_code]")
-            .label("Currency")
-            .options(state.currency_choices.clone())
-            .value(state.form.get("currency_code").cloned().unwrap_or_default())
-            .errors(
-                state
-                    .errors
-                    .get("currency_code")
-                    .cloned()
-                    .unwrap_or_default(),
-            ),
+        customer_picker: state.customer_picker.clone(),
+        currency: {
+            let mut currency = Combobox::new("form-currency_code", "form[currency_code]")
+                .label(if state.kind == "quotation" {
+                    "Currency *"
+                } else {
+                    "Currency"
+                })
+                .options(state.currency_choices.clone())
+                .value(state.form.get("currency_code").cloned().unwrap_or_default())
+                .errors(
+                    state
+                        .errors
+                        .get("currency_code")
+                        .cloned()
+                        .unwrap_or_default(),
+                );
+            if state.kind == "quotation" {
+                currency = currency.attrs(Attrs {
+                    required: true,
+                    ..Attrs::default()
+                });
+            }
+            currency
+        },
         incoterm: Combobox::new("form-incoterm_code", "form[incoterm_code]")
             .label("Incoterm (optional)")
             .options(state.incoterm_choices.clone())
@@ -528,7 +544,12 @@ pub(super) fn render_view(state: &DocState) -> Result<Html> {
         confirmation,
         header_panels,
         bottom_panels,
-        errors: state.errors.values().flatten().cloned().collect(),
+        errors: state
+            .errors
+            .iter()
+            .filter(|(key, _)| !super::documents_pickers::shows_beside_field(key))
+            .flat_map(|(_, messages)| messages.clone())
+            .collect(),
     })
     .map(|html| state.drop_zone(html))
 }
@@ -558,6 +579,7 @@ struct View<'a> {
     line_errors: Vec<String>,
     flash: FlashMap<'a>,
     fields: Vec<Field>,
+    customer_picker: Html,
     currency: Combobox,
     incoterm: Combobox,
     payment_term: Combobox,

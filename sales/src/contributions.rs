@@ -45,6 +45,7 @@ inventory::submit! {
             "base/queue",
             "base/records",
             "base/party_ids",
+            "base/principal_directory",
             "base/tenancy",
             "base/ui",
             "core/company",
@@ -112,6 +113,7 @@ inventory::submit! {
                                 services.get(bilibi_records::SERVICE)?,
                                 services.get("base/tenancy.parties")?,
                                 services.get(bilibi_custom_fields::SERVICE)?,
+                                services.get("base/principal_directory.directory")?,
                             )
                             .with_panels(crate::web::record_panels()?),
                         ),

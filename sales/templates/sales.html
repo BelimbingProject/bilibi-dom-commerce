@@ -57,6 +57,7 @@
 {% call forms::field_row(fields=fields) %}{% endcall %}
 {% if kind == "delivery" || kind == "return" %}{% call ui::button(button_type="submit",name="intent",value="load_order") %}Load order lines{% endcall %}{% endif %}
 {% if kind == "quotation" || kind == "order" %}
+{{ customer_picker }}
 {% call forms::combobox(combo=currency) %}{% endcall %}
 {% call forms::combobox(combo=incoterm) %}{% endcall %}
 {% call forms::combobox(combo=payment_term) %}{% endcall %}
