@@ -69,20 +69,25 @@ pub(crate) async fn run(
     };
     let before = count().await?;
 
-    let mut tx = boundary
-        .begin(db.get_mut().await?, outsider.mutation_context(ACTION))
-        .await?;
-    let refusal = ports
-        .write::<_, Value>(&mut tx, outsider, PORT, &input)
-        .await;
-    check(
-        matches!(refusal, Err(PortError::Refused(Error::Forbidden))),
-        "the order write port requires Commerce work access at the selling company",
-    )?;
-    check(
-        tx.commit().await.is_err(),
-        "an access refusal ends the caller's write",
-    )?;
+    let mut unusable = input.clone();
+    unusable["customer_id"] = json!(i64::MAX);
+    unusable["delivery_date"] = json!("2035-02-30");
+    for request in [&input, &unusable] {
+        let mut tx = boundary
+            .begin(db.get_mut().await?, outsider.mutation_context(ACTION))
+            .await?;
+        let refusal = ports
+            .write::<_, Value>(&mut tx, outsider, PORT, request)
+            .await;
+        check(
+            matches!(refusal, Err(PortError::Refused(Error::Forbidden))),
+            "the order write port requires Commerce work access at the selling company",
+        )?;
+        check(
+            tx.commit().await.is_err(),
+            "an access refusal ends the caller's write",
+        )?;
+    }
 
     let mut tx = boundary
         .begin(db.get_mut().await?, manager.mutation_context(ACTION))

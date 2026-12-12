@@ -89,6 +89,15 @@ async fn create(
     lines: Vec<Line>,
     mut input: Value,
 ) -> Result<Value> {
+    // Deny access before giving feedback about the request.
+    let company_id = input["company_id"].as_i64().ok_or(Error::Internal)?;
+    crate::authorize(tx.sql(), scope, company_id, MANAGE).await?;
+    if matches!(draft, DraftCreate::Order) {
+        let date = input["shipping"]["eta"].as_str().ok_or(Error::Internal)?;
+        if date.len() != 10 || date.parse::<jiff::civil::Date>().is_err() {
+            return refused("delivery_date", "Enter a date as YYYY-MM-DD.");
+        }
+    }
     let customer_kind = input["customer_kind"].as_str().ok_or(Error::Internal)?;
     let services = operations::services().map_err(failure)?;
     // The contract names its customer by Core code; the caller holds the
@@ -248,12 +257,6 @@ impl PortWriter for OrderCreate {
                 delivery_date,
                 lines,
             } = request(body)?;
-            // Deny access before giving feedback about any customer or line.
-            crate::authorize(tx.sql(), scope, company_id, MANAGE).await?;
-            let delivery_date = delivery_date.trim();
-            if delivery_date.len() != 10 || delivery_date.parse::<jiff::civil::Date>().is_err() {
-                return refused("delivery_date", "Enter a date as YYYY-MM-DD.");
-            }
             create(
                 tx,
                 scope,
@@ -264,7 +267,7 @@ impl PortWriter for OrderCreate {
                     "company_id": company_id,
                     "customer_kind": customer_kind,
                     "currency_code": currency_code,
-                    "shipping": {"eta": delivery_date},
+                    "shipping": {"eta": delivery_date.trim()},
                 }),
             )
             .await
