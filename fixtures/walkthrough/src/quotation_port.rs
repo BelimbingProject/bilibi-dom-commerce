@@ -80,21 +80,23 @@ pub(crate) async fn run(
 
     // A person without commerce.sales.manage is refused by Commerce itself,
     // and the caller's write can no longer commit.
-    let client = db.get_mut().await?;
-    let mut tx = boundary
-        .begin(client, outsider.mutation_context("walkthrough.handoff"))
-        .await?;
-    let refused = ports
-        .write::<_, Value>(&mut tx, outsider, PORT, &request(customer, "2999-12-31"))
-        .await;
-    check(
-        matches!(refused, Err(PortError::Refused(_))),
-        "a caller without Commerce's capability is refused by the port",
-    )?;
-    check(
-        tx.commit().await.is_err(),
-        "the caller's write cannot commit after the port refused",
-    )?;
+    for named in [customer, i64::MAX] {
+        let client = db.get_mut().await?;
+        let mut tx = boundary
+            .begin(client, outsider.mutation_context("walkthrough.handoff"))
+            .await?;
+        let refused = ports
+            .write::<_, Value>(&mut tx, outsider, PORT, &request(named, "2999-12-31"))
+            .await;
+        check(
+            matches!(refused, Err(PortError::Refused(Error::Forbidden))),
+            "a caller without Commerce's capability is refused before any customer feedback",
+        )?;
+        check(
+            tx.commit().await.is_err(),
+            "the caller's write cannot commit after the port refused",
+        )?;
+    }
 
     // The quotation is written on the caller's write: rolled back with it...
     let client = db.get_mut().await?;

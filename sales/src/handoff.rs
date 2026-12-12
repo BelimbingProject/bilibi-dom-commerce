@@ -1,10 +1,10 @@
-//! `commerce/sales.quotation_create`: the write port another Domain calls to
-//! raise a draft quotation inside its own write (`base/ports`, "A port that
-//! writes"). It runs the same reviewed contract as the page and agents,
-//! `commerce.sales.quotation.create`, for the caller's own person, so every
-//! check and the audit are that contract's. The request and answer are
-//! documented in the README, "Quotations from another Domain".
-use crate::{operations, MODULE};
+//! Draft quotation and sales order write ports. Each runs its reviewed
+//! creation contract on the caller's transaction and scope. The Sales README
+//! documents the requests and answers.
+use crate::{
+    operations::{self, DraftCreate},
+    MANAGE, MODULE,
+};
 use bilibi_agent_api::Error as OperationError;
 use bilibi_database::{Error, MutationTransaction, Result};
 use bilibi_module_registry::{Contribution, Provenance};
@@ -16,7 +16,7 @@ use serde_json::json;
 
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
-struct Request {
+struct QuotationRequest {
     company_id: i64,
     customer_kind: String,
     customer_id: i64,
@@ -26,6 +26,17 @@ struct Request {
     reference: String,
     lines: Vec<Line>,
 }
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct OrderRequest {
+    company_id: i64,
+    customer_kind: String,
+    customer_id: i64,
+    currency_code: String,
+    delivery_date: String,
+    lines: Vec<Line>,
+}
+
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
 struct Line {
@@ -47,23 +58,15 @@ struct Refusal {
     field: String,
     message: String,
 }
-/// Exactly one of the two is set.
-#[derive(Default, Serialize)]
-struct Answer {
-    #[serde(skip_serializing_if = "Option::is_none")]
-    quotation: Option<Value>,
-    #[serde(skip_serializing_if = "Vec::is_empty")]
-    refused: Vec<Refusal>,
+fn refuse(fields: impl IntoIterator<Item = Refusal>) -> Result<Value> {
+    answer(&json!({"refused": fields.into_iter().collect::<Vec<_>>()}))
 }
 
 fn refused(field: &str, message: &str) -> Result<Value> {
-    answer(&Answer {
-        refused: vec![Refusal {
-            field: field.into(),
-            message: message.into(),
-        }],
-        ..Answer::default()
-    })
+    refuse([Refusal {
+        field: field.into(),
+        message: message.into(),
+    }])
 }
 
 /// Only a refusal the person can correct crosses as an answer; anything else
@@ -78,41 +81,59 @@ fn failure(error: OperationError) -> Error {
     }
 }
 
-async fn create(tx: &mut MutationTransaction<'_>, scope: &Scope, body: Value) -> Result<Value> {
-    let Request {
-        company_id,
-        customer_kind,
-        customer_id,
-        currency_code,
-        valid_until,
-        reference,
-        lines,
-    } = request(body)?;
+async fn create(
+    tx: &mut MutationTransaction<'_>,
+    scope: &Scope,
+    draft: DraftCreate,
+    customer_id: i64,
+    lines: Vec<Line>,
+    mut input: Value,
+) -> Result<Value> {
+    // Deny access before giving feedback about the request.
+    let company_id = input["company_id"].as_i64().ok_or(Error::Internal)?;
+    crate::authorize(tx.sql(), scope, company_id, MANAGE).await?;
+    if matches!(draft, DraftCreate::Order) {
+        let date = input["shipping"]["eta"].as_str().ok_or(Error::Internal)?;
+        if date.len() != 10 || date.parse::<jiff::civil::Date>().is_err() {
+            return refused("delivery_date", "Enter a date as YYYY-MM-DD.");
+        }
+    }
+    let customer_kind = input["customer_kind"].as_str().ok_or(Error::Internal)?;
+    let services = operations::services().map_err(failure)?;
     // The contract names its customer by Core code; the caller holds the
-    // record's ID. The contract then checks the customer for this person.
-    let party = match customer_kind.as_str() {
+    // record's ID. The person must be able to select that record before its
+    // code is looked up, so a missing and a hidden one are refused alike.
+    let party = match customer_kind {
         "company" => OrganisationId::new(customer_id)
             .ok()
             .map(PartyId::Organisation),
         "person" => PersonId::new(customer_id).ok().map(PartyId::Person),
-        _ => None,
+        _ => return refused("customer_kind", "Choose Company or Person."),
+    };
+    let unavailable = || {
+        refused(
+            "customer_id",
+            "That Core company or person is not available.",
+        )
     };
     let Some(party) = party else {
-        return refused("customer_kind", "Choose Company or Person.");
+        return unavailable();
     };
-    let identity = match operations::services()
-        .map_err(failure)?
+    if services
+        .records
+        .check(tx.sql(), scope, customer_kind, &customer_id.to_string())
+        .await?
+        .is_err()
+    {
+        return unavailable();
+    }
+    let identity = match services
         .parties
         .party_identity(tx.sql(), scope, party)
         .await
     {
         Ok(identity) => identity,
-        Err(Error::NotFound) => {
-            return refused(
-                "customer_id",
-                "That Core company or person is not available.",
-            )
-        }
+        Err(Error::NotFound) => return unavailable(),
         Err(error) => return Err(error),
     };
     let lines: Vec<Value> = lines
@@ -140,49 +161,45 @@ async fn create(tx: &mut MutationTransaction<'_>, scope: &Scope, body: Value) ->
             value
         })
         .collect();
-    let input = json!({
-        "company_id": company_id,
-        "customer_kind": customer_kind,
-        "customer_code": identity.code,
-        "currency_code": currency_code,
-        "valid_until": valid_until,
-        "reference": reference,
-        "lines": lines,
-    });
+    input["customer_code"] = json!(identity.code);
+    input["lines"] = json!(lines);
+
     // Decide every refusal the person can correct before the first write.
-    match operations::preview_quotation(tx, scope, &input).await {
+    match operations::preview_draft(draft, tx, scope, &input).await {
         Ok(()) => {}
         Err(OperationError::InvalidInput(fields)) => {
-            return answer(&Answer {
-                refused: fields
-                    .into_iter()
-                    .flat_map(|(field, messages)| {
-                        messages.into_iter().map(move |message| Refusal {
-                            field: field.clone(),
-                            message,
-                        })
-                    })
-                    .collect(),
-                ..Answer::default()
-            });
+            return refuse(fields.into_iter().flat_map(|(mut field, messages)| {
+                if field == "customer_code" {
+                    field = "customer_id".into();
+                }
+                messages.into_iter().map(move |message| Refusal {
+                    field: field.clone(),
+                    message,
+                })
+            }));
         }
         Err(error) => return Err(failure(error)),
     }
-    let record = operations::create_quotation(tx, scope, &input)
+    let record = operations::create_draft(draft, tx, scope, &input)
         .await
         .map_err(failure)?;
-    answer(&Answer {
-        quotation: Some(json!({
-            "id": record["id"],
-            "number": record["code"],
-            "status": record["status"],
-            "currency_code": record["facts"]["currency_code"],
-            "subtotal": record["facts"]["subtotal"],
-            "tax_total": record["facts"]["tax_total"],
-            "total": record["facts"]["total"],
+    match draft {
+        DraftCreate::Quotation => answer(&json!({
+            "quotation": {
+                "id": record["id"],
+                "number": record["code"],
+                "status": record["status"],
+                "currency_code": record["facts"]["currency_code"],
+                "subtotal": record["facts"]["subtotal"],
+                "tax_total": record["facts"]["tax_total"],
+                "total": record["facts"]["total"],
+            }
         })),
-        ..Answer::default()
-    })
+        DraftCreate::Order => {
+            let id = record["id"].as_i64().ok_or(Error::Internal)?;
+            answer(&json!({"order_id": id}))
+        }
+    }
 }
 
 struct QuotationCreate;
@@ -193,7 +210,68 @@ impl PortWriter for QuotationCreate {
         scope: &'a Scope,
         body: Value,
     ) -> PortFuture<'a> {
-        Box::pin(create(tx, scope, body))
+        Box::pin(async move {
+            let QuotationRequest {
+                company_id,
+                customer_kind,
+                customer_id,
+                currency_code,
+                valid_until,
+                reference,
+                lines,
+            } = request(body)?;
+            create(
+                tx,
+                scope,
+                DraftCreate::Quotation,
+                customer_id,
+                lines,
+                json!({
+                    "company_id": company_id,
+                    "customer_kind": customer_kind,
+                    "currency_code": currency_code,
+                    "valid_until": valid_until,
+                    "reference": reference,
+                }),
+            )
+            .await
+        })
     }
 }
 inventory::submit! { Contribution::new(WRITE_PORTS, "commerce/sales.quotation_create", Provenance { module: MODULE, source: file!(), line: line!() }, &WritePort { writer: &QuotationCreate }) }
+
+struct OrderCreate;
+impl PortWriter for OrderCreate {
+    fn write<'a>(
+        &'a self,
+        tx: &'a mut MutationTransaction<'_>,
+        scope: &'a Scope,
+        body: Value,
+    ) -> PortFuture<'a> {
+        Box::pin(async move {
+            let OrderRequest {
+                company_id,
+                customer_kind,
+                customer_id,
+                currency_code,
+                delivery_date,
+                lines,
+            } = request(body)?;
+            create(
+                tx,
+                scope,
+                DraftCreate::Order,
+                customer_id,
+                lines,
+                json!({
+                    "company_id": company_id,
+                    "customer_kind": customer_kind,
+                    "currency_code": currency_code,
+                    "shipping": {"eta": delivery_date.trim()},
+                }),
+            )
+            .await
+        })
+    }
+}
+inventory::submit! { Contribution::new(WRITE_PORTS, "commerce/sales.order_create", Provenance { module: MODULE, source: file!(), line: line!() }, &WritePort { writer: &OrderCreate }) }
