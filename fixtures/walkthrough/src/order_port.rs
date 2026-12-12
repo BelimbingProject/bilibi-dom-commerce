@@ -105,6 +105,18 @@ pub(crate) async fn run(
         answer["refused"][0]["field"] == "delivery_date" && answer.get("order_id").is_none(),
         "an invalid delivery date is refused",
     )?;
+    for unusable in [i64::MAX, COMPANY] {
+        let mut request = input.clone();
+        request["customer_id"] = json!(unusable);
+        let answer: Value = ports
+            .write(&mut tx, manager, PORT, &request)
+            .await
+            .map_err(unexpected)?;
+        check(
+            answer["refused"][0]["field"] == "customer_id" && answer.get("order_id").is_none(),
+            "a missing or nonselectable customer is refused on customer_id",
+        )?;
+    }
     tx.commit().await?;
     check(count().await? == before, "refused requests wrote no order")?;
     db.release();

@@ -91,48 +91,40 @@ async fn create(
 ) -> Result<Value> {
     let customer_kind = input["customer_kind"].as_str().ok_or(Error::Internal)?;
     let services = operations::services().map_err(failure)?;
-    let customer_id = if matches!(draft, DraftCreate::Order) {
-        if !matches!(customer_kind, "company" | "person") {
-            return refused("customer_kind", "Choose Company or Person.");
-        }
-        let Ok(reference) = services
-            .records
-            .check(tx.sql(), scope, customer_kind, &customer_id.to_string())
-            .await?
-        else {
-            return refused(
-                "customer_id",
-                "That Core company or person is not available.",
-            );
-        };
-        reference.id.parse().map_err(|_| Error::Internal)?
-    } else {
-        customer_id
-    };
     // The contract names its customer by Core code; the caller holds the
-    // record's ID. The contract then checks the customer for this person.
+    // record's ID. The person must be able to select that record before its
+    // code is looked up, so a missing and a hidden one are refused alike.
     let party = match customer_kind {
         "company" => OrganisationId::new(customer_id)
             .ok()
             .map(PartyId::Organisation),
         "person" => PersonId::new(customer_id).ok().map(PartyId::Person),
-        _ => None,
+        _ => return refused("customer_kind", "Choose Company or Person."),
+    };
+    let unavailable = || {
+        refused(
+            "customer_id",
+            "That Core company or person is not available.",
+        )
     };
     let Some(party) = party else {
-        return refused("customer_kind", "Choose Company or Person.");
+        return unavailable();
     };
+    if services
+        .records
+        .check(tx.sql(), scope, customer_kind, &customer_id.to_string())
+        .await?
+        .is_err()
+    {
+        return unavailable();
+    }
     let identity = match services
         .parties
         .party_identity(tx.sql(), scope, party)
         .await
     {
         Ok(identity) => identity,
-        Err(Error::NotFound) => {
-            return refused(
-                "customer_id",
-                "That Core company or person is not available.",
-            )
-        }
+        Err(Error::NotFound) => return unavailable(),
         Err(error) => return Err(error),
     };
     let lines: Vec<Value> = lines
@@ -168,7 +160,7 @@ async fn create(
         Ok(()) => {}
         Err(OperationError::InvalidInput(fields)) => {
             return refuse(fields.into_iter().flat_map(|(mut field, messages)| {
-                if matches!(draft, DraftCreate::Order) && field == "customer_code" {
+                if field == "customer_code" {
                     field = "customer_id".into();
                 }
                 messages.into_iter().map(move |message| Refusal {
