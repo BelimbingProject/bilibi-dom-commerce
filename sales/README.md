@@ -85,6 +85,27 @@ Commerce rounds each unit price to the currency's places, so its subtotal can di
 
 A port error is different from `refused`: the person lacks `commerce.sales.manage` at that company (`Forbidden`), the company cannot be found, or the request has another shape. The caller's write can then no longer commit.
 
+## Sales orders from another Domain or Extension
+
+Use the Base Ports write port `commerce/sales.order_create` when a caller needs to save a new draft sales order and its own records together. Call `Ports::write` with the caller's `MutationTransaction` and `Scope`. The port runs `commerce.sales.order.create`, including its company work access and `commerce.sales.manage` checks, pricing, audit and order-created event. The order and the caller's records commit or roll back together.
+
+| Field | Type | Meaning |
+| --- | --- | --- |
+| `company_id` | integer | The selling company's Core record ID |
+| `customer_kind` | string | `company` or `person` |
+| `customer_id` | integer | The customer's Core record ID |
+| `currency_code` | string | ISO 4217 currency for the order |
+| `delivery_date` | string | Date in `YYYY-MM-DD` format, stored as the order's shipping ETA |
+| `lines` | array, 1 to 100 | Each line needs `quantity`, `tax_code` and `tax_rate`. Supply a Core `product_id` or enter `description`, `unit` and `unit_price` directly. |
+
+Use strings for decimals. A product must be active and selectable. For a product line you can omit its description and unit to use the product's values, and omit its unit price to resolve the price for the chosen selling company, customer and currency on the current UTC date. Every line is checked before the port writes the order.
+
+The answer is either `{"order_id": 123}` for a newly created draft or `{"refused": [{"field": "...", "message": "..."}]}` for a correctable refusal that writes nothing. Each successful call creates one order and leaves existing orders untouched. Unknown fields or a wrong JSON type produce a port error, as does missing work access. A port error other than `Unavailable` ends the caller's write. `Unavailable` means Commerce is unmounted.
+
+### Upgrade notes
+
+The port is additive. To adopt it, depend on `base/ports`, check `Ports::writable("commerce/sales.order_create")`, and call the port by name within the write that saves the caller's records. Handle `refused` and `Unavailable` before storing the returned ID. Existing callers need no changes.
+
 ## Actions on a company
 
 Commerce registers two Base Records drop targets in `src/web/drops.rs`, so every Companies row offers them in its actions menu to people who hold `commerce.sales.manage`:

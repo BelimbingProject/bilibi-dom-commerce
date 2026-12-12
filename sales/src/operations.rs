@@ -377,15 +377,30 @@ impl WriteHandler for Write {
         })
     }
 }
-const QUOTATION_CREATE: &str = "commerce.sales.quotation.create";
+#[derive(Clone, Copy)]
+pub(crate) enum DraftCreate {
+    Quotation,
+    Order,
+}
+
+impl DraftCreate {
+    fn action(self) -> &'static str {
+        match self {
+            Self::Quotation => "quotation.create",
+            Self::Order => "order.create",
+        }
+    }
+}
+
 /// The create contract's checks on a caller's own write, with no write: the
 /// write port decides its refusals with this before it commits.
-pub(crate) async fn preview_quotation(
+pub(crate) async fn preview_draft(
+    draft: DraftCreate,
     tx: &MutationTransaction<'_>,
     scope: &Scope,
     input: &Value,
 ) -> bilibi_agent_api::Result<()> {
-    Write("quotation.create")
+    Write(draft.action())
         .preview(&OnWrite(tx.sql()), scope, input)
         .await
         .map(|_| ())
@@ -421,14 +436,16 @@ impl OperationClient for OnWrite<'_, '_> {
     }
 }
 /// The create contract's commit on a caller's own write, answering the
-/// quotation's snapshot (`Record::snapshot`).
-pub(crate) async fn create_quotation(
+/// document's snapshot (`Record::snapshot`).
+pub(crate) async fn create_draft(
+    draft: DraftCreate,
     tx: &mut MutationTransaction<'_>,
     scope: &Scope,
     input: &Value,
 ) -> bilibi_agent_api::Result<Value> {
-    let output = Write("quotation.create").commit(tx, scope, input).await?;
-    Ok(output.envelope(QUOTATION_CREATE)["result"]["record"].take())
+    let action = draft.action();
+    let output = Write(action).commit(tx, scope, input).await?;
+    Ok(output.envelope(&format!("commerce.sales.{action}"))["result"]["record"].take())
 }
 fn schema(action: &str) -> Value {
     if action == "delivery.create" {

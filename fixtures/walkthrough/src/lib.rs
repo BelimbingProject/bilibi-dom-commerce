@@ -1,5 +1,5 @@
 //! End-to-end walkthrough for Commerce `supply_chain/warehouse.packing_completed` v1 intake,
-//! then the write port `commerce/sales.quotation_create` (`quotation_port.rs`).
+//! and the quotation and sales order write ports.
 //! Run against a fresh disposable database:
 //! `BILIBI_ENV=development DATABASE_URL=postgres://... cargo run -p bilibi-commerce-walkthrough`
 use bilibi_agent_api::plans::{PlanAuthority, PlanIdentity, PlannedOperation, Plans};
@@ -17,6 +17,7 @@ use serde_json::{json, Value};
 use std::{sync::Arc, time::Duration};
 use tokio_postgres::Transaction;
 
+mod order_port;
 mod quotation_port;
 
 bilibi_walkthrough_fixture::walkthrough_vocabulary!();
@@ -886,6 +887,7 @@ pub async fn run(url: &str) -> Result<()> {
     };
     db.release();
     quotation_port::run(db, &services, &checking, &manager, &outsider).await?;
+    order_port::run(db, &services, &checking, &plans, &manager, &outsider).await?;
 
     println!("ALL WALKTHROUGH CHECKS PASSED");
     Ok(())
