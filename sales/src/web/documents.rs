@@ -95,6 +95,9 @@ pub(super) struct DocState {
     pub(super) detail_custom_facts: Vec<(String, String, Html)>,
     pub(super) pickers: Vec<Html>,
     pub(super) line_picker: Html,
+    pub(super) contact_picker: Html,
+    pub(super) contact_detail_html: Html,
+    pub(super) contact_query: String,
     pub(super) kind: &'static str,
     pub(super) id: Option<i64>,
     pub(super) framed: bool,
@@ -183,6 +186,9 @@ impl DocState {
                 .cloned(),
             pickers: Vec::new(),
             line_picker: Html::EMPTY,
+            contact_picker: Html::EMPTY,
+            contact_detail_html: Html::EMPTY,
+            contact_query: String::new(),
             currency_choices: Vec::new(),
             incoterm_choices: Vec::new(),
             payment_term_choices: Vec::new(),
@@ -538,6 +544,8 @@ impl DocState {
         }
         self.product_pickers(db, s).await?;
         self.draft_line_picker(db, s).await?;
+        self.contact_picker_load(db, s).await?;
+        self.contact_detail_load(db, s).await?;
         self.create_custom_html = if self.editing && !self.custom_defs.is_empty() {
             custom_ui::render_create_controls(
                 &self.custom_fields,
@@ -705,56 +713,6 @@ impl DocState {
                 vec![],
             ))?);
         }
-        Ok(())
-    }
-
-    async fn draft_line_picker(&mut self, db: &mut Db, scope: &Scope) -> Result<()> {
-        self.line_picker = Html::EMPTY;
-        if self.editing_line.is_none() || self.record.is_none() {
-            return Ok(());
-        }
-        let query = self
-            .line_form
-            .get("product_search")
-            .cloned()
-            .unwrap_or_default();
-        let chosen = self.line_form.get("product").cloned();
-        let mut selected = None;
-        if let Some(value) = chosen.as_deref() {
-            if let Some(id) = value
-                .strip_prefix("product:")
-                .and_then(|id| id.parse::<i64>().ok())
-                .filter(|id| *id > 0)
-            {
-                let resolved = self
-                    .records
-                    .resolve(
-                        db,
-                        scope,
-                        &[bilibi_records::Reference::new("product", id.to_string())],
-                    )
-                    .await?;
-                if let Some(record) = resolved.first() {
-                    selected = Some((value, record.pill("draft-line-product-chosen", self.framed)));
-                }
-            }
-        }
-        let hits = if selected.is_none() && !query.is_empty() {
-            self.records.search(db, scope, &["product"], &query).await?
-        } else {
-            vec![]
-        };
-        self.line_picker = render(&RecordPicker::new(
-            "draft-line-product",
-            "line",
-            "product",
-            "Product (optional)",
-            &query,
-            &self.records.picker_hits(&hits),
-            selected,
-            ("pick_draft_line_product", "clear_draft_line_product"),
-            vec![],
-        ))?;
         Ok(())
     }
 

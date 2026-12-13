@@ -3,6 +3,7 @@ use super::normalize_code;
 use crate::prepare::{integer, required, text};
 use bilibi_agent_api::{Error, OperationClient, Result};
 use bilibi_database::{Change, MutationTransaction};
+use bilibi_party_ids::{PartyId, PersonId};
 use bilibi_records::Records;
 use bilibi_tenancy::{PartyProofs, Scope};
 use serde_json::{json, Value};
@@ -169,6 +170,70 @@ pub(crate) async fn verify_customer(
         identity.record_id(),
         identity.code,
     ))
+}
+
+pub(crate) async fn verify_contact(
+    c: &dyn OperationClient,
+    scope: &Scope,
+    records: &Records,
+    parties: &PartyProofs,
+    contact_id: i64,
+) -> Result<(i64, String, String)> {
+    let person_id = PersonId::new(contact_id)
+        .map_err(|_| bilibi_agent_api::invalid("contact_id", "Choose a valid contact person."))?;
+    records
+        .check(c, scope, "person", &contact_id.to_string())
+        .await?
+        .map_err(|_| {
+            bilibi_agent_api::invalid("contact_id", "That contact person is not available.")
+        })?;
+    let identity = match parties
+        .party_identity(c, scope, PartyId::Person(person_id))
+        .await
+    {
+        Ok(identity) => identity,
+        Err(bilibi_database::Error::NotFound) => {
+            return Err(bilibi_agent_api::invalid(
+                "contact_id",
+                "That contact person is not available.",
+            ));
+        }
+        Err(error) => return Err(error.into()),
+    };
+    if identity.status != "active" {
+        return Err(bilibi_agent_api::invalid(
+            "contact_id",
+            "Choose an active contact person.",
+        ));
+    }
+    Ok((identity.record_id(), identity.code, identity.name))
+}
+
+pub(crate) async fn apply_contact(
+    c: &dyn OperationClient,
+    scope: &Scope,
+    v: &Value,
+    facts: &mut Value,
+    records: &Records,
+    parties: &PartyProofs,
+) -> Result<()> {
+    match v.get("contact_id") {
+        None => {}
+        Some(Value::Null) => {
+            facts["contact_id"] = Value::Null;
+            facts["contact_code"] = Value::Null;
+            facts["contact_name"] = Value::Null;
+        }
+        Some(_) => {
+            let id = integer(v, "contact_id")?;
+            let (contact_id, contact_code, contact_name) =
+                verify_contact(c, scope, records, parties, id).await?;
+            facts["contact_id"] = json!(contact_id);
+            facts["contact_code"] = json!(contact_code);
+            facts["contact_name"] = json!(contact_name);
+        }
+    }
+    Ok(())
 }
 
 pub(crate) async fn preview_create_group(

@@ -21,7 +21,12 @@ impl DocState {
         let mut v = json!({ "company_id": company });
         let mut shipping_patch = serde_json::Map::new();
         for (k, val) in &self.form {
-            if k == "company_id" || k.starts_with("line_") || k.starts_with("cf_") || val.is_empty()
+            if k == "company_id"
+                || k == "contact"
+                || k == "contact_search"
+                || k.starts_with("line_")
+                || k.starts_with("cf_")
+                || val.is_empty()
             {
                 continue;
             }
@@ -64,6 +69,17 @@ impl DocState {
                 .collect::<Vec<_>>();
             v["lines"] = json!(lines);
             return v;
+        }
+        if self.kind == "quotation" {
+            if let Some(contact) = self.form.get("contact").filter(|s| !s.is_empty()) {
+                if let Some(id) = contact
+                    .strip_prefix("person:")
+                    .and_then(|s| s.parse::<i64>().ok())
+                    .filter(|id| *id > 0)
+                {
+                    v["contact_id"] = json!(id);
+                }
+            }
         }
         if self.kind == "order" {
             if let Some(q) = self.form.get("quotation_number").filter(|s| !s.is_empty()) {
@@ -118,7 +134,8 @@ impl DocState {
             .form
             .iter()
             .filter(|(k, _)| {
-                (k.starts_with("line_") && k.ends_with("_product"))
+                *k == "contact"
+                    || (k.starts_with("line_") && k.ends_with("_product"))
                     || self
                         .custom_defs
                         .iter()
@@ -292,6 +309,39 @@ impl DocState {
             "draft" => {
                 self.apply_posted_form(v);
                 self.errors.clear();
+            }
+            "pick_contact" => {
+                let id_str = text(v, "record")
+                    .strip_prefix("person:")
+                    .ok_or(Error::Invalid)?;
+                let c = db.get().await?;
+                self.records
+                    .check(&**c, scope, "person", id_str)
+                    .await?
+                    .map_err(|_| Error::Forbidden)?;
+                let id = id_str.parse::<i64>().map_err(|_| Error::Invalid)?;
+                self.form.insert("contact".into(), format!("person:{id}"));
+                self.errors.remove("contact_id");
+            }
+            "clear_contact" => {
+                self.form.remove("contact");
+                self.form.remove("contact_search");
+                self.errors.remove("contact_id");
+            }
+            "contact_search" => {
+                let form = params::form_values_checked(v, "contact_ref", params::FIELD_LIMIT)
+                    .map_err(Error::refused)?;
+                if let Some(q) = form.get("contact_search") {
+                    self.contact_query = q.chars().take(100).collect();
+                }
+            }
+            "pick_quotation_contact" => {
+                self.save_quotation_contact(db, scope, credential, Some(text(v, "record")))
+                    .await?;
+            }
+            "clear_quotation_contact" => {
+                self.save_quotation_contact(db, scope, credential, None)
+                    .await?;
             }
             "pick_create_custom_ref" => {
                 let key = text(v, "key");

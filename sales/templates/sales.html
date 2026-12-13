@@ -55,6 +55,7 @@
 {% for error in errors %}{% call feedback::alert(kind=bilibi_ui::StatusKind::Error) %}{{ error }}{% endcall %}{% endfor %}
 {% call forms::form(id="commerce-form",event="draft",change=true,submit_event=create_event) %}
 {% call forms::field_row(fields=fields) %}{% endcall %}
+{% if kind == "quotation" %}{{ contact_picker }}{% endif %}
 {% if kind == "delivery" || kind == "return" %}{% call ui::button(button_type="submit",name="intent",value="load_order") %}Load order lines{% endcall %}{% endif %}
 {% if kind == "quotation" || kind == "order" %}
 {% call forms::combobox(combo=currency) %}{% endcall %}

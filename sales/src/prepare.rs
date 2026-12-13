@@ -570,6 +570,9 @@ pub(crate) async fn prepare(
             held_payment,
         )
         .await?;
+        if kind == "quotation" {
+            catalog::apply_contact(c, scope, v, &mut facts, records, parties).await?;
+        }
         p.facts = facts;
 
         if kind == "order" {
@@ -769,6 +772,12 @@ pub(crate) async fn prepare(
         "tax_total": money(tax_total, places).to_string(),
         "total": money(subtotal + tax_total, places).to_string(),
     });
+    if kind == "quotation" {
+        facts["contact_id"] = Value::Null;
+        facts["contact_code"] = Value::Null;
+        facts["contact_name"] = Value::Null;
+        catalog::apply_contact(c, scope, v, &mut facts, records, parties).await?;
+    }
     apply_terms(c, scope.tenant(), co, v, &mut facts, None, None).await?;
     p.facts = facts;
 

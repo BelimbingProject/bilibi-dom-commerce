@@ -1,10 +1,10 @@
 //! Inline detail-page editing helpers for header fields, shipping metadata, and custom fields.
-use super::{contract_error_message, custom_ui, documents::DocState};
+use super::{contract_error_message, custom_ui, documents::DocState, render};
 use crate::{contributions::PAGES, custom, prepare::text, Record};
 use bilibi_agent_api::page::Call;
 use bilibi_database::{Db, Error, Result};
 use bilibi_tenancy::Scope;
-use bilibi_ui::CommitStatus;
+use bilibi_ui::{CommitOutcome, CommitStatus, Form, Html, RecordPicker};
 use serde_json::{json, Value};
 
 impl DocState {
@@ -226,6 +226,236 @@ impl DocState {
             Err(e) => CommitStatus::Error(contract_error_message(&e)),
         };
         self.statuses.put(name, status);
+        Ok(())
+    }
+
+    pub(super) async fn save_quotation_contact(
+        &mut self,
+        db: &mut Db,
+        scope: &Scope,
+        credential: &str,
+        picked: Option<&str>,
+    ) -> Result<()> {
+        let Some(record) = self.record.clone() else {
+            return Ok(());
+        };
+        let (event, contact_val) = match picked {
+            Some(raw) => {
+                let id = raw
+                    .strip_prefix("person:")
+                    .and_then(|s| s.parse::<i64>().ok())
+                    .filter(|id| *id > 0)
+                    .ok_or(Error::Invalid)?;
+                ("pick_quotation_contact", json!(id))
+            }
+            None => ("clear_quotation_contact", Value::Null),
+        };
+        let call = Call {
+            scope,
+            credential,
+            service: PAGES,
+            event,
+            contract: "commerce.sales.quotation.update",
+        };
+        let input = json!({
+            "company_id": record.company_id,
+            "id": record.id,
+            "revision": record.revision,
+            "contact_id": contact_val,
+        });
+        let status = match self.contracts.submit(db, &call, input).await {
+            Ok(_) => {
+                self.contact_query.clear();
+                CommitStatus::Saved
+            }
+            Err(bilibi_agent_api::Error::InvalidInput(fields)) => {
+                let reasons: Vec<&str> = fields.values().flatten().map(String::as_str).collect();
+                CommitStatus::refusal("contact", picked.unwrap_or_default(), &reasons)
+            }
+            Err(e) => CommitStatus::Error(contract_error_message(&e)),
+        };
+        self.statuses.put("contact_id", status);
+        Ok(())
+    }
+
+    pub(super) async fn draft_line_picker(&mut self, db: &mut Db, scope: &Scope) -> Result<()> {
+        self.line_picker = Html::EMPTY;
+        if self.editing_line.is_none() || self.record.is_none() {
+            return Ok(());
+        }
+        let query = self
+            .line_form
+            .get("product_search")
+            .cloned()
+            .unwrap_or_default();
+        let chosen = self.line_form.get("product").cloned();
+        let mut selected = None;
+        if let Some(value) = chosen.as_deref() {
+            if let Some(id) = value
+                .strip_prefix("product:")
+                .and_then(|id| id.parse::<i64>().ok())
+                .filter(|id| *id > 0)
+            {
+                let resolved = self
+                    .records
+                    .resolve(
+                        db,
+                        scope,
+                        &[bilibi_records::Reference::new("product", id.to_string())],
+                    )
+                    .await?;
+                if let Some(record) = resolved.first() {
+                    selected = Some((value, record.pill("draft-line-product-chosen", self.framed)));
+                }
+            }
+        }
+        let hits = if selected.is_none() && !query.is_empty() {
+            self.records.search(db, scope, &["product"], &query).await?
+        } else {
+            vec![]
+        };
+        self.line_picker = render(&RecordPicker::new(
+            "draft-line-product",
+            "line",
+            "product",
+            "Product (optional)",
+            &query,
+            &self.records.picker_hits(&hits),
+            selected,
+            ("pick_draft_line_product", "clear_draft_line_product"),
+            vec![],
+        ))?;
+        Ok(())
+    }
+
+    pub(super) async fn contact_picker_load(&mut self, db: &mut Db, scope: &Scope) -> Result<()> {
+        self.contact_picker = Html::EMPTY;
+        if !self.editing || self.kind != "quotation" || self.writing_company(scope).is_none() {
+            return Ok(());
+        }
+        let query = self.form.get("contact_search").cloned().unwrap_or_default();
+        let chosen = self.form.get("contact").cloned();
+        let mut selected = None;
+        if let Some(value) = chosen.as_deref() {
+            if let Some(id) = value
+                .strip_prefix("person:")
+                .and_then(|id| id.parse::<i64>().ok())
+                .filter(|id| *id > 0)
+            {
+                let resolved = self
+                    .records
+                    .resolve(
+                        db,
+                        scope,
+                        &[bilibi_records::Reference::new("person", id.to_string())],
+                    )
+                    .await?;
+                if let Some(record) = resolved.first() {
+                    selected = Some((value, record.pill("quotation-contact-chosen", self.framed)));
+                }
+            }
+        }
+        let hits = if selected.is_none() && !query.is_empty() {
+            self.records.search(db, scope, &["person"], &query).await?
+        } else {
+            vec![]
+        };
+        let errors = self.errors.get("contact_id").cloned().unwrap_or_default();
+        self.contact_picker = render(&RecordPicker::new(
+            "quotation-contact",
+            "form",
+            "contact",
+            "Contact (optional)",
+            &query,
+            &self.records.picker_hits(&hits),
+            selected,
+            ("pick_contact", "clear_contact"),
+            errors,
+        ))?;
+        Ok(())
+    }
+
+    pub(super) async fn contact_detail_load(&mut self, db: &mut Db, scope: &Scope) -> Result<()> {
+        self.contact_detail_html = Html::EMPTY;
+        let Some(record) = &self.record else {
+            return Ok(());
+        };
+        if self.kind != "quotation" {
+            return Ok(());
+        }
+        let contact_id = record.facts["contact_id"].as_i64().filter(|id| *id > 0);
+        let pill = if let Some(id) = contact_id {
+            let resolved = self
+                .records
+                .resolve(
+                    db,
+                    scope,
+                    &[bilibi_records::Reference::new("person", id.to_string())],
+                )
+                .await?;
+            resolved
+                .into_iter()
+                .next()
+                .map(|r| r.pill("doc-contact-chosen", self.framed))
+        } else {
+            None
+        };
+        let editable = self.manage && record.status == "draft";
+        self.contact_detail_html = if editable {
+            let query = self.contact_query.clone();
+            let hits = if pill.is_none() && !query.is_empty() {
+                let found = self.records.search(db, scope, &["person"], &query).await?;
+                self.records.picker_hits(&found)
+            } else {
+                Vec::new()
+            };
+            let errors = match self.statuses.get("contact_id") {
+                CommitStatus::Error(msg) => vec![msg],
+                _ => Vec::new(),
+            };
+            let selected_owned = contact_id
+                .zip(pill)
+                .map(|(id, p)| (format!("person:{id}"), p));
+            let picker = RecordPicker::new(
+                "doc-contact",
+                "contact_ref",
+                "contact",
+                "Contact",
+                &query,
+                &hits,
+                selected_owned
+                    .as_ref()
+                    .map(|(v, p)| (v.as_str(), p.clone())),
+                ("pick_quotation_contact", "clear_quotation_contact"),
+                errors,
+            )
+            .in_fact()
+            .search_name("contact_ref[contact_search]");
+            let mut out = render(&Form {
+                id: "doc-contact-form",
+                event: "contact_search",
+                change: true,
+                body: render(&picker)?,
+                ..Form::default()
+            })?;
+            out.push(&render(&CommitOutcome::saved(
+                "doc-contact-status",
+                self.statuses.get("contact_id"),
+            ))?);
+            out
+        } else if let Some(p) = pill {
+            render(&p)?
+        } else {
+            let name = text(&record.facts, "contact_name");
+            let code = text(&record.facts, "contact_code");
+            if !name.is_empty() {
+                Html::text(name)
+            } else if !code.is_empty() {
+                Html::text(code)
+            } else {
+                Html::text("—")
+            }
+        };
         Ok(())
     }
 

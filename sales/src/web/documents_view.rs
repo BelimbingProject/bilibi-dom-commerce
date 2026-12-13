@@ -23,6 +23,7 @@ bilibi_ui::record_fields! {
         PACKING_LIST: bilibi_ui::RecordField::new("packing_number", "Packing list", bilibi_ui::RecordFieldType::String),
         CODE: bilibi_ui::RecordField::new("code", "Number", bilibi_ui::RecordFieldType::String),
         CUSTOMER: bilibi_ui::RecordField::new("customer_code", "Customer code", bilibi_ui::RecordFieldType::String).slot("customer"),
+        CONTACT_NAME: bilibi_ui::RecordField::new("contact_name", "Contact", bilibi_ui::RecordFieldType::String),
         CURRENCY: bilibi_ui::RecordField::new("currency_code", "Currency", bilibi_ui::RecordFieldType::String),
         INCOTERM: bilibi_ui::RecordField::new("incoterm_code", "Incoterm", bilibi_ui::RecordFieldType::String),
         PAYMENT_TERM: bilibi_ui::RecordField::new("payment_term_code", "Payment term", bilibi_ui::RecordFieldType::String),
@@ -244,6 +245,7 @@ pub(super) fn render_view(state: &DocState) -> Result<Html> {
                     ("subtotal", text(&r.facts, "subtotal")),
                     ("tax_total", text(&r.facts, "tax_total")),
                     ("customer", text(&r.facts, "customer_code")),
+                    ("contact_name", text(&r.facts, "contact_name")),
                     ("status", &r.status),
                 ] {
                     row = row.slot(key, Html::text(value));
@@ -464,6 +466,7 @@ pub(super) fn render_view(state: &DocState) -> Result<Html> {
         line_errors: state.line_errors.values().flatten().cloned().collect(),
         flash,
         fields: create_fields(state),
+        contact_picker: state.contact_picker.clone(),
         currency: Combobox::new("form-currency_code", "form[currency_code]")
             .label("Currency")
             .options(state.currency_choices.clone())
@@ -556,6 +559,7 @@ struct View<'a> {
     line_errors: Vec<String>,
     flash: FlashMap<'a>,
     fields: Vec<Field>,
+    contact_picker: Html,
     currency: Combobox,
     incoterm: Combobox,
     payment_term: Combobox,

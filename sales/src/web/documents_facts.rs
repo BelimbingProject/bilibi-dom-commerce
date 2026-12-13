@@ -540,6 +540,14 @@ pub(super) fn render_detail_facts(state: &DocState, record: &Record) -> Result<H
         },
     ];
     if state.kind == "quotation" {
+        facts.insert(
+            4,
+            Fact {
+                title: "Contact",
+                id: "contact",
+                value: state.contact_detail_html.clone(),
+            },
+        );
         facts.push(Fact {
             title: "Valid until",
             id: "valid_until",
