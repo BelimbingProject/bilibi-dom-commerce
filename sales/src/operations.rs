@@ -509,7 +509,7 @@ fn schema(action: &str) -> Value {
         "quantity":{"type":"string","maxLength":30},
         "unit":{"type":"string","maxLength":80},
         "unit_price":{"type":"string","maxLength":30},
-        "tax_code":{"type":"string","maxLength":50},
+        "tax_code":{"type":"string","maxLength":50,"nullable":true},
         "tax_rate":{"type":"string","maxLength":30}
     }});
     let mut schema = json!({"type":"object","required":["company_id"],"properties":{
@@ -553,7 +553,6 @@ fn schema(action: &str) -> Value {
                 "customer_code",
                 "currency_code",
                 "valid_until",
-                "lines",
             ],
         ),
         "quotation.update" => (

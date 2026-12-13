@@ -74,20 +74,19 @@ impl DocState {
         let lines = (0..self.line_count)
             .filter_map(|i| {
                 let mut line = json!({});
-                for k in [
-                    "description",
-                    "quantity",
-                    "unit",
-                    "unit_price",
-                    "tax_code",
-                    "tax_rate",
-                ] {
+                for k in ["description", "quantity", "unit", "unit_price", "tax_rate"] {
                     line[k] = json!(self
                         .form
                         .get(&format!("line_{i}_{k}"))
                         .cloned()
                         .unwrap_or_default());
                 }
+                let tax_code = self
+                    .form
+                    .get(&format!("line_{i}_tax_code"))
+                    .map(|s| s.trim())
+                    .filter(|s| !s.is_empty());
+                line["tax_code"] = json!(tax_code);
                 if let Some(code) = self
                     .form
                     .get(&format!("line_{i}_product"))
@@ -491,12 +490,17 @@ impl DocState {
                     return Ok(());
                 };
                 let mut lines = Self::read_draft_lines_array(&record);
+                let tax_code = self
+                    .line_form
+                    .get("tax_code")
+                    .map(|s| s.trim())
+                    .filter(|s| !s.is_empty());
                 let mut line = json!({
                     "description": self.line_form.get("description").cloned().unwrap_or_default(),
                     "quantity": self.line_form.get("quantity").cloned().unwrap_or_default(),
                     "unit": self.line_form.get("unit").cloned().unwrap_or_default(),
                     "unit_price": self.line_form.get("unit_price").cloned().unwrap_or_default(),
-                    "tax_code": self.line_form.get("tax_code").cloned().unwrap_or_default(),
+                    "tax_code": tax_code,
                     "tax_rate": self.line_form.get("tax_rate").cloned().unwrap_or_default(),
                 });
                 if let Some(p) = self.line_form.get("product").filter(|s| !s.is_empty()) {
@@ -555,11 +559,7 @@ impl DocState {
                     return Ok(());
                 };
                 let mut lines = Self::read_draft_lines_array(&record);
-                if lines.len() <= 1 || idx >= lines.len() {
-                    self.flash = Some((
-                        StatusKind::Error,
-                        "A draft document must keep at least one line.".into(),
-                    ));
+                if idx >= lines.len() {
                     return Ok(());
                 }
                 lines.remove(idx);

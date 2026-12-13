@@ -1,0 +1,269 @@
+//! Agent read operations and workflow guide for quotations, sales orders,
+//! delivery orders and sales returns.
+use crate::{
+    delivery,
+    prepare::{integer, text},
+    returns, store, Record, MODULE, VIEW,
+};
+use bilibi_agent_api::{
+    Channels, Definitions, Error, Guide, Handler, Operation, OperationClient, OperationFuture,
+    ReadHandler, DEFINITIONS,
+};
+use bilibi_module_registry::{Contribution, Provenance};
+use bilibi_tenancy::Scope;
+use serde_json::{json, Value};
+
+fn path_for_kind(kind: &str) -> &'static str {
+    match kind {
+        "quotation" => "/commerce/quotations",
+        "delivery" => "/commerce/delivery-orders",
+        "return" => "/commerce/sales-returns",
+        _ => "/commerce/sales-orders",
+    }
+}
+
+fn document_json(record: &Record) -> Value {
+    let mut v = record.snapshot();
+    v["company_id"] = json!(record.company_id);
+    v["url"] = json!(format!("{}/{}", path_for_kind(&record.kind), record.id));
+    v
+}
+
+struct DocumentRead {
+    kind: &'static str,
+    action: &'static str,
+}
+
+impl ReadHandler for DocumentRead {
+    fn owner(&self) -> &'static str {
+        MODULE
+    }
+
+    fn call<'a>(
+        &'a self,
+        c: &'a dyn OperationClient,
+        s: &'a Scope,
+        v: &'a Value,
+    ) -> OperationFuture<'a> {
+        Box::pin(async move {
+            let company = integer(v, "company_id")?;
+            crate::authorize(c, s, company, VIEW).await?;
+            match self.action {
+                "list" => {
+                    let search = text(v, "search");
+                    let status = text(v, "status");
+                    let page = v["page"].as_i64().unwrap_or(1).clamp(1, 1_000_000);
+                    let page_size = v["page_size"].as_i64().unwrap_or(25).clamp(1, 100);
+                    let offset = (page - 1) * page_size;
+                    let companies = [company];
+                    let total =
+                        store::count(c, s.tenant(), &companies, self.kind, search, status).await?;
+                    let records = store::list(
+                        c,
+                        s.tenant(),
+                        &companies,
+                        self.kind,
+                        search,
+                        status,
+                        page_size,
+                        offset,
+                    )
+                    .await?;
+                    let items: Vec<Value> = records.iter().map(document_json).collect();
+                    Ok(json!({
+                        "items": items,
+                        "total": total,
+                        "page": page,
+                        "page_size": page_size,
+                    })
+                    .into())
+                }
+                "get" => {
+                    let id = integer(v, "id")?;
+                    let mut record = store::get(c, s.tenant(), company, self.kind, id)
+                        .await?
+                        .ok_or(Error::NotFound)?;
+                    if self.kind == "order" {
+                        delivery::progress(c, s, company, &mut record).await?;
+                        returns::progress(c, s, company, &mut record).await?;
+                    }
+                    let history = store::history(c, s.tenant(), company, id).await?;
+                    let mut out = document_json(&record);
+                    out["history"] = json!(history);
+                    Ok(out.into())
+                }
+                _ => Err(Error::NotFound),
+            }
+        })
+    }
+}
+
+fn list_schema(statuses: &[&str]) -> Value {
+    let mut allowed: Vec<&str> = statuses.to_vec();
+    allowed.push("");
+    json!({
+        "type": "object",
+        "required": ["company_id"],
+        "properties": {
+            "company_id": {"type": "integer", "minimum": 1},
+            "search": {"type": "string", "maxLength": 200},
+            "status": {"type": "string", "enum": allowed},
+            "page": {"type": "integer", "minimum": 1, "maximum": 1000000},
+            "page_size": {"type": "integer", "minimum": 1, "maximum": 100}
+        }
+    })
+}
+
+fn get_schema() -> Value {
+    json!({
+        "type": "object",
+        "required": ["company_id", "id"],
+        "properties": {
+            "company_id": {"type": "integer", "minimum": 1},
+            "id": {"type": "integer", "minimum": 1}
+        }
+    })
+}
+
+fn quotation_list_schema() -> Value {
+    list_schema(&["draft", "sent", "accepted", "rejected", "expired"])
+}
+
+fn order_list_schema() -> Value {
+    list_schema(&["draft", "confirmed", "cancelled"])
+}
+
+fn delivery_list_schema() -> Value {
+    list_schema(&["draft", "shipped", "delivered", "cancelled"])
+}
+
+fn return_list_schema() -> Value {
+    list_schema(&["draft", "received", "cancelled"])
+}
+
+const QUOTATION_GUIDE: &str = "\
+Quotations move draft -> sent -> accepted | rejected | expired.
+
+Creating a draft: call commerce.sales.quotation.create with company_id, customer_kind (company or person), customer_code (existing Core code), currency_code (ISO 4217), and valid_until (YYYY-MM-DD, today or later UTC). Optional header fields: reference, price_on, incoterm_code, payment_term_code, custom.
+
+Lines are optional on a draft (0 to 100 lines): omit lines or pass [] to open an empty draft, then add or edit lines with commerce.sales.quotation.update using the current revision. Each line takes quantity (positive decimal string), tax_rate (0 to 100 decimal string), and either product_id (resolves description, unit and unit_price from customer price tiers or Core selling prices) or typed description, unit and unit_price. tax_code is optional and nullable: omit it or pass null when no tax code applies instead of inventing a placeholder string.
+
+Issuing and lifecycle: call commerce.sales.quotation.transition with company_id, id, current revision, and status (sent, accepted, rejected or expired; reason is required for rejected). Moving draft -> sent requires at least one line and a valid_until date that has not passed. An accepted quotation can be copied once into a sales order via commerce.sales.order.create with quotation_id or quotation_number (omit customer and lines). Direct draft sales orders also allow zero lines and require at least one line before draft -> confirmed.
+
+Reading back and linking: use commerce.sales.quotation.list and commerce.sales.quotation.get (and the matching .list / .get operations for order, delivery and return) under commerce.sales.view. Each returned record includes id, code (document number), revision, status, facts, and url for direct deep-linking.";
+
+macro_rules! read_op {
+    ($key:literal, $title:literal, $summary:literal, $keywords:expr, $schema:ident, $kind:literal, $action:literal) => {
+        Operation {
+            key: $key,
+            title: $title,
+            summary: $summary,
+            keywords: $keywords,
+            capability: VIEW,
+            input: $schema,
+            output: || json!({"type": "object"}),
+            handler: Handler::Read(&DocumentRead {
+                kind: $kind,
+                action: $action,
+            }),
+            channels: Channels::Every,
+            step_up: &[],
+        }
+    };
+}
+
+inventory::submit! {
+    Contribution::new(
+        DEFINITIONS,
+        "commerce/sales.document_reads",
+        Provenance {
+            module: MODULE,
+            source: file!(),
+            line: line!(),
+        },
+        &Definitions {
+            operations: &[
+                read_op!(
+                    "commerce.sales.quotation.list",
+                    "List quotations",
+                    "List quotations for a selling company, optionally filtered by search text or status.",
+                    &["sales", "commerce", "quotation", "quote", "list"],
+                    quotation_list_schema,
+                    "quotation",
+                    "list"
+                ),
+                read_op!(
+                    "commerce.sales.quotation.get",
+                    "Read a quotation",
+                    "Read a single quotation with its facts, lines, custom fields, status history and deep-link URL.",
+                    &["sales", "commerce", "quotation", "quote", "get", "read"],
+                    get_schema,
+                    "quotation",
+                    "get"
+                ),
+                read_op!(
+                    "commerce.sales.order.list",
+                    "List sales orders",
+                    "List sales orders for a selling company, optionally filtered by search text or status.",
+                    &["sales", "commerce", "order", "list"],
+                    order_list_schema,
+                    "order",
+                    "list"
+                ),
+                read_op!(
+                    "commerce.sales.order.get",
+                    "Read a sales order",
+                    "Read a single sales order with its facts, lines, delivery and return progress, shipping metadata, custom fields, history and deep-link URL.",
+                    &["sales", "commerce", "order", "get", "read"],
+                    get_schema,
+                    "order",
+                    "get"
+                ),
+                read_op!(
+                    "commerce.sales.delivery.list",
+                    "List delivery orders",
+                    "List delivery orders for a selling company, optionally filtered by search text or status.",
+                    &["sales", "commerce", "delivery", "list"],
+                    delivery_list_schema,
+                    "delivery",
+                    "list"
+                ),
+                read_op!(
+                    "commerce.sales.delivery.get",
+                    "Read a delivery order",
+                    "Read a single delivery order with its facts, lines, status history and deep-link URL.",
+                    &["sales", "commerce", "delivery", "get", "read"],
+                    get_schema,
+                    "delivery",
+                    "get"
+                ),
+                read_op!(
+                    "commerce.sales.return.list",
+                    "List sales returns",
+                    "List sales returns for a selling company, optionally filtered by search text or status.",
+                    &["sales", "commerce", "return", "list"],
+                    return_list_schema,
+                    "return",
+                    "list"
+                ),
+                read_op!(
+                    "commerce.sales.return.get",
+                    "Read a sales return",
+                    "Read a single sales return with its facts, lines, status history and deep-link URL.",
+                    &["sales", "commerce", "return", "get", "read"],
+                    get_schema,
+                    "return",
+                    "get"
+                ),
+            ],
+            guides: &[Guide {
+                key: "commerce.sales.quotation",
+                title: "Quotations and sales document workflow",
+                summary: "Create draft quotations (including zero-line drafts), edit lines with optional tax codes, issue/transition, convert to sales orders, and read back saved documents.",
+                keywords: &["commerce", "sales", "quotation", "quote", "order", "draft", "sent"],
+                capability: VIEW,
+                body: QUOTATION_GUIDE,
+            }],
+        },
+    )
+}

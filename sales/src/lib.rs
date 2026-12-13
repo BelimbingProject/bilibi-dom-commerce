@@ -11,6 +11,7 @@ mod follow_up;
 mod handoff;
 mod operations;
 mod operations_catalog;
+mod operations_read;
 mod packing_subscriber;
 mod prepare;
 mod print;
