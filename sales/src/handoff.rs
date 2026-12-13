@@ -24,6 +24,7 @@ struct QuotationRequest {
     valid_until: String,
     #[serde(default)]
     reference: String,
+    #[serde(default)]
     lines: Vec<Line>,
 }
 #[derive(Deserialize)]
@@ -34,6 +35,7 @@ struct OrderRequest {
     customer_id: i64,
     currency_code: String,
     delivery_date: String,
+    #[serde(default)]
     lines: Vec<Line>,
 }
 
@@ -49,7 +51,8 @@ struct Line {
     unit: String,
     #[serde(default)]
     unit_price: String,
-    tax_code: String,
+    #[serde(default)]
+    tax_code: Option<String>,
     tax_rate: String,
 }
 
@@ -141,9 +144,16 @@ async fn create(
         .map(|line| {
             let mut value = json!({
                 "quantity": line.quantity,
-                "tax_code": line.tax_code,
                 "tax_rate": line.tax_rate,
             });
+            if let Some(tax_code) = line
+                .tax_code
+                .as_deref()
+                .map(str::trim)
+                .filter(|s| !s.is_empty())
+            {
+                value["tax_code"] = json!(tax_code);
+            }
             if let Some(product) = line.product_id {
                 value["product_id"] = json!(product);
             }

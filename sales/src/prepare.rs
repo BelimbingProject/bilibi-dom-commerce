@@ -18,13 +18,13 @@ pub(crate) fn integer(v: &Value, k: &str) -> Result<i64> {
         .filter(|i| *i > 0)
         .ok_or_else(|| bilibi_agent_api::invalid(k, "Choose a valid record."))
 }
-pub(crate) fn required(v: &Value, k: &str, max: usize) -> Result<String> {
-    let s = text(v, k);
+pub(crate) fn optional_text(v: &Value, k: &str, max: usize) -> Result<Option<String>> {
+    let s = match v.get(k) {
+        None | Some(Value::Null) => return Ok(None),
+        Some(_) => text(v, k),
+    };
     if s.is_empty() {
-        return Err(bilibi_agent_api::invalid(
-            k,
-            format!("Enter a {}.", k.replace('_', " ")),
-        ));
+        return Ok(None);
     }
     if s.chars().count() > max {
         return Err(bilibi_agent_api::invalid(
@@ -38,7 +38,11 @@ pub(crate) fn required(v: &Value, k: &str, max: usize) -> Result<String> {
             "Remove unsupported characters.",
         ));
     }
-    Ok(s.into())
+    Ok(Some(s.into()))
+}
+pub(crate) fn required(v: &Value, k: &str, max: usize) -> Result<String> {
+    optional_text(v, k, max)?
+        .ok_or_else(|| bilibi_agent_api::invalid(k, format!("Enter a {}.", k.replace('_', " "))))
 }
 pub(crate) fn decimal(v: &Value, k: &str, positive: bool) -> Result<Decimal> {
     let s = required(v, k, 30)?;
@@ -216,7 +220,7 @@ async fn resolve_lines(
             "unit": required(&source, "unit", 80)?,
             "quantity": quantity.to_string(),
             "unit_price": price.to_string(),
-            "tax_code": required(&source, "tax_code", 50)?,
+            "tax_code": optional_text(&source, "tax_code", 50)?,
             "tax_rate": rate.to_string(),
             "subtotal": net.to_string(),
             "tax_total": tax.to_string(),
@@ -375,6 +379,16 @@ pub(crate) async fn prepare(
                 "This quotation has expired. Create a new quotation.",
             ));
         }
+        if ((kind == "quotation" && to == "sent") || (kind == "order" && to == "confirmed"))
+            && !old.facts["lines"].as_array().is_some_and(|a| !a.is_empty())
+        {
+            let msg = if kind == "quotation" {
+                "Add at least one line before sending this quotation."
+            } else {
+                "Add at least one line before confirming this sales order."
+            };
+            return Err(bilibi_agent_api::invalid("lines", msg));
+        }
         if kind == "order"
             && to == "cancelled"
             && crate::delivery::has_active(c, scope, co, old.id).await?
@@ -496,10 +510,8 @@ pub(crate) async fn prepare(
             if let Some(raw_lines) = v.get("lines").filter(|x| !x.is_null()) {
                 let input = raw_lines
                     .as_array()
-                    .filter(|a| !a.is_empty() && a.len() <= 100)
-                    .ok_or_else(|| {
-                        bilibi_agent_api::invalid("lines", "Add between 1 and 100 lines.")
-                    })?;
+                    .filter(|a| a.len() <= 100)
+                    .ok_or_else(|| bilibi_agent_api::invalid("lines", "Use up to 100 lines."))?;
                 resolve_lines(
                     c,
                     sql,
@@ -516,16 +528,16 @@ pub(crate) async fn prepare(
                 )
                 .await?
             } else {
-                if currency_changed {
+                let existing = old.facts["lines"]
+                    .as_array()
+                    .cloned()
+                    .ok_or(bilibi_database::Error::Internal)?;
+                if currency_changed && !existing.is_empty() {
                     return Err(bilibi_agent_api::invalid(
                         "lines",
                         "Provide lines when changing the document currency.",
                     ));
                 }
-                let existing = old.facts["lines"]
-                    .as_array()
-                    .cloned()
-                    .ok_or(bilibi_database::Error::Internal)?;
                 let sub = Decimal::from_str(text(&old.facts, "subtotal"))
                     .map_err(|_| bilibi_database::Error::Internal)?;
                 let tax = Decimal::from_str(text(&old.facts, "tax_total"))
@@ -695,10 +707,15 @@ pub(crate) async fn prepare(
     let _ = price_on
         .parse::<bilibi_product::Date>()
         .map_err(|_| bilibi_agent_api::invalid("price_on", "Choose a pricing date."))?;
-    let input = v["lines"]
-        .as_array()
-        .filter(|a| !a.is_empty() && a.len() <= 100)
-        .ok_or_else(|| bilibi_agent_api::invalid("lines", "Add between 1 and 100 lines."))?;
+    let empty = Vec::new();
+    let input = match v.get("lines") {
+        None | Some(Value::Null) => empty.as_slice(),
+        Some(raw) => raw
+            .as_array()
+            .filter(|a| a.len() <= 100)
+            .map(Vec::as_slice)
+            .ok_or_else(|| bilibi_agent_api::invalid("lines", "Use up to 100 lines."))?,
+    };
     let (lines, subtotal, tax_total) = resolve_lines(
         c,
         sql,

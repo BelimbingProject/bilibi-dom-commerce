@@ -131,7 +131,6 @@ pub(super) fn render_view(state: &DocState) -> Result<Html> {
             if can_edit_draft_lines {
                 columns.push(("actions", "Actions"));
             }
-            let line_count = lines.len();
             let mut table = FlexTable::new(
                 "document-lines",
                 columns
@@ -163,7 +162,6 @@ pub(super) fn render_view(state: &DocState) -> Result<Html> {
                             rm_btn.event = "remove_line";
                             rm_btn.name = "value";
                             rm_btn.value = &idx_str;
-                            rm_btn.disabled = line_count <= 1;
                             let cell = render(&Cluster {
                                 parts: vec![render(&edit_btn)?, render(&rm_btn)?],
                             })?;
