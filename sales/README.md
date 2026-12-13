@@ -73,7 +73,7 @@ Request:
 | `company_id` | integer | The selling company (the work company the quotation belongs to) |
 | `customer_kind` | string | `company` or `person` |
 | `customer_id` | integer | The Core record ID of the customer |
-| `contact_id` | integer, optional | An active Core person ID to record as the customer contact |
+| `contact_id` | integer, optional | An active Core person ID to record as the customer contact (must be affiliated with the customer company when `customer_kind` is `company`) |
 | `currency_code` | string | ISO 4217 |
 | `valid_until` | string | `YYYY-MM-DD`, today or later (UTC) |
 | `reference` | string, optional | The caller's own number for it, at most 200 characters |

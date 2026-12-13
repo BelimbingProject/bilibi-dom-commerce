@@ -355,23 +355,55 @@ impl DocState {
                 }
             }
         }
-        let hits = if selected.is_none() && !query.is_empty() {
+        let mut hits = if selected.is_none() && !query.is_empty() {
             self.records.search(db, scope, &["person"], &query).await?
         } else {
             vec![]
         };
+        if !hits.is_empty() && self.form.get("customer_kind").map(String::as_str) == Some("company")
+        {
+            if let Some(code) = self
+                .form
+                .get("customer_code")
+                .map(|s| s.trim())
+                .filter(|s| !s.is_empty())
+            {
+                let client = db.get().await?;
+                if let Some(org_id) = self
+                    .parties
+                    .parties_by_codes(&**client, scope, &[code.to_owned()])
+                    .await?
+                    .into_iter()
+                    .find(|i| i.record_kind() == "company")
+                    .map(|i| i.record_id())
+                {
+                    let ids: Vec<i64> = hits.iter().filter_map(|h| h.id.parse().ok()).collect();
+                    let allowed = crate::catalog::affiliated_person_ids(
+                        &**client,
+                        scope.tenant(),
+                        org_id,
+                        &ids,
+                    )
+                    .await?;
+                    hits.retain(|h| h.id.parse::<i64>().is_ok_and(|id| allowed.contains(&id)));
+                }
+            }
+        }
         let errors = self.errors.get("contact_id").cloned().unwrap_or_default();
-        self.contact_picker = render(&RecordPicker::new(
-            "quotation-contact",
-            "form",
-            "contact",
-            "Contact (optional)",
-            &query,
-            &self.records.picker_hits(&hits),
-            selected,
-            ("pick_contact", "clear_contact"),
-            errors,
-        ))?;
+        self.contact_picker = render(
+            &RecordPicker::new(
+                "quotation-contact",
+                "form",
+                "contact",
+                "Contact (optional)",
+                &query,
+                &self.records.picker_hits(&hits),
+                selected,
+                ("pick_contact", "clear_contact"),
+                errors,
+            )
+            .hint("For a company customer, choose a contact affiliated with that company."),
+        )?;
         Ok(())
     }
 
@@ -404,7 +436,23 @@ impl DocState {
         self.contact_detail_html = if editable {
             let query = self.contact_query.clone();
             let hits = if pill.is_none() && !query.is_empty() {
-                let found = self.records.search(db, scope, &["person"], &query).await?;
+                let mut found = self.records.search(db, scope, &["person"], &query).await?;
+                if text(&record.facts, "customer_kind") == "company" {
+                    if let Some(org_id) = record.facts["customer_id"].as_i64().filter(|id| *id > 0)
+                    {
+                        let client = db.get().await?;
+                        let ids: Vec<i64> =
+                            found.iter().filter_map(|h| h.id.parse().ok()).collect();
+                        let allowed = crate::catalog::affiliated_person_ids(
+                            &**client,
+                            scope.tenant(),
+                            org_id,
+                            &ids,
+                        )
+                        .await?;
+                        found.retain(|h| h.id.parse::<i64>().is_ok_and(|id| allowed.contains(&id)));
+                    }
+                }
                 self.records.picker_hits(&found)
             } else {
                 Vec::new()
@@ -416,7 +464,7 @@ impl DocState {
             let selected_owned = contact_id
                 .zip(pill)
                 .map(|(id, p)| (format!("person:{id}"), p));
-            let picker = RecordPicker::new(
+            let mut picker = RecordPicker::new(
                 "doc-contact",
                 "contact_ref",
                 "contact",
@@ -431,6 +479,9 @@ impl DocState {
             )
             .in_fact()
             .search_name("contact_ref[contact_search]");
+            if text(&record.facts, "customer_kind") == "company" {
+                picker = picker.hint("Choose a contact affiliated with the customer company.");
+            }
             let mut out = render(&Form {
                 id: "doc-contact-form",
                 event: "contact_search",

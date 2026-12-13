@@ -571,7 +571,9 @@ pub(crate) async fn prepare(
         )
         .await?;
         if kind == "quotation" {
-            catalog::apply_contact(c, scope, v, &mut facts, records, parties).await?;
+            let changed = customer_kind != text(&old.facts, "customer_kind")
+                || Some(customer_id) != old.facts["customer_id"].as_i64();
+            catalog::apply_contact(c, scope, v, &mut facts, records, parties, changed).await?;
         }
         p.facts = facts;
 
@@ -776,7 +778,7 @@ pub(crate) async fn prepare(
         facts["contact_id"] = Value::Null;
         facts["contact_code"] = Value::Null;
         facts["contact_name"] = Value::Null;
-        catalog::apply_contact(c, scope, v, &mut facts, records, parties).await?;
+        catalog::apply_contact(c, scope, v, &mut facts, records, parties, false).await?;
     }
     apply_terms(c, scope.tenant(), co, v, &mut facts, None, None).await?;
     p.facts = facts;

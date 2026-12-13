@@ -144,7 +144,7 @@ fn return_list_schema() -> Value {
 const QUOTATION_GUIDE: &str = "\
 Quotations move draft -> sent -> accepted | rejected | expired.
 
-Creating a draft: call commerce.sales.quotation.create with company_id, customer_kind (company or person), customer_code (existing Core code), currency_code (ISO 4217), and valid_until (YYYY-MM-DD, today or later UTC). Optional header fields: contact_id (active Core person ID), reference, price_on, incoterm_code, payment_term_code, custom.
+Creating a draft: call commerce.sales.quotation.create with company_id, customer_kind (company or person), customer_code (existing Core code), currency_code (ISO 4217), and valid_until (YYYY-MM-DD, today or later UTC). Optional header fields: contact_id (active Core person ID, affiliated with the customer company when customer_kind is company), reference, price_on, incoterm_code, payment_term_code, custom.
 
 Lines are optional on a draft (0 to 100 lines): omit lines or pass [] to open an empty draft, then add or edit lines with commerce.sales.quotation.update using the current revision. Each line takes quantity (positive decimal string), tax_rate (0 to 100 decimal string), and either product_id (resolves description, unit and unit_price from customer price tiers or Core selling prices) or typed description, unit and unit_price. tax_code is optional and nullable: omit it or pass null when no tax code applies instead of inventing a placeholder string.
 
