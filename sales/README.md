@@ -8,8 +8,8 @@ Browser actions and agents call the same registered safe-write operations. The b
 
 | Operation | Required facts beyond `company_id` |
 | --- | --- |
-| `commerce.sales.quotation.create` | `customer_kind`, `customer_code`, `currency_code`, `valid_until`; optional `lines` (0–100 in draft), `reference`, `incoterm_code`, `payment_term_code`, `custom` |
-| `commerce.sales.quotation.update` | `id`, current `revision`; optional header fields, `lines`, `incoterm_code`, `payment_term_code`, `custom` (only while `draft`) |
+| `commerce.sales.quotation.create` | `customer_kind`, `customer_code`, `currency_code`, `valid_until`; optional `contact_id`, `lines` (0–100 in draft), `reference`, `incoterm_code`, `payment_term_code`, `custom` |
+| `commerce.sales.quotation.update` | `id`, current `revision`; optional header fields (`contact_id`, `reference`, etc.), `lines`, `incoterm_code`, `payment_term_code`, `custom` (only while `draft`) |
 | `commerce.sales.quotation.transition` | `id`, current `revision`, `status`; `reason` for rejection |
 | `commerce.sales.order.create` | Either `quotation_id` (or `quotation_number`, not both) or the same customer, currency and lines as a quotation; no expiry required; optional `reference`, `incoterm_code`, `payment_term_code`, `shipping`, `custom`. With a quotation, the customer and lines come from it and are checked again, so supplying `customer_code` or `lines` is refused. |
 | `commerce.sales.order.update` | `id`, current `revision`; optional header fields, `lines`, `incoterm_code`, `payment_term_code`, `shipping`, `custom` (only while `draft`) |
@@ -73,6 +73,7 @@ Request:
 | `company_id` | integer | The selling company (the work company the quotation belongs to) |
 | `customer_kind` | string | `company` or `person` |
 | `customer_id` | integer | The Core record ID of the customer |
+| `contact_id` | integer, optional | An active Core person ID to record as the customer contact (must be affiliated with the customer company when `customer_kind` is `company`) |
 | `currency_code` | string | ISO 4217 |
 | `valid_until` | string | `YYYY-MM-DD`, today or later (UTC) |
 | `reference` | string, optional | The caller's own number for it, at most 200 characters |

@@ -20,6 +20,8 @@ struct QuotationRequest {
     company_id: i64,
     customer_kind: String,
     customer_id: i64,
+    #[serde(default)]
+    contact_id: Option<i64>,
     currency_code: String,
     valid_until: String,
     #[serde(default)]
@@ -225,26 +227,23 @@ impl PortWriter for QuotationCreate {
                 company_id,
                 customer_kind,
                 customer_id,
+                contact_id,
                 currency_code,
                 valid_until,
                 reference,
                 lines,
             } = request(body)?;
-            create(
-                tx,
-                scope,
-                DraftCreate::Quotation,
-                customer_id,
-                lines,
-                json!({
-                    "company_id": company_id,
-                    "customer_kind": customer_kind,
-                    "currency_code": currency_code,
-                    "valid_until": valid_until,
-                    "reference": reference,
-                }),
-            )
-            .await
+            let mut input = json!({
+                "company_id": company_id,
+                "customer_kind": customer_kind,
+                "currency_code": currency_code,
+                "valid_until": valid_until,
+                "reference": reference,
+            });
+            if let Some(contact_id) = contact_id {
+                input["contact_id"] = json!(contact_id);
+            }
+            create(tx, scope, DraftCreate::Quotation, customer_id, lines, input).await
         })
     }
 }

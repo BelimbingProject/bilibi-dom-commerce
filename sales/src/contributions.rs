@@ -191,6 +191,8 @@ inventory::submit! {
                 ("save_draft_line", "commerce.sales.quotation.update"),
                 ("remove_line", "commerce.sales.quotation.update"),
                 ("save_quotation_field", "commerce.sales.quotation.update"),
+                ("pick_quotation_contact", "commerce.sales.quotation.update"),
+                ("clear_quotation_contact", "commerce.sales.quotation.update"),
                 ("save_quotation_custom", "commerce.sales.quotation.update"),
                 ("pick_quotation_custom_ref", "commerce.sales.quotation.update"),
                 ("clear_quotation_custom_ref", "commerce.sales.quotation.update"),
