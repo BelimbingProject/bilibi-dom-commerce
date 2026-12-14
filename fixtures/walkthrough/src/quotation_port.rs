@@ -98,6 +98,111 @@ pub(crate) async fn run(
         )?;
     }
 
+    // The fixture company is a customer only once a current customer
+    // relationship points at it. That is what Core Company treats as not an
+    // issuing company.
+    {
+        let client = db.get().await?;
+        client
+            .execute(
+                "INSERT INTO company_relationships (tenant_id, source_organisation_id, target_organisation_id, role_id) \
+                 SELECT $1, $2, $3, id FROM company_relationship_roles WHERE tenant_id=$1 AND code='customer'",
+                &[&TENANT, &COMPANY, &customer],
+            )
+            .await?;
+    }
+    db.release();
+
+    // The customer is visible, and this caller can sell, so the refusal names
+    // the mistake. An id this caller cannot read stays an access error.
+    let mut wrong_company = request(customer, "2999-12-31");
+    wrong_company["company_id"] = json!(customer);
+    let mut tx = boundary
+        .begin(
+            db.get_mut().await?,
+            manager.mutation_context("walkthrough.handoff"),
+        )
+        .await?;
+    let answer: Value = ports
+        .write(&mut tx, manager, PORT, &wrong_company)
+        .await
+        .map_err(refusal)?;
+    check(
+        answer["refused"][0]["field"] == "company_id"
+            && answer["refused"][0]["message"]
+                .as_str()
+                .unwrap_or("")
+                .contains("issuing company"),
+        &format!(
+            "a customer company used as company_id is refused as the issuing company, got {answer}"
+        ),
+    )?;
+    tx.commit().await?;
+    check(
+        count().await? == 0,
+        "the issuing-company refusal wrote nothing",
+    )?;
+
+    let mut unseen = request(customer, "2999-12-31");
+    unseen["company_id"] = json!(i64::MAX);
+    let mut tx = boundary
+        .begin(
+            db.get_mut().await?,
+            manager.mutation_context("walkthrough.handoff"),
+        )
+        .await?;
+    let unseen_answer = ports
+        .write::<_, Value>(&mut tx, manager, PORT, &unseen)
+        .await;
+    check(
+        unseen_answer.is_err(),
+        "a company id the caller cannot read is not described as a customer company",
+    )?;
+    check(
+        tx.commit().await.is_err(),
+        "that access refusal ends the caller's write",
+    )?;
+
+    let mut outsider_customer = request(customer, "2999-12-31");
+    outsider_customer["company_id"] = json!(customer);
+    let mut tx = boundary
+        .begin(
+            db.get_mut().await?,
+            outsider.mutation_context("walkthrough.handoff"),
+        )
+        .await?;
+    let outsider_answer = ports
+        .write::<_, Value>(&mut tx, outsider, PORT, &outsider_customer)
+        .await;
+    check(
+        matches!(outsider_answer, Err(PortError::Refused(Error::Forbidden))),
+        "a caller without Commerce access still gets no customer-company explanation",
+    )?;
+    check(
+        tx.commit().await.is_err(),
+        "that caller's write cannot commit",
+    )?;
+
+    let mut bad_tax = request(customer, "2999-12-31");
+    bad_tax["lines"][0]["tax_code"] = json!("NONE");
+    bad_tax["lines"][0]["tax_rate"] = json!("6");
+    let mut tx = boundary
+        .begin(
+            db.get_mut().await?,
+            manager.mutation_context("walkthrough.handoff"),
+        )
+        .await?;
+    let answer: Value = ports
+        .write(&mut tx, manager, PORT, &bad_tax)
+        .await
+        .map_err(refusal)?;
+    check(
+        answer["refused"][0]["field"] == "tax_code",
+        "NONE with a tax rate above zero is refused on tax_code",
+    )?;
+    tx.commit().await?;
+    check(count().await? == 0, "the tax-code refusal wrote nothing")?;
+
     // The quotation is written on the caller's write: rolled back with it...
     let client = db.get_mut().await?;
     let mut tx = boundary

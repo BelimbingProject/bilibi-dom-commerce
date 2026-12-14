@@ -9,6 +9,7 @@ mod delivery;
 mod delivery_layout;
 mod follow_up;
 mod handoff;
+mod issuing;
 mod operations;
 mod operations_catalog;
 mod operations_read;
@@ -19,6 +20,7 @@ mod records;
 mod returns;
 mod shipping;
 mod store;
+mod tax;
 mod web;
 
 use bilibi_agent_api::OperationClient;
@@ -137,16 +139,19 @@ impl Sales {
     }
 }
 /// Writes still prove a desk through Core Company. Company 0 is not a desk.
+/// A customer company the caller can already see is named on `company_id`.
+/// Any other refusal is unchanged.
 pub(crate) async fn authorize(
     client: &dyn OperationClient,
     scope: &Scope,
     company: i64,
     key: &str,
-) -> Result<()> {
+) -> bilibi_agent_api::Result<()> {
     if company < 1 {
-        return Err(Error::NotFound);
+        return Err(Error::NotFound.into());
     }
-    bilibi_company::authorize_work_target(client, scope, company, key)
-        .await
-        .map(|_| ())
+    match bilibi_company::authorize_work_target(client, scope, company, key).await {
+        Ok(_) => Ok(()),
+        Err(error) => issuing::explain(client, scope, company, key, error).await,
+    }
 }
