@@ -317,15 +317,23 @@ pub(super) fn render_view(state: &DocState) -> Result<Html> {
                             record_id: &r.id.to_string(),
                             href: &href,
                             class: "",
-                            body: Html::text(&r.code),
+                            body: Html::text(&format!("#{}", r.code)),
                         })?,
                     );
                 let packing = super::documents_facts::format_packing_label(&r.facts);
                 let subtotal = format_money(text(&r.facts, "subtotal"));
                 let tax_total = format_money(text(&r.facts, "tax_total"));
                 let status_label = format_status(&r.status);
+                let order_num = {
+                    let raw = text(&r.facts, "order_number");
+                    if raw.is_empty() {
+                        String::new()
+                    } else {
+                        format!("#{raw}")
+                    }
+                };
                 for (key, value) in [
-                    ("order", text(&r.facts, "order_number")),
+                    ("order", order_num.as_str()),
                     ("packing_number", packing.as_str()),
                     ("currency_code", text(&r.facts, "currency_code")),
                     ("incoterm_code", text(&r.facts, "incoterm_code")),

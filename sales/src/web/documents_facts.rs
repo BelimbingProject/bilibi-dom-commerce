@@ -301,7 +301,14 @@ pub(super) fn render_detail_facts(state: &DocState, record: &Record) -> Result<H
             Fact {
                 title: "Sales order number",
                 id: "order_number",
-                value: Html::text(text(&record.facts, "order_number")),
+                value: Html::text(&{
+                    let raw = text(&record.facts, "order_number");
+                    if raw.is_empty() {
+                        String::new()
+                    } else {
+                        format!("#{raw}")
+                    }
+                }),
             },
             Fact {
                 title: "Reference",
