@@ -21,6 +21,7 @@ mod contracts;
 mod order_port;
 mod quotation_port;
 mod reads;
+mod worksheet_grid;
 
 bilibi_walkthrough_fixture::walkthrough_vocabulary!();
 bilibi_walkthrough_fixture::walkthrough_module_roles!();
@@ -940,6 +941,7 @@ pub async fn run(url: &str) -> Result<()> {
     )
     .await?;
     contracts::run(db, &registry, &plans, &checking, &manager).await?;
+    worksheet_grid::run(db, &services, &plans, &sales, &checking, &manager).await?;
 
     println!("ALL WALKTHROUGH CHECKS PASSED");
     Ok(())
