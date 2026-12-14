@@ -22,7 +22,7 @@ bilibi_ui::record_fields! {
         ORDER: bilibi_ui::RecordField::new("order_number", "Sales order number", bilibi_ui::RecordFieldType::String).slot("order"),
         PACKING_LIST: bilibi_ui::RecordField::new("packing_number", "Packing list", bilibi_ui::RecordFieldType::String),
         CODE: bilibi_ui::RecordField::new("code", "Number", bilibi_ui::RecordFieldType::String),
-        CUSTOMER: bilibi_ui::RecordField::new("customer_code", "Customer code", bilibi_ui::RecordFieldType::String).slot("customer"),
+        CUSTOMER: bilibi_ui::RecordField::new("customer_code", "Customer", bilibi_ui::RecordFieldType::String).slot("customer"),
         CONTACT_NAME: bilibi_ui::RecordField::new("contact_name", "Contact", bilibi_ui::RecordFieldType::String),
         CURRENCY: bilibi_ui::RecordField::new("currency_code", "Currency", bilibi_ui::RecordFieldType::String),
         INCOTERM: bilibi_ui::RecordField::new("incoterm_code", "Incoterm", bilibi_ui::RecordFieldType::String),
@@ -38,6 +38,30 @@ bilibi_ui::record_fields! {
 
 pub(super) fn document_fields() -> &'static [RecordField] {
     doc_fields::ALL
+}
+
+#[derive(Template)]
+#[template(
+    source = r#"{% if !name.is_empty() %}{{ name }} <span class="italic text-ink-muted">{{ code }}</span>{% else %}{{ code }}{% endif %}"#,
+    ext = "html"
+)]
+struct CustomerCell<'a> {
+    name: &'a str,
+    code: &'a str,
+}
+
+fn format_status(status: &str) -> String {
+    let mut chars = status.chars();
+    match chars.next() {
+        Some(first) => format!("{}{}", first.to_uppercase(), chars.as_str()),
+        None => String::new(),
+    }
+}
+
+fn format_money(raw: &str) -> String {
+    Decimal::from_str(raw.trim())
+        .map(|amount| bilibi_locale::money(amount, 2))
+        .unwrap_or_else(|_| raw.to_owned())
 }
 
 pub(super) fn render_view(state: &DocState) -> Result<Html> {
@@ -89,91 +113,137 @@ pub(super) fn render_view(state: &DocState) -> Result<Html> {
         }
 
         if let Some(lines) = record.facts["lines"].as_array() {
-            let mut columns = if state.kind == "delivery" {
-                vec![
-                    ("description", "Description"),
-                    ("ordered_quantity", "Ordered"),
-                    ("quantity", "Delivery quantity"),
-                    ("unit", "Unit"),
-                ]
-            } else if state.kind == "return" {
-                vec![
-                    ("description", "Description"),
-                    ("delivered_quantity", "Delivered"),
-                    ("quantity", "Return quantity"),
-                    ("unit", "Unit"),
-                    ("unit_price", "Unit price"),
-                    ("total", "Total"),
-                ]
-            } else if state.kind == "order" {
-                vec![
-                    ("description", "Description"),
-                    ("quantity", "Ordered"),
-                    ("delivered", "Delivered"),
-                    ("remaining", "Remaining"),
-                    ("available", "Available"),
-                    ("returned", "Returned"),
-                    ("returnable", "Returnable"),
-                    ("unit", "Unit"),
-                    ("unit_price", "Unit price"),
-                    ("total", "Total"),
-                ]
+            if matches!(state.kind, "quotation" | "order")
+                && (can_edit_draft_lines || state.kind == "quotation")
+            {
+                let columns = vec![
+                    WorksheetColumn::text("description", "Description")
+                        .width("min-w-56")
+                        .placeholder("Type item or paste rows from Excel…")
+                        .multiline(),
+                    WorksheetColumn::number("quantity", "Qty")
+                        .width("w-24")
+                        .default_value("1"),
+                    WorksheetColumn::text("unit", "Unit")
+                        .width("w-24")
+                        .placeholder("unit")
+                        .default_value("unit"),
+                    WorksheetColumn::number("unit_price", "Unit price")
+                        .width("w-28")
+                        .default_value("0.00"),
+                    WorksheetColumn::text("tax_code", "Tax code")
+                        .width("w-24")
+                        .placeholder("NONE")
+                        .default_value("NONE"),
+                    WorksheetColumn::number("tax_rate", "Tax %")
+                        .width("w-20")
+                        .default_value("0"),
+                    WorksheetColumn::computed(
+                        "tax_total",
+                        "Tax",
+                        "quantity * unit_price * tax_rate / 100",
+                    )
+                    .width("w-24"),
+                    WorksheetColumn::computed(
+                        "total",
+                        "Total",
+                        "quantity * unit_price * (1 + tax_rate / 100)",
+                    )
+                    .width("w-28"),
+                ];
+                let rows = lines
+                    .iter()
+                    .map(|l| {
+                        WorksheetRow::new()
+                            .cell("description", text(l, "description"))
+                            .cell("quantity", text(l, "quantity"))
+                            .cell("unit", text(l, "unit"))
+                            .cell("unit_price", text(l, "unit_price"))
+                            .cell("tax_code", text(l, "tax_code"))
+                            .cell("tax_rate", text(l, "tax_rate"))
+                            .cell("tax_total", text(l, "tax_total"))
+                            .cell("total", text(l, "total"))
+                    })
+                    .collect();
+                let summary = vec![
+                    WorksheetSummaryRow::new(
+                        "subtotal",
+                        "Subtotal",
+                        text(&record.facts, "subtotal"),
+                        "quantity * unit_price",
+                    ),
+                    WorksheetSummaryRow::new(
+                        "tax_total",
+                        "Tax",
+                        text(&record.facts, "tax_total"),
+                        "tax_total",
+                    ),
+                    WorksheetSummaryRow::new(
+                        "total",
+                        "Total",
+                        text(&record.facts, "total"),
+                        "total",
+                    )
+                    .emphasize(),
+                ];
+                let grid = Worksheet::new("document-lines", "save_grid_lines", columns, rows)
+                    .summary(summary)
+                    .currency(text(&record.facts, "currency_code"))
+                    .readonly(!can_edit_draft_lines)
+                    .min_rows(1);
+                body = render(&grid)?;
             } else {
-                vec![
-                    ("description", "Description"),
-                    ("quantity", "Quantity"),
-                    ("unit", "Unit"),
-                    ("unit_price", "Unit price"),
-                    ("tax_code", "Tax code"),
-                    ("tax_total", "Tax"),
-                    ("total", "Total"),
-                ]
-            };
-            if can_edit_draft_lines {
-                columns.push(("actions", "Actions"));
-            }
-            let mut table = FlexTable::new(
-                "document-lines",
-                columns
-                    .iter()
-                    .map(|(k, l)| FlexColumn::new(k, k, l))
-                    .collect(),
-                lines
-                    .iter()
-                    .enumerate()
-                    .map(|(i, l)| {
-                        let mut row = FlexRow::new(i.to_string());
-                        for (k, _) in &columns {
-                            if *k != "actions" {
+                let columns = if state.kind == "delivery" {
+                    vec![
+                        ("description", "Description"),
+                        ("ordered_quantity", "Ordered"),
+                        ("quantity", "Delivery quantity"),
+                        ("unit", "Unit"),
+                    ]
+                } else if state.kind == "return" {
+                    vec![
+                        ("description", "Description"),
+                        ("delivered_quantity", "Delivered"),
+                        ("quantity", "Return quantity"),
+                        ("unit", "Unit"),
+                        ("unit_price", "Unit price"),
+                        ("total", "Total"),
+                    ]
+                } else {
+                    vec![
+                        ("description", "Description"),
+                        ("quantity", "Ordered"),
+                        ("delivered", "Delivered"),
+                        ("remaining", "Remaining"),
+                        ("available", "Available"),
+                        ("returned", "Returned"),
+                        ("returnable", "Returnable"),
+                        ("unit", "Unit"),
+                        ("unit_price", "Unit price"),
+                        ("total", "Total"),
+                    ]
+                };
+                let mut table = FlexTable::new(
+                    "document-lines",
+                    columns
+                        .iter()
+                        .map(|(k, l)| FlexColumn::new(k, k, l))
+                        .collect(),
+                    lines
+                        .iter()
+                        .enumerate()
+                        .map(|(i, l)| {
+                            let mut row = FlexRow::new(i.to_string());
+                            for (k, _) in &columns {
                                 row = row.slot(k, Html::text(text(l, k)));
                             }
-                        }
-                        if can_edit_draft_lines {
-                            let idx_str = i.to_string();
-                            let edit_id = format!("edit-line-{i}");
-                            let mut edit_btn = IconButton::new("edit", "Edit line");
-                            edit_btn.id = &edit_id;
-                            edit_btn.event = "edit_line";
-                            edit_btn.name = "value";
-                            edit_btn.value = &idx_str;
-                            let rm_id = format!("remove-line-{i}");
-                            let mut rm_btn = IconButton::new("delete", "Remove line");
-                            rm_btn.id = &rm_id;
-                            rm_btn.kind = IconKind::Danger;
-                            rm_btn.event = "remove_line";
-                            rm_btn.name = "value";
-                            rm_btn.value = &idx_str;
-                            let cell = render(&Cluster {
-                                parts: vec![render(&edit_btn)?, render(&rm_btn)?],
-                            })?;
-                            row = row.slot("actions", cell);
-                        }
-                        Ok(row)
-                    })
-                    .collect::<Result<Vec<_>>>()?,
-            );
-            table.caption = "Lines";
-            body = render(&table)?;
+                            Ok(row)
+                        })
+                        .collect::<Result<Vec<_>>>()?,
+                );
+                table.caption = "Lines";
+                body = render(&table)?;
+            }
         }
         if !state.history.is_empty() {
             history = render(&History {
@@ -216,7 +286,28 @@ pub(super) fn render_view(state: &DocState) -> Result<Html> {
                     .find(|company| company.id == r.company_id)
                     .map(|company| company.name.as_str())
                     .unwrap_or("");
+                let customer_code = text(&r.facts, "customer_code");
+                let customer_name = state
+                    .customer_names
+                    .get(customer_code)
+                    .map(String::as_str)
+                    .unwrap_or("");
+                let href = format!("{}/{}", path_for_kind(state.kind), r.id);
                 let mut row = FlexRow::new(r.id.to_string())
+                    .slot(
+                        "customer",
+                        render(&RecordLink {
+                            workspace: state.framed,
+                            kind: MODULE,
+                            record_id: &r.id.to_string(),
+                            href: &href,
+                            class: "",
+                            body: render(&CustomerCell {
+                                name: customer_name,
+                                code: customer_code,
+                            })?,
+                        })?,
+                    )
                     .slot("company", Html::text(company_name))
                     .slot(
                         "code",
@@ -224,14 +315,25 @@ pub(super) fn render_view(state: &DocState) -> Result<Html> {
                             workspace: state.framed,
                             kind: MODULE,
                             record_id: &r.id.to_string(),
-                            href: &format!("{}/{}", path_for_kind(state.kind), r.id),
+                            href: &href,
                             class: "",
-                            body: Html::text(&r.code),
+                            body: Html::text(&format!("#{}", r.code)),
                         })?,
                     );
                 let packing = super::documents_facts::format_packing_label(&r.facts);
+                let subtotal = format_money(text(&r.facts, "subtotal"));
+                let tax_total = format_money(text(&r.facts, "tax_total"));
+                let status_label = format_status(&r.status);
+                let order_num = {
+                    let raw = text(&r.facts, "order_number");
+                    if raw.is_empty() {
+                        String::new()
+                    } else {
+                        format!("#{raw}")
+                    }
+                };
                 for (key, value) in [
-                    ("order", text(&r.facts, "order_number")),
+                    ("order", order_num.as_str()),
                     ("packing_number", packing.as_str()),
                     ("currency_code", text(&r.facts, "currency_code")),
                     ("incoterm_code", text(&r.facts, "incoterm_code")),
@@ -242,11 +344,10 @@ pub(super) fn render_view(state: &DocState) -> Result<Html> {
                         "valid_until",
                         &format_date(state, text(&r.facts, "valid_until")),
                     ),
-                    ("subtotal", text(&r.facts, "subtotal")),
-                    ("tax_total", text(&r.facts, "tax_total")),
-                    ("customer", text(&r.facts, "customer_code")),
+                    ("subtotal", subtotal.as_str()),
+                    ("tax_total", tax_total.as_str()),
                     ("contact_name", text(&r.facts, "contact_name")),
-                    ("status", &r.status),
+                    ("status", status_label.as_str()),
                 ] {
                     row = row.slot(key, Html::text(value));
                 }
@@ -254,7 +355,7 @@ pub(super) fn render_view(state: &DocState) -> Result<Html> {
                     "total",
                     Html::text(&format!(
                         "{} {}",
-                        text(&r.facts, "total"),
+                        format_money(text(&r.facts, "total")),
                         text(&r.facts, "currency_code")
                     )),
                 );
@@ -274,35 +375,69 @@ pub(super) fn render_view(state: &DocState) -> Result<Html> {
         body = render(&table)?;
     }
 
+    let search_placeholder = match state.kind {
+        "delivery" => "Search number, customer, or packing no…",
+        _ => "Search number, customer, or reference…",
+    };
     let mut controls = vec![ToolbarControl::search(
         "commerce-search",
         "search",
         "Search",
         &state.list.search,
-        "Code or customer code",
+        search_placeholder,
     )];
     {
-        let statuses: &[&str] = match state.kind {
-            "quotation" => &["", "draft", "sent", "accepted", "rejected", "expired"],
-            "delivery" => &["", "draft", "shipped", "delivered", "cancelled"],
-            "return" => &["", "draft", "received", "cancelled"],
-            _ => &["", "draft", "confirmed", "cancelled"],
+        let statuses: &[(&str, &str)] = match state.kind {
+            "quotation" => &[
+                ("", "All statuses"),
+                ("draft", "Draft"),
+                ("sent", "Sent"),
+                ("accepted", "Accepted"),
+                ("rejected", "Rejected"),
+                ("expired", "Expired"),
+            ],
+            "delivery" => &[
+                ("", "All statuses"),
+                ("draft", "Draft"),
+                ("shipped", "Shipped"),
+                ("delivered", "Delivered"),
+                ("cancelled", "Cancelled"),
+            ],
+            "return" => &[
+                ("", "All statuses"),
+                ("draft", "Draft"),
+                ("received", "Received"),
+                ("cancelled", "Cancelled"),
+            ],
+            _ => &[
+                ("", "All statuses"),
+                ("draft", "Draft"),
+                ("confirmed", "Confirmed"),
+                ("cancelled", "Cancelled"),
+            ],
         };
-        let mut company_choices = vec![Choice::new("All", "")];
-        company_choices.extend(
-            state
-                .companies
-                .iter()
-                .filter(|company| company.id > 0)
-                .map(|company| Choice::new(&company.name, company.id.to_string())),
-        );
-        controls.push(ToolbarControl::select(
-            "commerce-company",
-            "company",
-            "Company",
-            state.list.filters.get("company").map_or("", String::as_str),
-            company_choices,
-        ));
+        let real_companies: Vec<_> = state
+            .companies
+            .iter()
+            .filter(|company| company.id > 0)
+            .collect();
+        if real_companies.len() > 1 {
+            controls.push(ToolbarControl::multi_select(
+                MultiSelect::in_form(list_state::FILTERS_FORM, "company")
+                    .id("commerce-company")
+                    .label("Companies")
+                    .placeholder("All companies")
+                    .selection_label(":count company|:count companies")
+                    .searchable()
+                    .options(
+                        real_companies
+                            .iter()
+                            .map(|company| Choice::new(&company.name, company.id.to_string()))
+                            .collect(),
+                    )
+                    .values(state.selected_companies()),
+            ));
+        }
         controls.push(ToolbarControl::select(
             "commerce-status",
             "status",
@@ -310,7 +445,7 @@ pub(super) fn render_view(state: &DocState) -> Result<Html> {
             state.list.filters.get("status").map_or("", String::as_str),
             statuses
                 .iter()
-                .map(|s| Choice::new(if s.is_empty() { "All" } else { *s }, *s))
+                .map(|(value, label)| Choice::new(*label, *value))
                 .collect(),
         ));
     }
@@ -415,6 +550,74 @@ pub(super) fn render_view(state: &DocState) -> Result<Html> {
         })?
     };
 
+    let mut header_actions = Html::EMPTY;
+    let mut preview_html = Html::EMPTY;
+    if let Some(ref record) = state.record {
+        let back_title = match state.kind {
+            "quotation" => "Back to quotations",
+            "delivery" => "Back to delivery orders",
+            "return" => "Back to sales returns",
+            _ => "Back to sales orders",
+        };
+        if state.previewing {
+            let company_name = state
+                .companies
+                .iter()
+                .find(|c| c.id == record.company_id)
+                .map(|c| c.name.clone())
+                .unwrap_or_default();
+            let customer_code = text(&record.facts, "customer_code").to_owned();
+            let customer_name = state
+                .customer_names
+                .get(&customer_code)
+                .cloned()
+                .unwrap_or_default();
+            let lines = record.facts["lines"]
+                .as_array()
+                .map(|arr| {
+                    arr.iter()
+                        .map(|l| PreviewLine {
+                            description: text(l, "description").to_owned(),
+                            qty: text(l, "quantity").to_owned(),
+                            unit: text(l, "unit").to_owned(),
+                            unit_price: format_money(text(l, "unit_price")),
+                            tax: format_money(text(l, "tax_total")),
+                            total: format_money(text(l, "total")),
+                        })
+                        .collect()
+                })
+                .unwrap_or_default();
+            preview_html = render(&DocumentPreview {
+                company_name,
+                doc_title: state.heading(),
+                customer_name,
+                customer_code,
+                reference: text(&record.facts, "reference").to_owned(),
+                price_on: format_date(state, text(&record.facts, "price_on")),
+                valid_until: format_date(state, text(&record.facts, "valid_until")),
+                currency: text(&record.facts, "currency_code").to_owned(),
+                lines,
+                subtotal: format_money(text(&record.facts, "subtotal")),
+                tax_total: format_money(text(&record.facts, "tax_total")),
+                grand_total: format_money(text(&record.facts, "total")),
+                close_event: "close_preview".into(),
+            })?;
+        } else {
+            header_actions.push(&render(&Button {
+                id: "commerce-preview",
+                event: "open_preview",
+                body: Html::text("Preview"),
+                ..Button::default()
+            })?);
+        }
+        header_actions.push(&render(&BackLink {
+            id: "commerce-back",
+            href: path_for_kind(state.kind),
+            title: back_title,
+            ..BackLink::default()
+        })?);
+    }
+
     render(&View {
         variant: if state.id.is_some() {
             PageVariant::Detail
@@ -440,6 +643,9 @@ pub(super) fn render_view(state: &DocState) -> Result<Html> {
             _ => "order_transition",
         },
         heading: state.heading(),
+        header_actions,
+        previewing: state.previewing,
+        preview_html,
         kind: state.kind,
         delivery_link: state
             .record
@@ -450,7 +656,6 @@ pub(super) fn render_view(state: &DocState) -> Result<Html> {
         return_link,
         source_loaded: state.source.is_some(),
         record_id: state.id.map(|id| id.to_string()).unwrap_or_default(),
-        back: path_for_kind(state.kind),
         is_detail: state.id.is_some(),
         manage: state.manage,
         editing: state.editing,
@@ -542,12 +747,14 @@ struct View<'a> {
     create_event: &'a str,
     status_event: &'a str,
     heading: String,
+    header_actions: Html,
+    previewing: bool,
+    preview_html: Html,
     kind: &'a str,
     record_id: String,
     delivery_link: String,
     return_link: String,
     source_loaded: bool,
-    back: &'a str,
     is_detail: bool,
     manage: bool,
     editing: bool,

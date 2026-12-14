@@ -6,10 +6,11 @@
 {% call feedback::flash_group(messages=flash) %}{% endcall %}
 {% call ui::page(id="commerce-sales", variant=variant) %}
 {% if is_detail %}{% call workspace::announce(kind="commerce/sales",record_id=record_id) %}{% endcall %}{% endif %}
-{% call ui::header() %}{{ heading }}{% endcall %}
-{% if is_detail %}
-{% call ui::back_link(href=back) %}{% endcall %}
-{% if kind == "delivery" %}{% let pdf_url = "/commerce/delivery-orders/{}/pdf"|format(record_id) %}{% call ui::action_link(id="delivery-print",icon="",title="Print delivery order",href=pdf_url) %}Print delivery order{% endcall %}{% endif %}
+{% call ui::header(actions=header_actions) %}{{ heading }}{% endcall %}
+{% if is_detail && previewing %}
+{{ preview_html }}
+{% elif is_detail %}
+{% if kind == "delivery" %}{% let pdf_url = "/commerce/delivery-orders/{}/pdf"|format(record_id) %}{% call ui::action_link(id="delivery-print",icon="",title="Download PDF",href=pdf_url) %}Download PDF{% endcall %}{% endif %}
 {% if manage && !delivery_link.is_empty() %}{% call ui::action_link(id="order-delivery",icon="",title="Create a delivery order",href=delivery_link) %}+ Delivery order{% endcall %}{% endif %}
 {% if manage && !return_link.is_empty() %}{% call ui::action_link(id="order-return",icon="",title="Create a sales return",href=return_link) %}+ Sales return{% endcall %}{% endif %}
 {{ header_panels }}
@@ -22,7 +23,7 @@
 {% endif %}
 {% call ui::card(id="commerce-lines",title="Lines") %}
 {{ body }}
-{% if can_edit_draft_lines && !editing_line %}
+{% if can_edit_draft_lines && !editing_line && kind != "quotation" && kind != "order" %}
 {% call ui::button(id="add-draft-line",event="add_draft_line",button_type="button") %}+ Line{% endcall %}
 {% endif %}
 {% if editing_line %}
