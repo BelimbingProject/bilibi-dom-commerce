@@ -98,6 +98,7 @@ impl Prepared {
         json!({
             "company_id": self.company,
             "kind": self.kind,
+            "number": (!self.code.is_empty()).then_some(self.code.as_str()),
             "code": self.code,
             "before": self.old.as_ref().map(Record::snapshot),
             "facts": self.facts,

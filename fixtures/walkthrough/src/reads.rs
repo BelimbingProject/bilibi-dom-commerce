@@ -67,10 +67,15 @@ pub(crate) async fn run(
     }
     let created = write(db, plans, manager, "commerce.sales.quotation.create", input).await?;
     let id = created["id"].as_i64().ok_or(Error::Invalid)?;
+    let number = created["number"].as_str().ok_or(Error::Invalid)?.to_owned();
     let code = created["record"]["code"]
         .as_str()
         .ok_or(Error::Invalid)?
         .to_owned();
+    check(
+        number == code && created["record"]["number"].as_str() == Some(code.as_str()),
+        "quotation create returns matching top-level number and record number/code",
+    )?;
     let page = sales.get(db, manager, COMPANY, "quotation", id).await?;
 
     let got = registry
@@ -88,13 +93,14 @@ pub(crate) async fn run(
     let record = &got["result"];
     check(
         record["id"].as_i64() == Some(page.id)
+            && record["number"].as_str() == Some(page.code.as_str())
             && record["revision"].as_i64() == Some(page.revision)
             && record["status"].as_str() == Some(page.status.as_str())
             && record["code"].as_str() == Some(page.code.as_str())
             && record["company_id"].as_i64() == Some(COMPANY)
             && record["facts"] == page.facts
             && record["url"].as_str() == Some(&format!("/commerce/quotations/{id}")),
-        "quotation get matches the page record, including lines, totals and contact",
+        "quotation get matches the page record, including number, lines, totals and contact",
     )?;
     check(
         record["facts"]["lines"][0]["description"] == "Readable Widget"
