@@ -1,8 +1,7 @@
-//! Which companies a sales page may read. A missing desk is not company 0.
-//! The set is the companies `authorize_work_target` accepts for this person:
-//! the grant, a desk, the company's sign-in policy and the fence.
+//! Which companies a sales page may read. A missing company is not company 0.
+//! The set is `work_companies`: operating companies where this person holds
+//! the key. The tenant and the role decide it. A trading partner is left out.
 use bilibi_database::{Error, Result};
-use bilibi_party_ids::OrganisationId;
 use bilibi_tenancy::Scope;
 use tokio_postgres::GenericClient;
 
@@ -12,49 +11,26 @@ pub(crate) struct Company {
     pub name: String,
 }
 
-/// The live companies in the tenant where `scope` holds `key` and can work.
-/// Ids are always positive. An empty result means the page shows no rows.
-/// A company the work-target check refuses is left out, including one this
-/// person does not work in.
+/// Operating companies where `scope` holds `key`, in name order. Ids are
+/// always positive. An empty result means the page shows no rows. This is
+/// the set `work_companies` returns for that key.
 pub(crate) async fn allowed(
     client: &(impl GenericClient + Sync),
     scope: &Scope,
     key: &str,
 ) -> Result<Vec<Company>> {
-    let rows = client
-        .query(
-            "SELECT id, name FROM companies WHERE tenant_id=$1 AND deleted_at IS NULL AND id > 0 ORDER BY name, id",
-            &[&scope.tenant()],
-        )
-        .await?;
-    let ids: Vec<i64> = rows
-        .iter()
-        .map(|row| row.get(0))
-        .filter(|id: &i64| *id > 0)
-        .collect();
-    if ids.is_empty() {
-        return Ok(Vec::new());
-    }
-    let mut held = Vec::new();
-    for id in ids {
-        if holds_key(client, scope, id, key).await? {
-            held.push(id);
-        }
-    }
-    let mut visible = Vec::new();
-    for row in rows {
-        let id: i64 = row.get(0);
-        if id < 1 || !held.contains(&id) {
-            continue;
-        }
-        let company = OrganisationId::new(id).map_err(|_| Error::NotFound)?;
-        if bilibi_tenancy::reaches_work_company(client, scope, company).await? {
-            visible.push(Company {
+    let mut visible: Vec<Company> = bilibi_company::work_companies(client, scope, &[key])
+        .await?
+        .into_iter()
+        .filter_map(|company| {
+            let id = company.id.get();
+            (id > 0).then_some(Company {
                 id,
-                name: row.get(1),
-            });
-        }
-    }
+                name: company.name,
+            })
+        })
+        .collect();
+    visible.sort_by(|a, b| a.name.cmp(&b.name).then(a.id.cmp(&b.id)));
     Ok(visible)
 }
 

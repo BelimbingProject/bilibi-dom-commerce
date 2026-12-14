@@ -1,5 +1,4 @@
-//! Read operations use the work-target check. The sales pages list only
-//! companies that check accepts, and a company outside it is refused.
+//! Read operations and the sales pages agree on which companies are visible.
 use crate::{check, write, COMPANY, TENANT};
 use bilibi_agent_api::{plans::Plans, Error as AgentError, Registry};
 use bilibi_commerce_sales::Sales;
@@ -143,8 +142,8 @@ pub(crate) async fn run(
         "quotation list returns the same rows as the page for that company",
     )?;
 
-    // A company in this tenant where the manager has the grant but no desk.
-    // The pages used to list its documents; the work-target check refuses it.
+    // An operating company with no desk for this person. The tenant and the
+    // role still decide it, so the page and the read both return its rows.
     let second: i64 = checking
         .query_one(
             "SELECT id FROM companies WHERE tenant_id=$1 AND id<>$2 AND deleted_at IS NULL ORDER BY id LIMIT 1",
@@ -161,7 +160,7 @@ pub(crate) async fn run(
         .is_some();
     check(
         !has_desk,
-        "the other company is one this person does not work in",
+        "the other operating company has no desk for this person",
     )?;
     let second_id: i64 = checking
         .query_one(
@@ -170,10 +169,25 @@ pub(crate) async fn run(
         )
         .await?
         .get(0);
+    let partner: i64 = checking
+        .query_one(
+            "SELECT id FROM companies WHERE tenant_id=$1 AND id<>$2 AND id<>$3 AND deleted_at IS NULL ORDER BY id DESC LIMIT 1",
+            &[&TENANT, &COMPANY, &second],
+        )
+        .await?
+        .get(0);
+    checking
+        .execute(
+            "INSERT INTO company_relationships(tenant_id,source_organisation_id,target_organisation_id,role_id) SELECT $1,$2,$3,id FROM company_relationship_roles WHERE tenant_id=$1 AND code='customer'",
+            &[&TENANT, &COMPANY, &partner],
+        )
+        .await?;
     let page_companies = sales.page_companies(db, manager).await?;
     check(
-        page_companies.contains(&COMPANY) && !page_companies.contains(&second),
-        "the sales pages list the desk company and not the company without a desk",
+        page_companies.contains(&COMPANY)
+            && page_companies.contains(&second)
+            && !page_companies.contains(&partner),
+        "the sales pages list both operating companies and leave out the trading partner",
     )?;
     let page_second = sales
         .list(
@@ -186,16 +200,7 @@ pub(crate) async fn run(
             100,
             0,
         )
-        .await;
-    let detail = format!("{page_second:?}");
-    let page_refused = matches!(page_second, Err(Error::Forbidden));
-    if !page_refused {
-        println!("FAILED: page list of a company without a desk: {detail}");
-    }
-    check(
-        page_refused,
-        "the page does not list documents for a company the work-target check refuses",
-    )?;
+        .await?;
     let other_company = registry
         .read(
             db,
@@ -203,17 +208,52 @@ pub(crate) async fn run(
             "commerce.sales.quotation.list",
             &json!({"company_id": second, "search": "readproofco", "page_size": 100}),
         )
+        .await
+        .map_err(|error| {
+            println!("FAILED: list of the other operating company: {error:?}");
+            Error::Invalid
+        })?;
+    let agent_second: Vec<i64> = other_company["result"]["items"]
+        .as_array()
+        .ok_or(Error::Invalid)?
+        .iter()
+        .filter_map(|row| row["id"].as_i64())
+        .collect();
+    let page_second_ids: Vec<i64> = page_second.iter().map(|row| row.id).collect();
+    check(
+        agent_second == page_second_ids && agent_second.contains(&second_id),
+        "the read of a company with no desk matches the page",
+    )?;
+    let partner_page = sales
+        .list(db, manager, &[partner], "quotation", "", "", 100, 0)
+        .await;
+    let partner_detail = format!("{partner_page:?}");
+    let partner_refused = matches!(partner_page, Err(Error::Forbidden));
+    if !partner_refused {
+        println!("FAILED: page list of a trading partner: {partner_detail}");
+    }
+    check(
+        partner_refused,
+        "the page does not list documents for a trading partner",
+    )?;
+    let partner_read = registry
+        .read(
+            db,
+            manager,
+            "commerce.sales.quotation.list",
+            &json!({"company_id": partner, "page_size": 100}),
+        )
         .await;
     check(
-        outcome(&other_company) == "forbidden",
-        "a read of a company this person does not work in is refused",
+        outcome(&partner_read) == "forbidden",
+        "a read of a trading partner is refused",
     )?;
     let own_rows = sales
         .list(db, manager, &[COMPANY], "quotation", "", "", 100, 0)
         .await?;
     check(
         own_rows.iter().all(|row| row.id != second_id),
-        "the desk company's page list has none of the other company's rows",
+        "this company's page list has none of the other company's rows",
     )?;
     let crossed = registry
         .read(

@@ -151,7 +151,7 @@ impl Sales {
         Ok(listed.into_iter().map(|company| company.id).collect())
     }
 }
-/// Writes still prove a desk through Core Company. Company 0 is not a desk.
+/// Writes prove the work company through Core Company. Company 0 is never one.
 /// A customer company the caller can already see is named on `company_id`.
 /// Any other refusal is unchanged.
 pub(crate) async fn authorize(
