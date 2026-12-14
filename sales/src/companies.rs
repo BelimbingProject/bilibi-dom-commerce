@@ -1,5 +1,8 @@
 //! Which companies a sales page may read. A missing desk is not company 0.
+//! The set is the companies `authorize_work_target` accepts for this person:
+//! the grant, a desk, the company's sign-in policy and the fence.
 use bilibi_database::{Error, Result};
+use bilibi_party_ids::OrganisationId;
 use bilibi_tenancy::Scope;
 use tokio_postgres::GenericClient;
 
@@ -9,8 +12,10 @@ pub(crate) struct Company {
     pub name: String,
 }
 
-/// The live companies in the tenant where `scope` holds `key`. Ids are
-/// always positive. An empty result means the page shows no rows.
+/// The live companies in the tenant where `scope` holds `key` and can work.
+/// Ids are always positive. An empty result means the page shows no rows.
+/// A company the work-target check refuses is left out, including one this
+/// person does not work in.
 pub(crate) async fn allowed(
     client: &(impl GenericClient + Sync),
     scope: &Scope,
@@ -36,20 +41,21 @@ pub(crate) async fn allowed(
             held.push(id);
         }
     }
-    Ok(rows
-        .into_iter()
-        .filter_map(|row| {
-            let id: i64 = row.get(0);
-            if id > 0 && held.contains(&id) {
-                Some(Company {
-                    id,
-                    name: row.get(1),
-                })
-            } else {
-                None
-            }
-        })
-        .collect())
+    let mut visible = Vec::new();
+    for row in rows {
+        let id: i64 = row.get(0);
+        if id < 1 || !held.contains(&id) {
+            continue;
+        }
+        let company = OrganisationId::new(id).map_err(|_| Error::NotFound)?;
+        if bilibi_tenancy::reaches_work_company(client, scope, company).await? {
+            visible.push(Company {
+                id,
+                name: row.get(1),
+            });
+        }
+    }
+    Ok(visible)
 }
 
 /// `company` is one of `allowed`. Company 0 is never a grant.

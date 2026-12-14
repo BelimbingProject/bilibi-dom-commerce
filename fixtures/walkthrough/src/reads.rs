@@ -1,5 +1,5 @@
-//! Read operations return the same documents the sales pages list, and refuse
-//! every other company and tenant.
+//! Read operations use the work-target check. The sales pages list only
+//! companies that check accepts, and a company outside it is refused.
 use crate::{check, write, COMPANY, TENANT};
 use bilibi_agent_api::{plans::Plans, Error as AgentError, Registry};
 use bilibi_commerce_sales::Sales;
@@ -143,7 +143,8 @@ pub(crate) async fn run(
         "quotation list returns the same rows as the page for that company",
     )?;
 
-    // A second company the same person can open on the page stays separate.
+    // A company in this tenant where the manager has the grant but no desk.
+    // The pages used to list its documents; the work-target check refuses it.
     let second: i64 = checking
         .query_one(
             "SELECT id FROM companies WHERE tenant_id=$1 AND id<>$2 AND deleted_at IS NULL ORDER BY id LIMIT 1",
@@ -151,6 +152,17 @@ pub(crate) async fn run(
         )
         .await?
         .get(0);
+    let has_desk: bool = checking
+        .query_opt(
+            "SELECT 1 FROM user_desks d JOIN users u ON u.tenant_id=d.tenant_id AND u.person_id=d.person_id WHERE d.tenant_id=$1 AND u.id=$2 AND d.company_id=$3",
+            &[&TENANT, &manager.user(), &second],
+        )
+        .await?
+        .is_some();
+    check(
+        !has_desk,
+        "the other company is one this person does not work in",
+    )?;
     let second_id: i64 = checking
         .query_one(
             "INSERT INTO commerce_sales_documents(tenant_id,company_id,kind,number,status,facts) VALUES($1,$2,'quotation',9001,'draft',$3::jsonb) RETURNING id",
@@ -158,18 +170,11 @@ pub(crate) async fn run(
         )
         .await?
         .get(0);
-    let other_company = registry
-        .read(
-            db,
-            manager,
-            "commerce.sales.quotation.list",
-            &json!({"company_id": second, "search": "readproofco", "page_size": 100}),
-        )
-        .await
-        .map_err(|error| {
-            println!("FAILED: list of another page company: {error:?}");
-            Error::Invalid
-        })?;
+    let page_companies = sales.page_companies(db, manager).await?;
+    check(
+        page_companies.contains(&COMPANY) && !page_companies.contains(&second),
+        "the sales pages list the desk company and not the company without a desk",
+    )?;
     let page_second = sales
         .list(
             db,
@@ -181,20 +186,34 @@ pub(crate) async fn run(
             100,
             0,
         )
-        .await?;
-    let only_second = other_company["result"]["items"]
-        .as_array()
-        .is_some_and(|items| {
-            items
-                .iter()
-                .all(|row| row["company_id"].as_i64() == Some(second))
-                && items.iter().all(|row| row["id"].as_i64() != Some(id))
-        });
+        .await;
+    let detail = format!("{page_second:?}");
+    let page_refused = matches!(page_second, Err(Error::Forbidden));
+    if !page_refused {
+        println!("FAILED: page list of a company without a desk: {detail}");
+    }
     check(
-        other_company["result"]["total"].as_i64() == Some(page_second.len() as i64)
-            && only_second
-            && page_second.iter().any(|row| row.id == second_id),
-        "another issuing company returns only that company's rows, matching the page",
+        page_refused,
+        "the page does not list documents for a company the work-target check refuses",
+    )?;
+    let other_company = registry
+        .read(
+            db,
+            manager,
+            "commerce.sales.quotation.list",
+            &json!({"company_id": second, "search": "readproofco", "page_size": 100}),
+        )
+        .await;
+    check(
+        outcome(&other_company) == "forbidden",
+        "a read of a company this person does not work in is refused",
+    )?;
+    let own_rows = sales
+        .list(db, manager, &[COMPANY], "quotation", "", "", 100, 0)
+        .await?;
+    check(
+        own_rows.iter().all(|row| row.id != second_id),
+        "the desk company's page list has none of the other company's rows",
     )?;
     let crossed = registry
         .read(

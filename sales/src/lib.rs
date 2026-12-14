@@ -93,7 +93,7 @@ impl Sales {
             return Ok(Vec::new());
         }
         for company in companies {
-            companies::holds(&**client, scope, *company, VIEW).await?;
+            bilibi_company::authorize_work_target(&**client, scope, *company, VIEW).await?;
         }
         store::list(
             &**client,
@@ -115,8 +115,11 @@ impl Sales {
         kind: &str,
         id: i64,
     ) -> Result<Record> {
+        if company < 1 {
+            return Err(Error::NotFound);
+        }
         let client = db.get().await?;
-        companies::holds(&**client, scope, company, VIEW).await?;
+        bilibi_company::authorize_work_target(&**client, scope, company, VIEW).await?;
         let mut record = store::get(&**client, scope.tenant(), company, kind, id)
             .await?
             .ok_or(Error::NotFound)?;
@@ -133,9 +136,19 @@ impl Sales {
         company: i64,
         id: i64,
     ) -> Result<Vec<Value>> {
+        if company < 1 {
+            return Err(Error::NotFound);
+        }
         let client = db.get().await?;
-        companies::holds(&**client, scope, company, VIEW).await?;
+        bilibi_company::authorize_work_target(&**client, scope, company, VIEW).await?;
         store::history(&**client, scope.tenant(), company, id).await
+    }
+
+    /// Companies the sales pages list for `scope`: document, price and terms.
+    pub async fn page_companies(&self, db: &Db, scope: &Scope) -> Result<Vec<i64>> {
+        let client = db.get().await?;
+        let listed = companies::allowed(&**client, scope, VIEW).await?;
+        Ok(listed.into_iter().map(|company| company.id).collect())
     }
 }
 /// Writes still prove a desk through Core Company. Company 0 is not a desk.
