@@ -47,7 +47,12 @@ impl ReadHandler for DocumentRead {
     ) -> OperationFuture<'a> {
         Box::pin(async move {
             let company = integer(v, "company_id")?;
-            crate::authorize(c, s, company, VIEW).await?;
+            // The page proves the work company. A write adds the issuing-company
+            // sentence; a read stays on the same refusal as the page.
+            if company < 1 {
+                return Err(Error::NotFound);
+            }
+            bilibi_company::authorize_work_target(c, s, company, VIEW).await?;
             match self.action {
                 "list" => {
                     let search = text(v, "search");
