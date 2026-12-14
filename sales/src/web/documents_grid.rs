@@ -1,0 +1,221 @@
+//! Worksheet rendering and `save_grid_lines` handling for draft quotations and sales orders.
+use super::{contract_error_message, documents::DocState, render};
+use crate::{contributions::PAGES, prepare::text, Record};
+use bilibi_agent_api::page::Call;
+use bilibi_database::{Db, Error, Result};
+use bilibi_tenancy::Scope;
+use bilibi_ui::{Html, StatusKind, Worksheet, WorksheetColumn, WorksheetRow, WorksheetSummaryRow};
+use serde_json::{json, Value};
+
+const META_PRODUCT_ID: &str = "product_id";
+const META_PRODUCT_DESCRIPTION: &str = "product_description";
+
+pub(super) fn render_lines_worksheet(
+    record: &Record,
+    lines: &[Value],
+    can_edit: bool,
+) -> Result<Html> {
+    let columns = vec![
+        WorksheetColumn::text("description", "Description")
+            .width("min-w-56")
+            .placeholder("Type item or paste rows from Excel…")
+            .multiline(),
+        WorksheetColumn::number("quantity", "Qty")
+            .width("w-24")
+            .default_value("1"),
+        WorksheetColumn::text("unit", "Unit")
+            .width("w-24")
+            .placeholder("unit")
+            .default_value("unit"),
+        WorksheetColumn::number("unit_price", "Unit price")
+            .width("w-28")
+            .default_value("0.00"),
+        WorksheetColumn::text("tax_code", "Tax code")
+            .width("w-24")
+            .placeholder("NONE")
+            .default_value("NONE"),
+        WorksheetColumn::number("tax_rate", "Tax %")
+            .width("w-20")
+            .default_value("0"),
+        WorksheetColumn::computed("tax_total", "Tax", "quantity * unit_price * tax_rate / 100")
+            .width("w-24"),
+        WorksheetColumn::computed(
+            "total",
+            "Total",
+            "quantity * unit_price * (1 + tax_rate / 100)",
+        )
+        .width("w-28"),
+    ];
+    let rows = lines
+        .iter()
+        .map(|l| {
+            let description = text(l, "description");
+            let mut row = WorksheetRow::new()
+                .cell("description", description)
+                .cell("quantity", text(l, "quantity"))
+                .cell("unit", text(l, "unit"))
+                .cell("unit_price", text(l, "unit_price"))
+                .cell("tax_code", text(l, "tax_code"))
+                .cell("tax_rate", text(l, "tax_rate"))
+                .cell("tax_total", text(l, "tax_total"))
+                .cell("total", text(l, "total"));
+            if let Some(pid) = l["product_id"].as_i64().filter(|id| *id > 0) {
+                row = row
+                    .meta(META_PRODUCT_ID, pid.to_string())
+                    .meta(META_PRODUCT_DESCRIPTION, description);
+            }
+            row
+        })
+        .collect();
+    let summary = vec![
+        WorksheetSummaryRow::new(
+            "subtotal",
+            "Subtotal",
+            text(&record.facts, "subtotal"),
+            "quantity * unit_price",
+        ),
+        WorksheetSummaryRow::new(
+            "tax_total",
+            "Tax",
+            text(&record.facts, "tax_total"),
+            "tax_total",
+        ),
+        WorksheetSummaryRow::new("total", "Total", text(&record.facts, "total"), "total")
+            .emphasize(),
+    ];
+    let grid = Worksheet::new("document-lines", "save_grid_lines", columns, rows)
+        .summary(summary)
+        .currency(text(&record.facts, "currency_code"))
+        .readonly(!can_edit);
+    render(&grid)
+}
+
+/// Whether a submitted worksheet row still refers to the product recorded in
+/// `_meta.product_description`.
+///
+/// Pasting or retyping a different item over an existing row leaves the DOM
+/// row's `data-row-meta` attached. Keep `product_id` while the first line of
+/// `description` matches the linked description (so edits to quantity, price,
+/// unit, tax, or multiline notes below the item name keep the product link),
+/// and unlink `product_id` when the item name itself is replaced or cleared.
+fn preserves_product_link(description: &str, original_description: Option<&str>) -> bool {
+    let first_line = description.lines().next().map(str::trim).unwrap_or("");
+    if first_line.is_empty() {
+        return false;
+    }
+    match original_description
+        .and_then(|s| s.lines().next())
+        .map(str::trim)
+    {
+        Some(orig) if !orig.is_empty() => first_line == orig,
+        _ => true,
+    }
+}
+
+fn row_product_id(row: &Value, description: &str) -> Option<i64> {
+    let meta = row.get("_meta").and_then(Value::as_object)?;
+    let raw = meta.get(META_PRODUCT_ID)?;
+    if raw.is_null() || raw.as_str().is_some_and(|s| s.trim().is_empty()) {
+        return None;
+    }
+    let original_description = meta
+        .get(META_PRODUCT_DESCRIPTION)
+        .and_then(Value::as_str)
+        .map(str::trim)
+        .filter(|s| !s.is_empty());
+    if !preserves_product_link(description, original_description) {
+        return None;
+    }
+    // Forward malformed or non-positive `_meta.product_id` as 0 so the update
+    // contract rejects tampered metadata rather than silently dropping it.
+    Some(
+        raw.as_str()
+            .and_then(|s| s.trim().parse::<i64>().ok())
+            .filter(|id| *id > 0)
+            .unwrap_or(0),
+    )
+}
+
+fn parse_grid_lines(raw_rows: &str) -> Result<Vec<Value>> {
+    let parsed: Vec<Value> = serde_json::from_str(raw_rows).map_err(|_| Error::Invalid)?;
+    Ok(parsed
+        .into_iter()
+        .filter(|row| {
+            !text(row, "description").trim().is_empty()
+                || !text(row, "unit_price").trim().is_empty()
+        })
+        .map(|row| {
+            let description = text(&row, "description").trim();
+            let qty = text(&row, "quantity").trim();
+            let unit = text(&row, "unit").trim();
+            let price = text(&row, "unit_price").trim();
+            let tax_code = text(&row, "tax_code").trim();
+            let tax_rate = text(&row, "tax_rate").trim();
+            let mut line = json!({
+                "description": description,
+                "quantity": if qty.is_empty() { "1" } else { qty },
+                "unit": if unit.is_empty() { "unit" } else { unit },
+                "unit_price": if price.is_empty() { "0.00" } else { price },
+                "tax_code": if tax_code.is_empty() { "NONE" } else { tax_code },
+                "tax_rate": if tax_rate.is_empty() { "0" } else { tax_rate },
+            });
+            if let Some(product_id) = row_product_id(&row, description) {
+                line["product_id"] = json!(product_id);
+            }
+            line
+        })
+        .collect())
+}
+
+impl DocState {
+    pub(super) async fn save_grid_lines(
+        &mut self,
+        db: &mut Db,
+        scope: &Scope,
+        credential: &str,
+        v: &Value,
+    ) -> Result<()> {
+        let Some(record) = self.record.clone() else {
+            return Ok(());
+        };
+        if record.status != "draft" || !matches!(self.kind, "quotation" | "order") {
+            return Ok(());
+        }
+        let lines = parse_grid_lines(text(v, "rows"))?;
+        let contract = if self.kind == "quotation" {
+            "commerce.sales.quotation.update"
+        } else {
+            "commerce.sales.order.update"
+        };
+        let call = Call {
+            scope,
+            credential,
+            service: PAGES,
+            event: "save_grid_lines",
+            contract,
+        };
+        let input = json!({
+            "company_id": record.company_id,
+            "id": record.id,
+            "revision": record.revision,
+            "lines": lines,
+        });
+        match self.contracts.submit(db, &call, input).await {
+            Ok(_) => {
+                self.flash = None;
+                self.line_errors.clear();
+            }
+            Err(bilibi_agent_api::Error::InvalidInput(fields)) => {
+                self.line_errors = fields;
+                self.flash = Some((
+                    StatusKind::Error,
+                    "Some line values could not be saved. Check the grid values.".into(),
+                ));
+            }
+            Err(e) => {
+                self.flash = Some((StatusKind::Error, contract_error_message(&e)));
+            }
+        }
+        Ok(())
+    }
+}

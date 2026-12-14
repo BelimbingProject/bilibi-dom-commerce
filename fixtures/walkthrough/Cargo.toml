@@ -23,6 +23,7 @@ bilibi-module-registry.workspace = true
 bilibi-person.workspace = true
 bilibi-ports.workspace = true
 bilibi-tenancy.workspace = true
+bilibi-ui.workspace = true
 bilibi-user.workspace = true
 bilibi-walkthrough-fixture = { path = "../../../../../fixtures/walkthrough" }
 bilibi-web.workspace = true

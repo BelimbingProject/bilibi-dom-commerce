@@ -116,82 +116,11 @@ pub(super) fn render_view(state: &DocState) -> Result<Html> {
             if matches!(state.kind, "quotation" | "order")
                 && (can_edit_draft_lines || state.kind == "quotation")
             {
-                let columns = vec![
-                    WorksheetColumn::text("description", "Description")
-                        .width("min-w-56")
-                        .placeholder("Type item or paste rows from Excel…")
-                        .multiline(),
-                    WorksheetColumn::number("quantity", "Qty")
-                        .width("w-24")
-                        .default_value("1"),
-                    WorksheetColumn::text("unit", "Unit")
-                        .width("w-24")
-                        .placeholder("unit")
-                        .default_value("unit"),
-                    WorksheetColumn::number("unit_price", "Unit price")
-                        .width("w-28")
-                        .default_value("0.00"),
-                    WorksheetColumn::text("tax_code", "Tax code")
-                        .width("w-24")
-                        .placeholder("NONE")
-                        .default_value("NONE"),
-                    WorksheetColumn::number("tax_rate", "Tax %")
-                        .width("w-20")
-                        .default_value("0"),
-                    WorksheetColumn::computed(
-                        "tax_total",
-                        "Tax",
-                        "quantity * unit_price * tax_rate / 100",
-                    )
-                    .width("w-24"),
-                    WorksheetColumn::computed(
-                        "total",
-                        "Total",
-                        "quantity * unit_price * (1 + tax_rate / 100)",
-                    )
-                    .width("w-28"),
-                ];
-                let rows = lines
-                    .iter()
-                    .map(|l| {
-                        WorksheetRow::new()
-                            .cell("description", text(l, "description"))
-                            .cell("quantity", text(l, "quantity"))
-                            .cell("unit", text(l, "unit"))
-                            .cell("unit_price", text(l, "unit_price"))
-                            .cell("tax_code", text(l, "tax_code"))
-                            .cell("tax_rate", text(l, "tax_rate"))
-                            .cell("tax_total", text(l, "tax_total"))
-                            .cell("total", text(l, "total"))
-                    })
-                    .collect();
-                let summary = vec![
-                    WorksheetSummaryRow::new(
-                        "subtotal",
-                        "Subtotal",
-                        text(&record.facts, "subtotal"),
-                        "quantity * unit_price",
-                    ),
-                    WorksheetSummaryRow::new(
-                        "tax_total",
-                        "Tax",
-                        text(&record.facts, "tax_total"),
-                        "tax_total",
-                    ),
-                    WorksheetSummaryRow::new(
-                        "total",
-                        "Total",
-                        text(&record.facts, "total"),
-                        "total",
-                    )
-                    .emphasize(),
-                ];
-                let grid = Worksheet::new("document-lines", "save_grid_lines", columns, rows)
-                    .summary(summary)
-                    .currency(text(&record.facts, "currency_code"))
-                    .readonly(!can_edit_draft_lines)
-                    .min_rows(1);
-                body = render(&grid)?;
+                body = super::documents_grid::render_lines_worksheet(
+                    record,
+                    lines,
+                    can_edit_draft_lines,
+                )?;
             } else {
                 let columns = if state.kind == "delivery" {
                     vec![

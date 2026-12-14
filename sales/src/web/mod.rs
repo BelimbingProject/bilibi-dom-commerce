@@ -21,6 +21,7 @@ mod custom_ui;
 mod documents;
 mod documents_actions;
 mod documents_facts;
+mod documents_grid;
 mod documents_inline;
 mod documents_view;
 mod drops;
