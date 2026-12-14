@@ -7,7 +7,7 @@ use crate::{
 };
 use bilibi_agent_api::{
     Channels, Definitions, Error, Guide, Handler, Operation, OperationClient, OperationFuture,
-    ReadHandler, Result, DEFINITIONS,
+    ReadHandler, DEFINITIONS,
 };
 use bilibi_module_registry::{Contribution, Provenance};
 use bilibi_tenancy::Scope;
