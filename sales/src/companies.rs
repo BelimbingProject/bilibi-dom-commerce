@@ -1,4 +1,6 @@
-//! Which companies a sales page may read. A missing desk is not company 0.
+//! Which companies a sales page may read. A missing company is not company 0.
+//! The set is `work_companies`: operating companies where this person holds
+//! the key. The tenant and the role decide it. A trading partner is left out.
 use bilibi_database::{Error, Result};
 use bilibi_tenancy::Scope;
 use tokio_postgres::GenericClient;
@@ -9,47 +11,27 @@ pub(crate) struct Company {
     pub name: String,
 }
 
-/// The live companies in the tenant where `scope` holds `key`. Ids are
-/// always positive. An empty result means the page shows no rows.
+/// Operating companies where `scope` holds `key`, in name order. Ids are
+/// always positive. An empty result means the page shows no rows. This is
+/// the set `work_companies` returns for that key.
 pub(crate) async fn allowed(
     client: &(impl GenericClient + Sync),
     scope: &Scope,
     key: &str,
 ) -> Result<Vec<Company>> {
-    let rows = client
-        .query(
-            "SELECT id, name FROM companies WHERE tenant_id=$1 AND deleted_at IS NULL AND id > 0 ORDER BY name, id",
-            &[&scope.tenant()],
-        )
-        .await?;
-    let ids: Vec<i64> = rows
-        .iter()
-        .map(|row| row.get(0))
-        .filter(|id: &i64| *id > 0)
-        .collect();
-    if ids.is_empty() {
-        return Ok(Vec::new());
-    }
-    let mut held = Vec::new();
-    for id in ids {
-        if holds_key(client, scope, id, key).await? {
-            held.push(id);
-        }
-    }
-    Ok(rows
+    let mut visible: Vec<Company> = bilibi_company::work_companies(client, scope, &[key])
+        .await?
         .into_iter()
-        .filter_map(|row| {
-            let id: i64 = row.get(0);
-            if id > 0 && held.contains(&id) {
-                Some(Company {
-                    id,
-                    name: row.get(1),
-                })
-            } else {
-                None
-            }
+        .filter_map(|company| {
+            let id = company.id.get();
+            (id > 0).then_some(Company {
+                id,
+                name: company.name,
+            })
         })
-        .collect())
+        .collect();
+    visible.sort_by(|a, b| a.name.cmp(&b.name).then(a.id.cmp(&b.id)));
+    Ok(visible)
 }
 
 /// `company` is one of `allowed`. Company 0 is never a grant.

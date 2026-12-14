@@ -1,5 +1,5 @@
 //! End-to-end walkthrough for Commerce `supply_chain/warehouse.packing_completed` v1 intake,
-//! and the quotation and sales order write ports.
+//! the quotation and sales order write ports, and the document read operations.
 //! Run against a fresh disposable database:
 //! `BILIBI_ENV=development DATABASE_URL=postgres://... cargo run -p bilibi-commerce-walkthrough`
 use bilibi_agent_api::plans::{PlanAuthority, PlanIdentity, PlannedOperation, Plans};
@@ -19,6 +19,7 @@ use tokio_postgres::Transaction;
 
 mod order_port;
 mod quotation_port;
+mod reads;
 
 bilibi_walkthrough_fixture::walkthrough_vocabulary!();
 bilibi_walkthrough_fixture::walkthrough_module_roles!();
@@ -932,6 +933,11 @@ pub async fn run(url: &str) -> Result<()> {
         "an update that omits lines keeps the stored tax code and rate",
     )?;
     order_port::run(db, &services, &checking, &plans, &manager, &outsider).await?;
+    let registry = services.get::<bilibi_agent_api::Registry>("base/agent_api.registry")?;
+    reads::run(
+        db, &registry, &plans, &sales, &checking, &auth, &manager, &outsider,
+    )
+    .await?;
 
     println!("ALL WALKTHROUGH CHECKS PASSED");
     Ok(())
