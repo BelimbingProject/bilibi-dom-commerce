@@ -316,11 +316,15 @@ pub(crate) async fn prepare(
         || action.ends_with("update")
         || action == "order.update_shipping"
     {
-        let old = store::get(c, scope.tenant(), co, kind, integer(v, "id")?)
-            .await?
-            .ok_or(Error::NotFound)?;
+        let old = if action.ends_with("transition") {
+            crate::plan_refs::resolve_document(c, scope.tenant(), co, kind, v).await?
+        } else {
+            store::get(c, scope.tenant(), co, kind, integer(v, "id")?)
+                .await?
+                .ok_or(Error::NotFound)?
+        };
         if integer(v, "revision")? != old.revision {
-            return Err(bilibi_database::Error::Conflict.into());
+            return Err(bilibi_agent_api::record_changed(old.revision));
         }
         p.code = old.code.clone();
         p.facts = old.facts.clone();

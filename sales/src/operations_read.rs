@@ -1,7 +1,7 @@
 //! Agent read operations and workflow guide for quotations, sales orders,
 //! delivery orders and sales returns.
 use crate::{
-    delivery,
+    delivery, plan_refs,
     prepare::{integer, text},
     returns, store, Record, MODULE, VIEW,
 };
@@ -84,15 +84,13 @@ impl ReadHandler for DocumentRead {
                     .into())
                 }
                 "get" => {
-                    let id = integer(v, "id")?;
-                    let mut record = store::get(c, s.tenant(), company, self.kind, id)
-                        .await?
-                        .ok_or(Error::NotFound)?;
+                    let mut record =
+                        plan_refs::resolve_document(c, s.tenant(), company, self.kind, v).await?;
                     if self.kind == "order" {
                         delivery::progress(c, s, company, &mut record).await?;
                         returns::progress(c, s, company, &mut record).await?;
                     }
-                    let history = store::history(c, s.tenant(), company, id).await?;
+                    let history = store::history(c, s.tenant(), company, record.id).await?;
                     let mut out = document_json(&record);
                     out["history"] = json!(history);
                     Ok(out.into())
@@ -122,10 +120,11 @@ fn list_schema(statuses: &[&str]) -> Value {
 fn get_schema() -> Value {
     json!({
         "type": "object",
-        "required": ["company_id", "id"],
+        "required": ["company_id"],
         "properties": {
             "company_id": {"type": "integer", "minimum": 1},
-            "id": {"type": "integer", "minimum": 1}
+            "id": {"type": "integer", "minimum": 1, "description": "Internal record ID (or pass number instead)."},
+            "number": {"type": "string", "maxLength": 32, "description": "User-facing document number (e.g. \"2\" or \"#2\") when id is omitted."}
         }
     })
 }
@@ -214,11 +213,13 @@ Lines are optional on a draft (0 to 100 lines): omit lines or pass [] to open an
 
 Emailing and printing a quotation: call commerce.sales.quotation.send_email with company_id and id (plus optional revision, to, subject and body) to queue an email to the customer with the rendered quotation PDF attached (from the customizable commerce.sales.quotation print layout, also downloadable at /commerce/quotations/{id}/pdf). When to is omitted, Commerce uses the quotation's linked contact email or falls back to the customer's email; when subject or body is omitted, Commerce renders the customizable commerce.sales.quotation_email wording template. Emailing a draft quotation automatically transitions it to sent; emailing an already-sent quotation resends it without failing a status transition. Both require at least one line and a valid_until date that has not passed.
 
-Manual status transitions: call commerce.sales.quotation.transition with company_id, id, current revision, and status (sent, accepted, rejected or expired; reason is required for rejected). Setting status to sent via quotation.transition ONLY updates the status manually (for example when you delivered the quotation outside Bilibi) and does NOT send an email—use commerce.sales.quotation.send_email to email the customer. Moving draft -> sent requires at least one line and a valid_until date that has not passed. An accepted quotation can be copied once into a sales order via commerce.sales.order.create with quotation_id or quotation_number (omit customer and lines). Direct draft sales orders also allow zero lines and require at least one line before draft -> confirmed.
+Manual status transitions: call commerce.sales.quotation.transition with company_id, id (or user-facing number such as \"2\" or \"#2\"), current revision, and status (sent, accepted, rejected or expired; reason is required for rejected). Setting status to sent via quotation.transition ONLY updates the status manually (for example when you delivered the quotation outside Bilibi) and does NOT send an email—use commerce.sales.quotation.send_email to email the customer. Moving draft -> sent requires at least one line and a valid_until date that has not passed. An accepted quotation can be copied once into a sales order via commerce.sales.order.create with quotation_id or quotation_number (omit customer and lines). Direct draft sales orders also allow zero lines and require at least one line before draft -> confirmed.
+
+Single-plan chaining with $ref: you can create, edit, and transition documents in one atomic plan using 1-based {\"$ref\": \"N.id\"} placeholders (where step 1 is index 0). For example: step 1 commerce.sales.quotation.create (revision starts at 1), step 2 commerce.sales.quotation.transition with id: {\"$ref\": \"1.id\"}, revision: 1, status: \"sent\" (advances revision to 2), step 3 commerce.sales.quotation.transition with id: {\"$ref\": \"1.id\"}, revision: 2, status: \"accepted\" (advances revision to 3), step 4 commerce.sales.order.create with quotation_id: {\"$ref\": \"1.id\"}, step 5 commerce.sales.order.transition with id: {\"$ref\": \"4.id\"}, revision: 1, status: \"confirmed\", step 6 commerce.sales.delivery.create with order_id: {\"$ref\": \"4.id\"}, step 7 commerce.sales.delivery.transition with id: {\"$ref\": \"6.id\"}, revision: 1, status: \"shipped\" (and optionally step 8 with revision: 2, status: \"delivered\"). Each mutating step (.update, .patch_lines, .update_shipping, .transition) increments that document's revision by 1; pass the expected revision for each step. Stale revisions return record_changed with current_revision.
 
 Quote-to-invoice flow: quotations cannot be converted straight into an invoice (neither pages nor operations offer a direct quote-to-invoice action). Follow the full order-to-invoice flow: quotation (draft -> sent -> accepted via commerce.sales.quotation.transition) -> sales order (draft -> confirmed via commerce.sales.order.create and commerce.sales.order.transition) -> delivery order (draft -> shipped -> delivered via commerce.sales.delivery.create and commerce.sales.delivery.transition) -> Finance invoice (via Finance receivables sales delivery invoice when Finance is mounted).
 
-Document numbers and reading back: quotation.create, order.create, delivery.create and return.create return both id (internal record ID for update, transition, get and $ref links) and number (user-facing document number for that kind and company, distinct from id because document kinds share one ID sequence), plus record. Use commerce.sales.quotation.list and commerce.sales.quotation.get (and the matching .list / .get operations for order, delivery and return) under commerce.sales.view. Each returned record includes id, number, code, revision, status, facts, and url for direct deep-linking.";
+Document numbers and reading back: quotation.create, quotation.duplicate, order.create, delivery.create and return.create return both id (internal record ID for update, transition, get and $ref links) and number (user-facing document number for that kind and company, distinct from id because document kinds share one ID sequence), plus record. Use commerce.sales.quotation.list and commerce.sales.quotation.get (and the matching .list / .get operations for order, delivery and return) under commerce.sales.view. Both .get and .transition accept either id or user-facing number (such as \"2\" or \"#2\", not both). Each returned record includes id, number, code, revision, status, facts, and url for direct deep-linking.";
 
 macro_rules! read_op {
     ($key:literal, $title:literal, $summary:literal, $keywords:expr, $schema:ident, $kind:literal, $action:literal) => {

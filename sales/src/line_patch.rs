@@ -1,8 +1,11 @@
 //! Single-line add, update and remove operations on draft quotations and sales
 //! orders without resending untouched lines.
-use crate::{catalog, operations::services, prepare, store, Record, MANAGE, MODULE};
+use crate::{
+    catalog, operations::services, plan_refs, prepare, records, store, Record, MANAGE, MODULE,
+};
 use bilibi_agent_api::{
-    Channels, Error, Handler, Operation, OperationClient, OperationFuture, Result, WriteHandler,
+    Channels, Error, Handler, Operation, OperationClient, OperationFuture, PlanReferences, Result,
+    WriteHandler,
 };
 use bilibi_database::MutationTransaction;
 use bilibi_tenancy::Scope;
@@ -259,6 +262,115 @@ fn apply_patch_changes(existing: &[Value], raw_changes: &[Value]) -> Result<Vec<
     Ok(merged)
 }
 
+pub(crate) fn validate_changes_shape(raw_changes: &[Value]) -> Result<()> {
+    if raw_changes.is_empty() {
+        return Err(bilibi_agent_api::invalid(
+            "changes",
+            "Provide at least one line change.",
+        ));
+    }
+    if raw_changes.len() > 100 {
+        return Err(bilibi_agent_api::invalid(
+            "changes",
+            "Provide up to 100 line changes.",
+        ));
+    }
+    let mut seen = std::collections::BTreeSet::new();
+    for item in raw_changes {
+        let Some(obj) = item.as_object() else {
+            return Err(bilibi_agent_api::invalid(
+                "changes",
+                "Each line change must be an object.",
+            ));
+        };
+        match prepare::text(item, "action") {
+            "update" => {
+                if item.get("insert_at").is_some_and(|v| !v.is_null()) {
+                    return Err(bilibi_agent_api::invalid(
+                        "changes",
+                        "insert_at is only valid when action is 'add'.",
+                    ));
+                }
+                let line_number = item
+                    .get("line_number")
+                    .and_then(Value::as_i64)
+                    .filter(|n| *n >= 1)
+                    .ok_or_else(|| {
+                        bilibi_agent_api::invalid(
+                            "changes",
+                            "Provide a positive 1-based line_number for update and remove changes.",
+                        )
+                    })?;
+                if !LINE_FIELDS.iter().any(|field| obj.contains_key(*field)) {
+                    return Err(bilibi_agent_api::invalid(
+                        "changes",
+                        format!("Provide at least one field to update on line {line_number}."),
+                    ));
+                }
+                if !seen.insert(line_number) {
+                    return Err(bilibi_agent_api::invalid(
+                        "changes",
+                        format!("Line {line_number} is targeted more than once in the same patch."),
+                    ));
+                }
+            }
+            "remove" => {
+                if item.get("insert_at").is_some_and(|v| !v.is_null()) {
+                    return Err(bilibi_agent_api::invalid(
+                        "changes",
+                        "insert_at is only valid when action is 'add'.",
+                    ));
+                }
+                if LINE_FIELDS.iter().any(|field| obj.contains_key(*field)) {
+                    return Err(bilibi_agent_api::invalid(
+                        "changes",
+                        "Remove changes take only action and line_number.",
+                    ));
+                }
+                let line_number = item
+                    .get("line_number")
+                    .and_then(Value::as_i64)
+                    .filter(|n| *n >= 1)
+                    .ok_or_else(|| {
+                        bilibi_agent_api::invalid(
+                            "changes",
+                            "Provide a positive 1-based line_number for update and remove changes.",
+                        )
+                    })?;
+                if !seen.insert(line_number) {
+                    return Err(bilibi_agent_api::invalid(
+                        "changes",
+                        format!("Line {line_number} is targeted more than once in the same patch."),
+                    ));
+                }
+            }
+            "add" => {
+                if item.get("line_number").is_some_and(|v| !v.is_null()) {
+                    return Err(bilibi_agent_api::invalid(
+                        "changes",
+                        "Use insert_at instead of line_number when adding a line.",
+                    ));
+                }
+                if let Some(raw) = item.get("insert_at").filter(|v| !v.is_null()) {
+                    if !raw.as_i64().is_some_and(|n| n >= 1) {
+                        return Err(bilibi_agent_api::invalid(
+                            "changes",
+                            "insert_at must be a positive line number.",
+                        ));
+                    }
+                }
+            }
+            _ => {
+                return Err(bilibi_agent_api::invalid(
+                    "changes",
+                    "Action must be 'add', 'update', or 'remove'.",
+                ));
+            }
+        }
+    }
+    Ok(())
+}
+
 async fn prepare_patch(
     c: &dyn OperationClient,
     scope: &Scope,
@@ -272,7 +384,7 @@ async fn prepare_patch(
         .await?
         .ok_or(Error::NotFound)?;
     if prepare::integer(v, "revision")? != old.revision {
-        return Err(bilibi_database::Error::Conflict.into());
+        return Err(bilibi_agent_api::record_changed(old.revision));
     }
     if old.status != "draft" {
         return Err(bilibi_agent_api::invalid(
@@ -424,6 +536,14 @@ pub(crate) async fn commit(
 struct PatchLinesWrite(&'static str);
 
 impl WriteHandler for PatchLinesWrite {
+    fn accepts_references(&self) -> &'static [(&'static str, &'static str)] {
+        match self.0 {
+            "quotation" => &[("id", records::QUOTATION_KIND)],
+            "order" => &[("id", records::ORDER_KIND)],
+            _ => &[],
+        }
+    }
+
     fn owner(&self) -> &'static str {
         MODULE
     }
@@ -437,6 +557,7 @@ impl WriteHandler for PatchLinesWrite {
         Box::pin(async move {
             let company = prepare::integer(v, "company_id")?;
             crate::authorize(c, s, company, MANAGE).await?;
+            bilibi_company::preview_writable_company(c, company, "company_id")?;
             let company_row = c
                 .query_opt(
                     "SELECT status FROM companies WHERE tenant_id=$1 AND id=$2 AND deleted_at IS NULL FOR NO KEY UPDATE",
@@ -451,6 +572,22 @@ impl WriteHandler for PatchLinesWrite {
                 ));
             }
             Ok(prepare_patch(c, s, self.0, v, None).await?.review().into())
+        })
+    }
+
+    fn preview_dependent<'a>(
+        &'a self,
+        c: &'a dyn OperationClient,
+        s: &'a Scope,
+        v: &'a Value,
+        references: &'a PlanReferences,
+    ) -> OperationFuture<'a> {
+        Box::pin(async move {
+            Ok(
+                plan_refs::preview_dependent_patch_lines(c, s, self.0, v, references)
+                    .await?
+                    .into(),
+            )
         })
     }
 

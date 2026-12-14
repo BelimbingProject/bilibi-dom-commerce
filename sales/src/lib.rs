@@ -16,6 +16,7 @@ mod operations;
 mod operations_catalog;
 mod operations_read;
 mod packing_subscriber;
+mod plan_refs;
 mod prepare;
 mod print;
 mod quotation_email;

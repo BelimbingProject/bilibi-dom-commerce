@@ -39,6 +39,22 @@ pub(crate) async fn get(
     let r = c.query_opt(&sql, &[&t, &co, &id, &k]).await?;
     r.as_ref().map(|r| row(r, k, co)).transpose()
 }
+pub(crate) async fn get_by_number(
+    c: &dyn OperationClient,
+    t: i64,
+    co: i64,
+    k: &str,
+    number: i64,
+) -> Result<Option<Record>> {
+    if co < 1 || number < 1 {
+        return Err(bilibi_database::Error::NotFound);
+    }
+    let sql = format!(
+        "SELECT {COLS} FROM commerce_sales_documents WHERE tenant_id=$1 AND company_id=$2 AND kind=$3 AND number=$4"
+    );
+    let r = c.query_opt(&sql, &[&t, &co, &k, &number]).await?;
+    r.as_ref().map(|r| row(r, k, co)).transpose()
+}
 pub(crate) async fn list(
     c: &dyn OperationClient,
     t: i64,

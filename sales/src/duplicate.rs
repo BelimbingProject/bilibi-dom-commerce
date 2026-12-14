@@ -2,11 +2,12 @@
 //! preserving lines and header defaults with optional customer, contact, company,
 //! pricing date, validity date, reference, trade term and custom-field overrides.
 use crate::{
-    catalog, custom, operations::services, prepare, records, store, Record, MANAGE, MODULE, VIEW,
+    catalog, custom, operations::services, plan_refs, prepare, records, store, Record, MANAGE,
+    MODULE, VIEW,
 };
 use bilibi_agent_api::{
-    Channels, CreatedRecord, Error, Handler, Operation, OperationClient, OperationFuture, Result,
-    WriteHandler,
+    Channels, CreatedRecord, Error, Handler, Operation, OperationClient, OperationFuture,
+    PlanReferences, Result, WriteHandler,
 };
 use bilibi_database::MutationTransaction;
 use bilibi_party_ids::{OrganisationId, PartyId, PersonId};
@@ -17,7 +18,7 @@ use std::str::FromStr;
 
 const DEFAULT_VALIDITY_DAYS: i64 = 30;
 
-fn parse_companies(v: &Value) -> Result<(i64, i64, bool)> {
+pub(crate) fn parse_companies(v: &Value) -> Result<(i64, i64, bool)> {
     let source = prepare::integer(v, "company_id")?;
     let (dest, has_target) = match v.get("target_company_id") {
         None | Some(Value::Null) => (source, false),
@@ -26,7 +27,11 @@ fn parse_companies(v: &Value) -> Result<(i64, i64, bool)> {
     Ok((source, dest, has_target))
 }
 
-async fn authorize_source(c: &dyn OperationClient, s: &Scope, source_company: i64) -> Result<()> {
+pub(crate) async fn authorize_source(
+    c: &dyn OperationClient,
+    s: &Scope,
+    source_company: i64,
+) -> Result<()> {
     match crate::authorize(c, s, source_company, VIEW).await {
         Ok(()) => Ok(()),
         Err(Error::Forbidden) => crate::authorize(c, s, source_company, MANAGE).await,
@@ -34,7 +39,7 @@ async fn authorize_source(c: &dyn OperationClient, s: &Scope, source_company: i6
     }
 }
 
-async fn authorize_target(
+pub(crate) async fn authorize_target(
     c: &dyn OperationClient,
     s: &Scope,
     dest_company: i64,
@@ -551,6 +556,10 @@ impl WriteHandler for DuplicateWrite {
         })
     }
 
+    fn accepts_references(&self) -> &'static [(&'static str, &'static str)] {
+        &[("id", records::QUOTATION_KIND)]
+    }
+
     fn owner(&self) -> &'static str {
         MODULE
     }
@@ -570,6 +579,7 @@ impl WriteHandler for DuplicateWrite {
             };
             authorize_source(c, s, source_company).await?;
             authorize_target(c, s, dest_company, has_target).await?;
+            bilibi_company::preview_writable_company(c, dest_company, dest_field)?;
             let company_row = c
                 .query_opt(
                     "SELECT status FROM companies WHERE tenant_id=$1 AND id=$2 AND deleted_at IS NULL FOR NO KEY UPDATE",
@@ -584,6 +594,20 @@ impl WriteHandler for DuplicateWrite {
                 ));
             }
             Ok(prepare_duplicate(c, s, v, None).await?.review().into())
+        })
+    }
+
+    fn preview_dependent<'a>(
+        &'a self,
+        c: &'a dyn OperationClient,
+        s: &'a Scope,
+        v: &'a Value,
+        references: &'a PlanReferences,
+    ) -> OperationFuture<'a> {
+        Box::pin(async move {
+            Ok(plan_refs::preview_dependent_duplicate(c, s, v, references)
+                .await?
+                .into())
         })
     }
 

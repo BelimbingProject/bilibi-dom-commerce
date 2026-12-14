@@ -178,7 +178,7 @@ pub(crate) async fn preview_save_incoterm(
     if let Some(expected) = v.get("revision").and_then(Value::as_i64) {
         let current_rev = existing.as_ref().map_or(0, |t| t.revision);
         if expected != current_rev {
-            return Err(bilibi_database::Error::Conflict.into());
+            return Err(bilibi_agent_api::record_changed(current_rev));
         }
     }
     let next = Incoterm {
@@ -252,7 +252,7 @@ pub(crate) async fn commit_incoterm_active(
         .ok_or(Error::NotFound)?;
     if let Some(rev) = expected_revision {
         if rev != existing.revision {
-            return Err(bilibi_database::Error::Conflict.into());
+            return Err(bilibi_agent_api::record_changed(existing.revision));
         }
     }
     let payload = json!({
@@ -480,7 +480,7 @@ pub(crate) async fn preview_update_payment_term(
         .await?
         .ok_or(Error::NotFound)?;
     if revision != old.revision {
-        return Err(bilibi_database::Error::Conflict.into());
+        return Err(bilibi_agent_api::record_changed(old.revision));
     }
     let description = if v.get("description").is_some() {
         required(v, "description", 255)?

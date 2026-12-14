@@ -382,7 +382,7 @@ pub(crate) async fn preview_update_price_tier(
         .await?
         .ok_or(Error::NotFound)?;
     if revision != old.revision {
-        return Err(bilibi_database::Error::Conflict.into());
+        return Err(bilibi_agent_api::record_changed(old.revision));
     }
     let sql = match tx {
         Some(tx) => tx.sql(),

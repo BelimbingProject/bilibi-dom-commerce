@@ -373,7 +373,7 @@ pub(crate) async fn preview_update_group(
         .await?
         .ok_or(Error::NotFound)?;
     if revision != old.revision {
-        return Err(bilibi_database::Error::Conflict.into());
+        return Err(bilibi_agent_api::record_changed(old.revision));
     }
     let name = if v.get("name").is_some() {
         required(v, "name", 160)?
