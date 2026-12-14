@@ -1,0 +1,363 @@
+//! Read operations return the same documents the sales pages list, and refuse
+//! every other company and tenant.
+use crate::{check, write, COMPANY, TENANT};
+use bilibi_agent_api::{plans::Plans, Error as AgentError, Registry};
+use bilibi_commerce_sales::Sales;
+use bilibi_database::{Db, Error, Result};
+use bilibi_tenancy::{Authentication, Scope};
+use serde_json::{json, Value};
+
+const OTHER_TENANT: i64 = 2;
+const OTHER_COMPANY: i64 = 100;
+const MARKER: &str = "read-proof-other-tenant";
+
+fn outcome(result: &std::result::Result<Value, AgentError>) -> &'static str {
+    match result {
+        Ok(_) => "ok",
+        Err(AgentError::Forbidden | AgentError::Backend(Error::Forbidden)) => "forbidden",
+        Err(AgentError::NotFound | AgentError::Backend(Error::NotFound)) => "not_found",
+        Err(other) => {
+            println!("FAILED: read answered {other:?}");
+            "other"
+        }
+    }
+}
+
+pub(crate) async fn run(
+    db: &mut Db,
+    registry: &Registry,
+    plans: &Plans,
+    sales: &Sales,
+    checking: &bilibi_walkthrough_fixture::Checking,
+    auth: &Authentication,
+    manager: &Scope,
+    outsider: &Scope,
+) -> Result<()> {
+    let customer: i64 = checking
+        .query_one(
+            "SELECT id FROM companies WHERE tenant_id=$1 AND code='company_002'",
+            &[&TENANT],
+        )
+        .await?
+        .get(0);
+    let contact: Option<i64> = checking
+        .query_opt(
+            "SELECT person_id FROM person_affiliations WHERE tenant_id=$1 AND organisation_id=$2 AND unlinked_at IS NULL ORDER BY person_id LIMIT 1",
+            &[&TENANT, &customer],
+        )
+        .await?
+        .map(|row| row.get(0));
+    let mut input = json!({
+        "company_id": COMPANY,
+        "customer_kind": "company",
+        "customer_code": "company_002",
+        "currency_code": "MYR",
+        "valid_until": "2999-12-31",
+        "reference": "READ-PROOF",
+        "lines": [{
+            "description": "Readable Widget",
+            "quantity": "2",
+            "unit": "pcs",
+            "unit_price": "10.00",
+            "tax_code": "SST",
+            "tax_rate": "8"
+        }]
+    });
+    if let Some(contact_id) = contact {
+        input["contact_id"] = json!(contact_id);
+    }
+    let created = write(db, plans, manager, "commerce.sales.quotation.create", input).await?;
+    let id = created["id"].as_i64().ok_or(Error::Invalid)?;
+    let code = created["record"]["code"]
+        .as_str()
+        .ok_or(Error::Invalid)?
+        .to_owned();
+    let page = sales.get(db, manager, COMPANY, "quotation", id).await?;
+
+    let got = registry
+        .read(
+            db,
+            manager,
+            "commerce.sales.quotation.get",
+            &json!({"company_id": COMPANY, "id": id}),
+        )
+        .await
+        .map_err(|error| {
+            println!("FAILED: quotation get for the page's company: {error:?}");
+            Error::Invalid
+        })?;
+    let record = &got["result"];
+    check(
+        record["id"].as_i64() == Some(page.id)
+            && record["revision"].as_i64() == Some(page.revision)
+            && record["status"].as_str() == Some(page.status.as_str())
+            && record["code"].as_str() == Some(page.code.as_str())
+            && record["company_id"].as_i64() == Some(COMPANY)
+            && record["facts"] == page.facts
+            && record["url"].as_str() == Some(&format!("/commerce/quotations/{id}")),
+        "quotation get matches the page record, including lines, totals and contact",
+    )?;
+    check(
+        record["facts"]["lines"][0]["description"] == "Readable Widget"
+            && record["facts"]["subtotal"].as_str().is_some()
+            && record["facts"]["tax_total"].as_str().is_some()
+            && record["facts"]["total"] == page.facts["total"]
+            && record["facts"].get("contact_id").is_some()
+            && record["history"].is_array(),
+        "the read includes lines, the document total, contact and history",
+    )?;
+    if let Some(contact_id) = contact {
+        check(
+            record["facts"]["contact_id"].as_i64() == Some(contact_id)
+                && record["facts"]["contact_name"]
+                    .as_str()
+                    .is_some_and(|name| !name.is_empty()),
+            "the saved contact is the one the page stored",
+        )?;
+    }
+
+    let listed = registry
+        .read(
+            db,
+            manager,
+            "commerce.sales.quotation.list",
+            &json!({"company_id": COMPANY, "search": code, "page_size": 100}),
+        )
+        .await
+        .map_err(|error| {
+            println!("FAILED: quotation list: {error:?}");
+            Error::Invalid
+        })?;
+    let page_rows = sales
+        .list(db, manager, &[COMPANY], "quotation", &code, "", 100, 0)
+        .await?;
+    let agent_ids: Vec<i64> = listed["result"]["items"]
+        .as_array()
+        .ok_or(Error::Invalid)?
+        .iter()
+        .filter_map(|row| row["id"].as_i64())
+        .collect();
+    let page_ids: Vec<i64> = page_rows.iter().map(|row| row.id).collect();
+    check(
+        agent_ids == page_ids && agent_ids.contains(&id),
+        "quotation list returns the same rows as the page for that company",
+    )?;
+
+    // A second company the same person can open on the page stays separate.
+    let second: i64 = checking
+        .query_one(
+            "SELECT id FROM companies WHERE tenant_id=$1 AND id<>$2 AND deleted_at IS NULL ORDER BY id LIMIT 1",
+            &[&TENANT, &COMPANY],
+        )
+        .await?
+        .get(0);
+    let second_id: i64 = checking
+        .query_one(
+            "INSERT INTO commerce_sales_documents(tenant_id,company_id,kind,number,status,facts) VALUES($1,$2,'quotation',9001,'draft',$3::jsonb) RETURNING id",
+            &[&TENANT, &second, &json!({"reference":"read-proof-other-company","customer_code":"readproofco","lines":[],"subtotal":"0.00","tax_total":"0.00","total":"0.00","contact_id":null})],
+        )
+        .await?
+        .get(0);
+    let other_company = registry
+        .read(
+            db,
+            manager,
+            "commerce.sales.quotation.list",
+            &json!({"company_id": second, "search": "readproofco", "page_size": 100}),
+        )
+        .await
+        .map_err(|error| {
+            println!("FAILED: list of another page company: {error:?}");
+            Error::Invalid
+        })?;
+    let page_second = sales
+        .list(
+            db,
+            manager,
+            &[second],
+            "quotation",
+            "readproofco",
+            "",
+            100,
+            0,
+        )
+        .await?;
+    let only_second = other_company["result"]["items"]
+        .as_array()
+        .is_some_and(|items| {
+            items
+                .iter()
+                .all(|row| row["company_id"].as_i64() == Some(second))
+                && items.iter().all(|row| row["id"].as_i64() != Some(id))
+        });
+    check(
+        other_company["result"]["total"].as_i64() == Some(page_second.len() as i64)
+            && only_second
+            && page_second.iter().any(|row| row.id == second_id),
+        "another issuing company returns only that company's rows, matching the page",
+    )?;
+    let crossed = registry
+        .read(
+            db,
+            manager,
+            "commerce.sales.quotation.get",
+            &json!({"company_id": COMPANY, "id": second_id}),
+        )
+        .await;
+    check(
+        outcome(&crossed) == "not_found",
+        "a document of another company is not found when read under this company",
+    )?;
+
+    checking
+        .execute(
+            "INSERT INTO commerce_sales_documents(tenant_id,company_id,kind,number,status,facts) VALUES($1,$2,'quotation',1,'draft',$3::jsonb)",
+            &[
+                &OTHER_TENANT,
+                &OTHER_COMPANY,
+                &json!({
+                    "reference": MARKER,
+                    "customer_code": "hidden",
+                    "lines": [{"description": "Hidden"}],
+                    "total": "1.00",
+                    "contact_id": null
+                }),
+            ],
+        )
+        .await?;
+    let foreign = registry
+        .read(
+            db,
+            manager,
+            "commerce.sales.quotation.list",
+            &json!({"company_id": OTHER_COMPANY, "search": MARKER, "page_size": 100}),
+        )
+        .await;
+    check(
+        outcome(&foreign) == "not_found",
+        "another tenant's company is not found",
+    )?;
+    let foreign_get = registry
+        .read(
+            db,
+            manager,
+            "commerce.sales.quotation.get",
+            &json!({"company_id": OTHER_COMPANY, "id": 1}),
+        )
+        .await;
+    check(
+        outcome(&foreign_get) == "not_found",
+        "another tenant's quotation is not found",
+    )?;
+    let own_list = registry
+        .read(
+            db,
+            manager,
+            "commerce.sales.quotation.list",
+            &json!({"company_id": COMPANY, "page_size": 100}),
+        )
+        .await
+        .map_err(|_| Error::Invalid)?;
+    let leaked = own_list["result"]["items"].as_array().is_some_and(|items| {
+        items.iter().any(|row| {
+            row["facts"]["reference"].as_str() == Some(MARKER)
+                || row["company_id"].as_i64() == Some(OTHER_COMPANY)
+        })
+    });
+    check(
+        !leaked,
+        "this tenant's list has none of the other tenant's rows",
+    )?;
+
+    let missing_view = registry
+        .read(
+            db,
+            outsider,
+            "commerce.sales.quotation.list",
+            &json!({"company_id": COMPANY, "page_size": 100}),
+        )
+        .await;
+    check(
+        outcome(&missing_view) == "forbidden",
+        "a person without commerce.sales.view is refused",
+    )?;
+    let missing_get = registry
+        .read(
+            db,
+            outsider,
+            "commerce.sales.quotation.get",
+            &json!({"company_id": COMPANY, "id": id}),
+        )
+        .await;
+    check(
+        outcome(&missing_get) == "forbidden",
+        "reading one quotation without commerce.sales.view is refused",
+    )?;
+
+    let other_scope = {
+        let client = db.get().await?;
+        auth.authenticate(&**client, OTHER_TENANT, 5, "walkthrough".into())
+            .await?
+    };
+    db.release();
+    let other_person = registry
+        .read(
+            db,
+            &other_scope,
+            "commerce.sales.quotation.get",
+            &json!({"company_id": COMPANY, "id": id}),
+        )
+        .await;
+    check(
+        matches!(outcome(&other_person), "forbidden" | "not_found"),
+        "the other tenant's person cannot read this tenant's quotation",
+    )?;
+
+    for key in [
+        "commerce.sales.order.list",
+        "commerce.sales.delivery.list",
+        "commerce.sales.return.list",
+    ] {
+        let page = registry
+            .read(
+                db,
+                manager,
+                key,
+                &json!({"company_id": COMPANY, "page_size": 1}),
+            )
+            .await
+            .map_err(|error| {
+                println!("FAILED: {key} for the page company: {error:?}");
+                Error::Invalid
+            })?;
+        check(
+            page["result"]["items"].is_array() && page["result"]["page"].as_i64() == Some(1),
+            &format!("{key} lists only the caller's company"),
+        )?;
+        let denied = registry
+            .read(
+                db,
+                outsider,
+                key,
+                &json!({"company_id": COMPANY, "page_size": 1}),
+            )
+            .await;
+        check(
+            outcome(&denied) == "forbidden",
+            &format!("{key} refuses a person without commerce.sales.view"),
+        )?;
+        let foreign_kind = registry
+            .read(
+                db,
+                manager,
+                key,
+                &json!({"company_id": OTHER_COMPANY, "page_size": 1}),
+            )
+            .await;
+        check(
+            outcome(&foreign_kind) == "not_found",
+            &format!("{key} does not open another tenant's company"),
+        )?;
+    }
+    Ok(())
+}

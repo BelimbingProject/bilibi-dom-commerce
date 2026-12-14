@@ -7,7 +7,7 @@ use crate::{
 };
 use bilibi_agent_api::{
     Channels, Definitions, Error, Guide, Handler, Operation, OperationClient, OperationFuture,
-    ReadHandler, DEFINITIONS,
+    ReadHandler, Result, DEFINITIONS,
 };
 use bilibi_module_registry::{Contribution, Provenance};
 use bilibi_tenancy::Scope;
@@ -29,6 +29,21 @@ fn document_json(record: &Record) -> Value {
     v
 }
 
+/// Companies the sales pages would list for this person. The read refuses
+/// any other id, so an agent sees those companies and never another tenant.
+async fn page_companies(
+    c: &dyn OperationClient,
+    scope: &Scope,
+) -> Result<Vec<crate::companies::Company>> {
+    let listed = if let Some(tx) = c.transaction() {
+        crate::companies::allowed(tx, scope, VIEW).await?
+    } else {
+        let client = c.sql_client().await?;
+        crate::companies::allowed(client, scope, VIEW).await?
+    };
+    Ok(listed)
+}
+
 struct DocumentRead {
     kind: &'static str,
     action: &'static str,
@@ -47,7 +62,10 @@ impl ReadHandler for DocumentRead {
     ) -> OperationFuture<'a> {
         Box::pin(async move {
             let company = integer(v, "company_id")?;
-            crate::authorize(c, s, company, VIEW).await?;
+            let visible = page_companies(c, s).await?;
+            if !visible.iter().any(|row| row.id == company) {
+                return Err(Error::NotFound);
+            }
             match self.action {
                 "list" => {
                     let search = text(v, "search");
