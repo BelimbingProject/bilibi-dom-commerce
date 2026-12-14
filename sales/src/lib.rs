@@ -11,6 +11,7 @@ mod duplicate;
 mod follow_up;
 mod handoff;
 mod issuing;
+mod line_patch;
 mod operations;
 mod operations_catalog;
 mod operations_read;
@@ -164,6 +165,28 @@ impl Sales {
         input: &Value,
     ) -> bilibi_agent_api::Result<Record> {
         duplicate::commit(tx, scope, input).await
+    }
+
+    /// Add, update, or remove individual lines on a draft quotation without
+    /// resending untouched lines.
+    pub async fn patch_quotation_lines(
+        &self,
+        tx: &mut bilibi_database::MutationTransaction<'_>,
+        scope: &Scope,
+        input: &Value,
+    ) -> bilibi_agent_api::Result<Record> {
+        line_patch::commit(tx, scope, "quotation", input).await
+    }
+
+    /// Add, update, or remove individual lines on a draft sales order without
+    /// resending untouched lines.
+    pub async fn patch_order_lines(
+        &self,
+        tx: &mut bilibi_database::MutationTransaction<'_>,
+        scope: &Scope,
+        input: &Value,
+    ) -> bilibi_agent_api::Result<Record> {
+        line_patch::commit(tx, scope, "order", input).await
     }
 }
 /// Writes prove the work company through Core Company. Company 0 is never one.

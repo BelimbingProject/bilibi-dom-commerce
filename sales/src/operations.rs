@@ -649,6 +649,15 @@ fn schema(action: &str) -> Value {
             json!(["confirmed", "cancelled"])
         };
     }
+    if action == "quotation.update" {
+        schema["properties"]["lines"]["description"] = json!(
+            "Supplying lines replaces the entire line list — omitting an existing line removes it. To add, edit, or remove individual lines without resending all lines, use commerce.sales.quotation.patch_lines."
+        );
+    } else if action == "order.update" {
+        schema["properties"]["lines"]["description"] = json!(
+            "Supplying lines replaces the entire line list — omitting an existing line removes it. To add, edit, or remove individual lines without resending all lines, use commerce.sales.order.patch_lines."
+        );
+    }
     schema
 }
 pub(crate) fn output_schema(action: &str) -> Value {
@@ -683,10 +692,13 @@ pub(crate) fn output_schema(action: &str) -> Value {
 }
 macro_rules! op {
     ($key:literal,$title:literal,$action:literal) => {
+        op!($key, $title, $title, $action)
+    };
+    ($key:literal,$title:literal,$summary:literal,$action:literal) => {
         Operation {
             key: $key,
             title: $title,
-            summary: $title,
+            summary: $summary,
             keywords: &[
                 "sales",
                 "commerce",
@@ -712,9 +724,21 @@ op!("commerce.sales.return.create","Create a sales return order","return.create"
 op!("commerce.sales.return.transition","Receive or cancel a sales return order","return.transition"),
 op!("commerce.sales.quotation.create","Create a quotation","quotation.create"),
 crate::duplicate::OPERATION,
-op!("commerce.sales.quotation.update","Edit a draft quotation","quotation.update"),
+op!(
+    "commerce.sales.quotation.update",
+    "Edit a draft quotation",
+    "Edit header fields or replace all lines on a draft quotation. Supplying lines replaces the entire line list — omitting an existing line removes it. To add, edit, or remove individual lines without resending all lines, use commerce.sales.quotation.patch_lines.",
+    "quotation.update"
+),
+crate::line_patch::QUOTATION_OPERATION,
 op!("commerce.sales.quotation.transition","Change quotation status","quotation.transition"),
 op!("commerce.sales.order.create","Create a sales order","order.create"),
-op!("commerce.sales.order.update","Edit a draft sales order","order.update"),
+op!(
+    "commerce.sales.order.update",
+    "Edit a draft sales order",
+    "Edit header fields or replace all lines on a draft sales order. Supplying lines replaces the entire line list — omitting an existing line removes it. To add, edit, or remove individual lines without resending all lines, use commerce.sales.order.patch_lines.",
+    "order.update"
+),
+crate::line_patch::ORDER_OPERATION,
 op!("commerce.sales.order.update_shipping","Update order shipping metadata","order.update_shipping"),
 op!("commerce.sales.order.transition","Confirm or cancel a sales order","order.transition")],guides:&[]})}
