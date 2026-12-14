@@ -96,7 +96,19 @@ async fn create(
 ) -> Result<Value> {
     // Deny access before giving feedback about the request.
     let company_id = input["company_id"].as_i64().ok_or(Error::Internal)?;
-    crate::authorize(tx.sql(), scope, company_id, MANAGE).await?;
+    if let Err(error) = crate::authorize(tx.sql(), scope, company_id, MANAGE).await {
+        return match error {
+            OperationError::InvalidInput(fields) => {
+                refuse(fields.into_iter().flat_map(|(field, messages)| {
+                    messages.into_iter().map(move |message| Refusal {
+                        field: field.clone(),
+                        message,
+                    })
+                }))
+            }
+            error => Err(failure(error)),
+        };
+    }
     if matches!(draft, DraftCreate::Order) {
         let date = input["shipping"]["eta"].as_str().ok_or(Error::Internal)?;
         if date.len() != 10 || date.parse::<jiff::civil::Date>().is_err() {

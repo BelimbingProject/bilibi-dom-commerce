@@ -887,6 +887,50 @@ pub async fn run(url: &str) -> Result<()> {
     };
     db.release();
     quotation_port::run(db, &services, &checking, &manager, &outsider).await?;
+    let quotation_id: i64 = checking
+        .query_one(
+            "SELECT id FROM commerce_sales_documents WHERE tenant_id=$1 AND kind='quotation' AND facts->>'reference'='Q-1001'",
+            &[&TENANT],
+        )
+        .await?
+        .get(0);
+    {
+        let client = db.get().await?;
+        client
+            .execute(
+                "UPDATE commerce_sales_documents SET facts = jsonb_set(jsonb_set(facts, '{lines,0,tax_code}', '\"NONE\"'), '{lines,0,tax_rate}', '\"6\"') WHERE tenant_id=$1 AND id=$2",
+                &[&TENANT, &quotation_id],
+            )
+            .await?;
+    }
+    db.release();
+    let stored = Sales
+        .get(db, &manager, COMPANY, "quotation", quotation_id)
+        .await?;
+    check(
+        stored.facts["lines"][0]["tax_code"] == "NONE"
+            && stored.facts["lines"][0]["tax_rate"] == "6",
+        "a stored line with NONE and a positive rate stays readable",
+    )?;
+    let updated = write(
+        db,
+        &plans,
+        &manager,
+        "commerce.sales.quotation.update",
+        json!({
+            "company_id": COMPANY,
+            "id": quotation_id,
+            "revision": stored.revision,
+            "reference": "Q-1001-kept",
+        }),
+    )
+    .await?;
+    check(
+        updated["record"]["facts"]["lines"][0]["tax_code"] == "NONE"
+            && updated["record"]["facts"]["lines"][0]["tax_rate"] == "6"
+            && updated["record"]["facts"]["reference"] == "Q-1001-kept",
+        "an update that omits lines keeps the stored tax code and rate",
+    )?;
     order_port::run(db, &services, &checking, &plans, &manager, &outsider).await?;
 
     println!("ALL WALKTHROUGH CHECKS PASSED");

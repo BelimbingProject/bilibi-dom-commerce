@@ -220,7 +220,7 @@ async fn resolve_lines(
             "unit": required(&source, "unit", 80)?,
             "quantity": quantity.to_string(),
             "unit_price": price.to_string(),
-            "tax_code": optional_text(&source, "tax_code", 50)?,
+            "tax_code": crate::tax::code_for_rate(optional_text(&source, "tax_code", 50)?, rate)?,
             "tax_rate": rate.to_string(),
             "subtotal": net.to_string(),
             "tax_total": tax.to_string(),
