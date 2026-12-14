@@ -1,7 +1,7 @@
-use crate::{custom, prepare, shipping, store, CONFIRM, MANAGE, MODULE};
+use crate::{custom, prepare, records, shipping, store, CONFIRM, MANAGE, MODULE};
 use bilibi_agent_api::{
-    Channels, Definitions, Error, Handler, Operation, OperationClient, OperationFuture,
-    WriteHandler, DEFINITIONS,
+    Channels, CreatedRecord, Definitions, Error, Handler, Operation, OperationClient,
+    OperationFuture, WriteHandler, DEFINITIONS,
 };
 use bilibi_custom_fields::CustomFields;
 use bilibi_database::MutationTransaction;
@@ -127,6 +127,19 @@ impl Write {
     }
 }
 impl WriteHandler for Write {
+    fn creates(&self) -> Option<CreatedRecord> {
+        let kind = match self.0 {
+            "quotation.create" => records::QUOTATION_KIND,
+            "order.create" => records::ORDER_KIND,
+            "delivery.create" => records::DELIVERY_KIND,
+            "return.create" => records::RETURN_KIND,
+            _ => return None,
+        };
+        Some(CreatedRecord {
+            kind,
+            id_pointer: "/id",
+        })
+    }
     fn owner(&self) -> &'static str {
         MODULE
     }

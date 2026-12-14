@@ -21,6 +21,7 @@ mod returns;
 mod shipping;
 mod store;
 mod tax;
+mod transitions;
 mod web;
 
 use bilibi_agent_api::OperationClient;

@@ -46,32 +46,29 @@ impl RecordOwner for Owner {
         })
     }
 }
+pub(crate) const DELIVERY_KIND: &str = "commerce.sales.delivery";
+pub(crate) const QUOTATION_KIND: &str = "commerce.sales.quotation";
+pub(crate) const ORDER_KIND: &str = "commerce.sales.order";
+pub(crate) const RETURN_KIND: &str = "commerce.sales.return";
+
 bilibi_records::declare!(
     "commerce/sales",
-    RecordKind::new(
-        "commerce.sales.delivery",
-        "commerce_sales_deliveries",
-        &DELIVERY
-    )
-    .page("/commerce/delivery-orders/{id}")
+    RecordKind::new(DELIVERY_KIND, "commerce_sales_deliveries", &DELIVERY)
+        .page("/commerce/delivery-orders/{id}")
 );
 bilibi_records::declare!(
     "commerce/sales",
-    RecordKind::new(
-        "commerce.sales.quotation",
-        "commerce_sales_quotations",
-        &QUOTATION
-    )
-    .page("/commerce/quotations/{id}")
+    RecordKind::new(QUOTATION_KIND, "commerce_sales_quotations", &QUOTATION)
+        .page("/commerce/quotations/{id}")
 );
 bilibi_records::declare!(
     "commerce/sales",
-    RecordKind::new("commerce.sales.order", "commerce_sales_orders", &ORDER)
+    RecordKind::new(ORDER_KIND, "commerce_sales_orders", &ORDER)
         .page("/commerce/sales-orders/{id}")
 );
 bilibi_records::declare!(
     "commerce/sales",
-    RecordKind::new("commerce.sales.return", "commerce_sales_returns", &RETURN)
+    RecordKind::new(RETURN_KIND, "commerce_sales_returns", &RETURN)
         .page("/commerce/sales-returns/{id}")
 );
 

@@ -358,26 +358,16 @@ pub(crate) async fn prepare(
     if action.ends_with("transition") {
         let old = p.old.as_ref().ok_or(Error::NotFound)?;
         let to = required(v, "status", 20)?;
-        let valid = match (kind, old.status.as_str(), to.as_str()) {
-            ("quotation", "draft", "sent") => true,
-            ("quotation", "sent", "accepted" | "rejected") => {
-                text(&old.facts, "valid_until") >= today().as_str()
-            }
-            ("quotation", "sent", "expired") => text(&old.facts, "valid_until") < today().as_str(),
-            ("order", "draft", "confirmed") | ("order", "draft" | "confirmed", "cancelled") => true,
-            _ => false,
-        };
-        if !valid {
-            return Err(bilibi_agent_api::invalid(
-                "status",
-                "This action no longer applies to the record or its expiry date.",
-            ));
-        }
-        if to == "sent" && text(&old.facts, "valid_until") < today().as_str() {
-            return Err(bilibi_agent_api::invalid(
-                "valid_until",
-                "This quotation has expired. Create a new quotation.",
-            ));
+        if kind == "quotation" {
+            let today = today();
+            crate::transitions::check_quotation(
+                &old.status,
+                &to,
+                text(&old.facts, "valid_until"),
+                &today,
+            )?;
+        } else {
+            crate::transitions::check_order(&old.status, &to)?;
         }
         if ((kind == "quotation" && to == "sent") || (kind == "order" && to == "confirmed"))
             && !old.facts["lines"].as_array().is_some_and(|a| !a.is_empty())

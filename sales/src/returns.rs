@@ -89,15 +89,7 @@ pub(crate) async fn prepare(
 ) -> Result<Prepared> {
     if let Some(old) = &p.old {
         let to = required(v, "status", 20)?;
-        if !matches!(
-            (old.status.as_str(), to.as_str()),
-            ("draft", "received" | "cancelled")
-        ) {
-            return Err(bilibi_agent_api::invalid(
-                "status",
-                "This sales return cannot move to that status.",
-            ));
-        }
+        crate::transitions::check_return(&old.status, &to)?;
         if to == "received" {
             let order_id = integer(&old.facts, "order_id")?;
             confirmed_order(c, s, p.company, order_id).await?;
