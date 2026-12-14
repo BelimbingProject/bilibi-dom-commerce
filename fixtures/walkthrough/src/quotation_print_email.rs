@@ -3,7 +3,11 @@
 //! (`commerce.sales.quotation.send_email`, `Sales::send_quotation_email`, durable queue worker,
 //! dev mailbox PDF attachment verification, draft -> sent transition & sent resend),
 //! manual status wording (`Mark as sent` vs `Send email`), UI live actions, and security refusals.
-use crate::{check, run_until, write, Held, COMPANY, TENANT};
+use crate::{
+    check,
+    quotation_mail_security::{preview_fields, wait_for_mail_status},
+    run_until, write, Held, COMPANY, TENANT,
+};
 use bilibi_agent_api::{
     page::PageContracts,
     plans::{PlannedOperation, Plans},
@@ -19,40 +23,8 @@ use bilibi_ui::{
     download::{DownloadRequest, DownloadService},
     page::{LiveInput, LiveRequest, PageRequest, PageService},
 };
-use serde_json::{json, Value};
-use std::{collections::HashMap, time::Duration};
-
-async fn wait_for_mail_status(
-    checking: &bilibi_walkthrough_fixture::Checking,
-    mail_id: i64,
-    expected: &str,
-) -> Result<()> {
-    for _ in 0..300 {
-        let row = checking
-            .query_opt(
-                "SELECT status FROM commerce_sales_quotation_mail WHERE tenant_id=$1 AND id=$2",
-                &[&TENANT, &mail_id],
-            )
-            .await?;
-        if let Some(row) = row {
-            let status: String = row.get(0);
-            if status == expected {
-                return Ok(());
-            }
-            if status == "failed" && expected != "failed" {
-                check(
-                    false,
-                    &format!("quotation mail {mail_id} failed unexpectedly"),
-                )?;
-            }
-        }
-        tokio::time::sleep(Duration::from_millis(50)).await;
-    }
-    check(
-        false,
-        &format!("timed out waiting for quotation mail {mail_id} -> {expected}"),
-    )
-}
+use serde_json::json;
+use std::collections::HashMap;
 
 async fn download_quotation_pdf(
     download: &DownloadService<Scope, Error>,
@@ -74,30 +46,6 @@ async fn download_quotation_pdf(
         .await
 }
 
-async fn preview_fields(
-    plans: &Plans,
-    db: &mut Db,
-    scope: &Scope,
-    key: &str,
-    input: Value,
-) -> Result<(bool, Value)> {
-    let review = plans
-        .preview(
-            db,
-            &Held(scope),
-            &[PlannedOperation {
-                key: key.into(),
-                input,
-            }],
-        )
-        .await
-        .map_err(|error| {
-            eprintln!("FAILED: preview {key}: {error:?}");
-            Error::Invalid
-        })?;
-    Ok((review["valid"] == true, review))
-}
-
 #[allow(clippy::too_many_arguments)]
 pub(crate) async fn run(
     db: &mut Db,
@@ -107,6 +55,7 @@ pub(crate) async fn run(
     plans: &Plans,
     sales: &Sales,
     boundary: &MutationBoundary,
+    grants: &bilibi_authz::grants::Grants,
     checking: &bilibi_walkthrough_fixture::Checking,
     auth: &Authentication,
     admin: &Scope,
@@ -787,6 +736,20 @@ pub(crate) async fn run(
             .contains("Quotation email was sent to ui-buyer@example.test."),
         "after queue delivery, quotation detail page displays sent status",
     )?;
+
+    crate::quotation_mail_security::run(
+        db,
+        pool,
+        services,
+        plans,
+        boundary,
+        grants,
+        checking,
+        admin,
+        manager,
+        ui_quote_id,
+    )
+    .await?;
 
     Ok(())
 }

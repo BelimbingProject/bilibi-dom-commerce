@@ -28,6 +28,7 @@ pub(crate) struct Services {
     pub(crate) custom_fields: Arc<CustomFields>,
     pub(crate) queue: Arc<bilibi_queue::Queue>,
     pub(crate) templates: Arc<bilibi_templates::Templates>,
+    pub(crate) settings: Arc<bilibi_settings::Settings>,
 }
 static SERVICES: OnceLock<Services> = OnceLock::new();
 pub(crate) fn services() -> bilibi_agent_api::Result<&'static Services> {
@@ -45,6 +46,7 @@ pub(crate) fn bind(
     custom_fields: Arc<CustomFields>,
     queue: Arc<bilibi_queue::Queue>,
     templates: Arc<bilibi_templates::Templates>,
+    settings: Arc<bilibi_settings::Settings>,
 ) -> bilibi_module_registry::Result<()> {
     SERVICES
         .set(Services {
@@ -56,6 +58,7 @@ pub(crate) fn bind(
             custom_fields,
             queue,
             templates,
+            settings,
         })
         .map_err(|_| {
             bilibi_module_registry::RegistryError::Service("duplicate commerce binding".into())

@@ -21,6 +21,7 @@ mod contracts;
 mod duplicate;
 mod line_patch;
 mod order_port;
+mod quotation_mail_security;
 mod quotation_port;
 mod quotation_print_email;
 mod reads;
@@ -954,8 +955,8 @@ pub async fn run(url: &str) -> Result<()> {
     )
     .await?;
     quotation_print_email::run(
-        db, &pool, &services, &registry, &plans, &sales, &boundary, &checking, &auth, &admin,
-        &manager, &outsider,
+        db, &pool, &services, &registry, &plans, &sales, &boundary, &grants, &checking, &auth,
+        &admin, &manager, &outsider,
     )
     .await?;
 

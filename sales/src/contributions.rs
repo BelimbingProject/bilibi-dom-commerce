@@ -76,6 +76,7 @@ inventory::submit! {
                         services.get(bilibi_custom_fields::SERVICE)?,
                         services.get(bilibi_queue::SERVICE)?,
                         services.get(bilibi_templates::SERVICE)?,
+                        services.get("base/settings.store")?,
                     )?;
                     Ok(Arc::new(Sales))
                 },
@@ -212,10 +213,6 @@ inventory::submit! {
                 bilibi_authz::SystemPrincipalDefinition {
                     name: crate::packing_subscriber::PACKING_PRINCIPAL,
                     capabilities: &[MANAGE],
-                },
-                bilibi_authz::SystemPrincipalDefinition {
-                    name: crate::quotation_mail_worker::PRINCIPAL,
-                    capabilities: &[MANAGE, VIEW, bilibi_company::VIEW, "admin.address.view"],
                 },
                 bilibi_authz::SystemPrincipalDefinition {
                     name: crate::quotation_mail_worker::MONITOR,

@@ -4,13 +4,12 @@
 use crate::{
     operations::services,
     prepare,
-    quotation_mail_worker::{PRINCIPAL, WORKER},
-    store, Record, MANAGE, MODULE, VIEW,
+    quotation_mail_worker::{check_rate_limits, WORKER},
+    store, Record, MANAGE, MODULE,
 };
 use bilibi_agent_api::{
     Channels, Error, Handler, Operation, OperationClient, OperationFuture, Result, WriteHandler,
 };
-use bilibi_authz::SystemScope;
 use bilibi_database::{Change, MutationTransaction};
 use bilibi_mail::Address;
 use bilibi_module_registry::{Contribution, Provenance};
@@ -19,7 +18,7 @@ use bilibi_templates::{
     Audience, Context, DefaultText, Output, Slot, Template as Wording, Value as Fact, Variable,
     CATALOGUE,
 };
-use bilibi_tenancy::{ReadClient, Scope};
+use bilibi_tenancy::{Channel, ReadClient, Scope};
 use jiff::civil::Date;
 use serde_json::{json, Value};
 use std::str::FromStr;
@@ -340,7 +339,18 @@ impl PreparedEmail {
     }
 }
 
-async fn prepare_send(c: &dyn OperationClient, scope: &Scope, v: &Value) -> Result<PreparedEmail> {
+async fn prepare_send(
+    c: &dyn OperationClient,
+    scope: &Scope,
+    v: &Value,
+    lock_limits: bool,
+) -> Result<PreparedEmail> {
+    if scope.principal().is_some()
+        || scope.impersonator().is_some()
+        || scope.channel() == Channel::Job
+    {
+        return Err(Error::Forbidden);
+    }
     let company = prepare::integer(v, "company_id")?;
     let id = prepare::integer(v, "id")?;
     crate::authorize(c, scope, company, MANAGE).await?;
@@ -465,32 +475,7 @@ async fn prepare_send(c: &dyn OperationClient, scope: &Scope, v: &Value) -> Resu
         ));
     }
 
-    if let Some(tx) = c.transaction() {
-        let system = SystemScope::rehydrate(tx, scope.tenant(), Some(PRINCIPAL)).await?;
-        for capability in [MANAGE, VIEW] {
-            bilibi_authz::authorize_system(tx, &system, capability)
-                .await
-                .map_err(|_| {
-                    bilibi_agent_api::invalid(
-                        "base",
-                        "Quotation email delivery is paused in Automation access. Ask an administrator to re-enable it.",
-                    )
-                })?;
-        }
-    } else {
-        let sql = c.sql_client().await?;
-        let system = SystemScope::rehydrate(sql, scope.tenant(), Some(PRINCIPAL)).await?;
-        for capability in [MANAGE, VIEW] {
-            bilibi_authz::authorize_system(sql, &system, capability)
-                .await
-                .map_err(|_| {
-                    bilibi_agent_api::invalid(
-                        "base",
-                        "Quotation email delivery is paused in Automation access. Ask an administrator to re-enable it.",
-                    )
-                })?;
-        }
-    }
+    check_rate_limits(c, scope, record.id, &to, lock_limits).await?;
 
     Ok(PreparedEmail {
         company,
@@ -519,10 +504,9 @@ pub(crate) async fn commit(
             bilibi_company::WriteError::Access(error) => error.into(),
             _ => bilibi_database::Error::Internal.into(),
         })?;
-    let prepared = prepare_send(tx.sql(), scope, v).await?;
+    let prepared = prepare_send(tx.sql(), scope, v, true).await?;
     let tenant = scope.tenant();
     let user_id = scope.user();
-    let impersonator_id = scope.impersonator().map(|op| op.user());
 
     let saved = if prepared.record.status == "draft" {
         let facts = prepared.record.facts.clone();
@@ -559,8 +543,8 @@ pub(crate) async fn commit(
                 let row = sql
                     .query_one(
                         "INSERT INTO commerce_sales_quotation_mail \
-                         (tenant_id, company_id, document_id, recipient, subject, body, status, requested_by_user_id, impersonator_id) \
-                         VALUES ($1, $2, $3, $4, $5, $6, 'queued', $7, $8) RETURNING id",
+                         (tenant_id, company_id, document_id, recipient, subject, body, status, requested_by_user_id) \
+                         VALUES ($1, $2, $3, $4, $5, $6, 'queued', $7) RETURNING id",
                         &[
                             &tenant,
                             &company,
@@ -569,7 +553,6 @@ pub(crate) async fn commit(
                             &subject,
                             &body,
                             &user_id,
-                            &impersonator_id,
                         ],
                     )
                     .await?;
@@ -590,19 +573,40 @@ pub(crate) async fn commit(
         })
         .await?;
 
-    let system = SystemScope::rehydrate(tx.sql(), tenant, Some(PRINCIPAL)).await?;
     let svc = services()?;
-    svc.queue
-        .enqueue_system_within(
+    let job_id = svc
+        .queue
+        .enqueue_for(
             tx,
-            &system,
+            scope,
             WORKER,
             json!({
                 "company_id": company,
                 "mail_id": mail_id,
             }),
         )
-        .await?;
+        .await?
+        .id();
+    tx.mutate(move |sql| {
+        Box::pin(async move {
+            sql.execute(
+                "UPDATE commerce_sales_quotation_mail SET job_id=$4 \
+                 WHERE tenant_id=$1 AND company_id=$2 AND id=$3",
+                &[&tenant, &company, &mail_id, &job_id],
+            )
+            .await?;
+            Ok((
+                (),
+                vec![Change {
+                    kind: "commerce.sales.quotation_mail".into(),
+                    id: mail_id,
+                    old: json!({"job_id": null}),
+                    new: json!({"document_id": doc_id, "job_id": job_id}),
+                }],
+            ))
+        })
+    })
+    .await?;
 
     Ok(json!({
         "id": saved.id,
@@ -629,7 +633,7 @@ impl WriteHandler for SendEmailWrite {
         s: &'a Scope,
         v: &'a Value,
     ) -> OperationFuture<'a> {
-        Box::pin(async move { Ok(prepare_send(c, s, v).await?.review().into()) })
+        Box::pin(async move { Ok(prepare_send(c, s, v, false).await?.review().into()) })
     }
 
     fn commit<'a>(
