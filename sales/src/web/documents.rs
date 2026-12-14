@@ -117,6 +117,7 @@ pub(super) struct DocState {
     pub(super) manage: bool,
     pub(super) confirm: bool,
     pub(super) editing: bool,
+    pub(super) previewing: bool,
     /// When `Some(idx)` (or `Some(usize::MAX)` for new line) on a draft detail page, shows the line editor.
     pub(super) editing_line: Option<usize>,
     pub(super) line_form: HashMap<String, String>,
@@ -131,6 +132,7 @@ pub(super) struct DocState {
     pub(super) redirect: Option<String>,
     pub(super) total: u64,
     pub(super) companies: Vec<crate::companies::Company>,
+    pub(super) customer_names: HashMap<String, String>,
     pub(super) company_touched: bool,
     pub(super) available_panels: Vec<RecordPanel>,
     pub(super) panels: Vec<DocPanel>,
@@ -148,26 +150,26 @@ impl DocState {
         let id = params::positive_id(params.get("id").map(String::as_str));
         let cols = if k == "delivery" {
             vec![
+                ("customer", "Customer"),
                 ("company", "Company"),
                 ("code", "Number"),
-                ("customer", "Customer"),
                 ("order", "Sales order"),
                 ("status", "Status"),
             ]
         } else if k == "return" {
             vec![
+                ("customer", "Customer"),
                 ("company", "Company"),
                 ("code", "Number"),
-                ("customer", "Customer"),
                 ("order", "Sales order"),
                 ("total", "Total"),
                 ("status", "Status"),
             ]
         } else {
             vec![
+                ("customer", "Customer"),
                 ("company", "Company"),
                 ("code", "Number"),
-                ("customer", "Customer"),
                 ("total", "Total"),
                 ("status", "Status"),
             ]
@@ -203,6 +205,7 @@ impl DocState {
             framed,
             list: list(q)?,
             companies: Vec::new(),
+            customer_names: HashMap::new(),
             company_touched: q.contains_key("company"),
             columns: PageColumns::mount(
                 p.views.clone(),
@@ -227,6 +230,7 @@ impl DocState {
             manage: false,
             confirm: false,
             editing: preload_order,
+            previewing: false,
             editing_line: None,
             line_form: HashMap::new(),
             line_errors: BTreeMap::new(),
@@ -252,7 +256,7 @@ impl DocState {
             || title_for_kind(self.kind).into(),
             |r| {
                 format!(
-                    "{} {}",
+                    "{} #{}",
                     match self.kind {
                         "quotation" => "Quotation",
                         "delivery" => "Delivery order",
@@ -265,21 +269,37 @@ impl DocState {
         )
     }
 
+    pub(super) fn selected_companies(&self) -> Vec<String> {
+        let mut selected = Vec::new();
+        if let Some(raw) = self.list.filters.get("company") {
+            for part in raw.split(',') {
+                if let Ok(id) = part.trim().parse::<i64>() {
+                    if id > 0 && self.companies.iter().any(|company| company.id == id) {
+                        let key = id.to_string();
+                        if !selected.contains(&key) {
+                            selected.push(key);
+                        }
+                    }
+                }
+            }
+        }
+        selected
+    }
+
     fn listed_companies(&self) -> Vec<i64> {
-        let selected = self
-            .list
-            .filters
-            .get("company")
-            .and_then(|value| value.parse::<i64>().ok())
-            .filter(|id| *id > 0 && self.companies.iter().any(|company| company.id == *id));
-        match selected {
-            Some(id) => vec![id],
-            None => self
-                .companies
+        let selected: Vec<i64> = self
+            .selected_companies()
+            .into_iter()
+            .filter_map(|id| id.parse::<i64>().ok())
+            .collect();
+        if !selected.is_empty() {
+            selected
+        } else {
+            self.companies
                 .iter()
                 .map(|company| company.id)
                 .filter(|id| *id > 0)
-                .collect(),
+                .collect()
         }
     }
 
@@ -435,6 +455,20 @@ impl DocState {
                     },
                 })
                 .collect();
+            self.customer_names.clear();
+            let customer_code = text(&record.facts, "customer_code").to_owned();
+            if !customer_code.is_empty() {
+                let c = db.get().await?;
+                if let Ok(found) = self
+                    .parties
+                    .parties_by_codes(&**c, s, &[customer_code])
+                    .await
+                {
+                    for party in found {
+                        self.customer_names.entry(party.code).or_insert(party.name);
+                    }
+                }
+            }
             self.record = Some(record);
             self.history = self.sales.history(db, s, company, id).await?;
         } else {
@@ -481,6 +515,21 @@ impl DocState {
                         self.list.offset().min(i64::MAX as u64) as i64,
                     )
                     .await?;
+            }
+            self.customer_names.clear();
+            let codes: Vec<String> = self
+                .rows
+                .iter()
+                .map(|r| text(&r.facts, "customer_code").to_owned())
+                .filter(|code| !code.is_empty())
+                .collect();
+            if !codes.is_empty() {
+                let c = db.get().await?;
+                if let Ok(found) = self.parties.parties_by_codes(&**c, s, &codes).await {
+                    for party in found {
+                        self.customer_names.entry(party.code).or_insert(party.name);
+                    }
+                }
             }
             self.columns
                 .load(

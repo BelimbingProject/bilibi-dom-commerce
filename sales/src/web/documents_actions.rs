@@ -274,12 +274,29 @@ impl DocState {
 
         match event {
             "clear-flash" => self.flash = None,
+            "open_preview" => self.previewing = true,
+            "close_preview" => self.previewing = false,
             "filters" => {
                 self.company_touched = true;
                 self.list.apply_filters(
                     &params::form_values_checked(v, "filters", params::FIELD_LIMIT)
                         .map_err(Error::refused)?,
                 );
+                if let Some(posted) = v.get("filters[company][]").and_then(Value::as_array) {
+                    let mut ids = Vec::new();
+                    for item in posted.iter().filter_map(Value::as_str) {
+                        if let Ok(id) = item.trim().parse::<i64>() {
+                            if id > 0 {
+                                let key = id.to_string();
+                                if !ids.contains(&key) {
+                                    ids.push(key);
+                                }
+                            }
+                        }
+                    }
+                    self.list.filters.insert("company".into(), ids.join(","));
+                    self.list.page = 1;
+                }
             }
             "page" => self.list.put_page(Some(text(v, "page"))),
             "grid" => {
@@ -518,6 +535,75 @@ impl DocState {
             "clear_draft_line_product" => {
                 self.line_form.remove("product");
                 self.line_form.remove("product_search");
+            }
+            "save_grid_lines" => {
+                let Some(record) = self.record.clone() else {
+                    return Ok(());
+                };
+                if record.status != "draft" || !matches!(self.kind, "quotation" | "order") {
+                    return Ok(());
+                }
+                let raw_rows = text(v, "rows");
+                let parsed: Vec<Value> = serde_json::from_str(raw_rows).unwrap_or_default();
+                let lines: Vec<Value> = parsed
+                    .into_iter()
+                    .filter(|row| {
+                        !text(row, "description").trim().is_empty()
+                            || !text(row, "unit_price").trim().is_empty()
+                    })
+                    .map(|row| {
+                        let qty = text(&row, "quantity").trim();
+                        let unit = text(&row, "unit").trim();
+                        let price = text(&row, "unit_price").trim();
+                        let tax_code = text(&row, "tax_code").trim();
+                        let tax_rate = text(&row, "tax_rate").trim();
+                        json!({
+                            "description": text(&row, "description").trim(),
+                            "quantity": if qty.is_empty() { "1" } else { qty },
+                            "unit": if unit.is_empty() { "unit" } else { unit },
+                            "unit_price": if price.is_empty() { "0.00" } else { price },
+                            "tax_code": if tax_code.is_empty() { "NONE" } else { tax_code },
+                            "tax_rate": if tax_rate.is_empty() { "0" } else { tax_rate },
+                        })
+                    })
+                    .collect();
+                if lines.is_empty() {
+                    return Ok(());
+                }
+                let contract = if self.kind == "quotation" {
+                    "commerce.sales.quotation.update"
+                } else {
+                    "commerce.sales.order.update"
+                };
+                let call = Call {
+                    scope,
+                    credential,
+                    service: PAGES,
+                    event: "save_grid_lines",
+                    contract,
+                };
+                let input = json!({
+                    "company_id": record.company_id,
+                    "id": record.id,
+                    "revision": record.revision,
+                    "lines": lines,
+                });
+                match self.contracts.submit(db, &call, input).await {
+                    Ok(_) => {
+                        self.flash = None;
+                        self.line_errors.clear();
+                    }
+                    Err(bilibi_agent_api::Error::InvalidInput(fields)) => {
+                        self.line_errors = fields;
+                        self.flash = Some((
+                            StatusKind::Error,
+                            "Some line values could not be saved. Check the grid values.".into(),
+                        ));
+                    }
+                    Err(e) => {
+                        self.flash = Some((StatusKind::Error, contract_error_message(&e)));
+                    }
+                }
             }
             "save_draft_line" => {
                 let keep_product = self.line_form.get("product").cloned();

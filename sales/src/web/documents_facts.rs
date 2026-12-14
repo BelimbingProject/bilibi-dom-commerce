@@ -6,6 +6,14 @@ use bilibi_ui::*;
 use rust_decimal::Decimal;
 use std::str::FromStr;
 
+fn title_case(value: &str) -> String {
+    let mut chars = value.chars();
+    match chars.next() {
+        Some(first) => format!("{}{}", first.to_uppercase(), chars.as_str()),
+        None => String::new(),
+    }
+}
+
 pub(super) fn form_field(state: &DocState, key: &str, label: &str) -> Field {
     Field::in_form("form", key)
         .label(label)
@@ -278,15 +286,15 @@ pub(super) fn render_detail_facts(state: &DocState, record: &Record) -> Result<H
             Fact {
                 title: "Status",
                 id: "status",
-                value: Html::text(&record.status),
+                value: Html::text(&title_case(&record.status)),
             },
             Fact {
-                title: "Code",
+                title: "Number",
                 id: "code",
-                value: Html::text(&record.code),
+                value: Html::text(&format!("#{}", record.code)),
             },
             Fact {
-                title: "Customer code",
+                title: "Customer",
                 id: "customer_code",
                 value: Html::text(text(&record.facts, "customer_code")),
             },
@@ -472,12 +480,12 @@ pub(super) fn render_detail_facts(state: &DocState, record: &Record) -> Result<H
         Fact {
             title: "Status",
             id: "status",
-            value: Html::text(&record.status),
+            value: Html::text(&title_case(&record.status)),
         },
         Fact {
-            title: "Code",
+            title: "Number",
             id: "code",
-            value: Html::text(&record.code),
+            value: Html::text(&format!("#{}", record.code)),
         },
         Fact {
             title: "Customer type",
@@ -562,21 +570,23 @@ pub(super) fn render_detail_facts(state: &DocState, record: &Record) -> Result<H
             )?,
         });
     }
-    facts.push(Fact {
-        title: "Subtotal",
-        id: "subtotal",
-        value: Html::text(text(&record.facts, "subtotal")),
-    });
-    facts.push(Fact {
-        title: "Tax",
-        id: "tax_total",
-        value: Html::text(text(&record.facts, "tax_total")),
-    });
-    facts.push(Fact {
-        title: "Total",
-        id: "total",
-        value: Html::text(text(&record.facts, "total")),
-    });
+    if !matches!(state.kind, "quotation" | "order") {
+        facts.push(Fact {
+            title: "Subtotal",
+            id: "subtotal",
+            value: Html::text(text(&record.facts, "subtotal")),
+        });
+        facts.push(Fact {
+            title: "Tax",
+            id: "tax_total",
+            value: Html::text(text(&record.facts, "tax_total")),
+        });
+        facts.push(Fact {
+            title: "Total",
+            id: "total",
+            value: Html::text(text(&record.facts, "total")),
+        });
+    }
     render(&Facts {
         id: "record-facts",
         items: facts,
