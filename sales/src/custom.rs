@@ -187,20 +187,21 @@ pub(crate) async fn validate_and_merge(
     }
 }
 
-/// Filters a quotation's custom fields down to active keys of the target order record type.
-pub(crate) async fn carry_to_order(
+/// Filters stored custom fields down to active keys of `record_type`.
+pub(crate) async fn carry_active(
     fields: &CustomFields,
     client: &dyn ReadClient,
     scope: &Scope,
-    quote_custom: &Value,
+    record_type: &str,
+    source_custom: &Value,
 ) -> bilibi_database::Result<Value> {
-    let Some(map) = quote_custom.as_object() else {
+    let Some(map) = source_custom.as_object() else {
         return Ok(json!({}));
     };
     if map.is_empty() {
         return Ok(json!({}));
     }
-    let active = fields.active(client, scope, ORDER_TYPE).await?;
+    let active = fields.active(client, scope, record_type).await?;
     let mut out = Map::new();
     for def in active {
         if let Some(val) = map.get(&def.key) {
@@ -208,4 +209,14 @@ pub(crate) async fn carry_to_order(
         }
     }
     Ok(Value::Object(out))
+}
+
+/// Filters a quotation's custom fields down to active keys of the target order record type.
+pub(crate) async fn carry_to_order(
+    fields: &CustomFields,
+    client: &dyn ReadClient,
+    scope: &Scope,
+    quote_custom: &Value,
+) -> bilibi_database::Result<Value> {
+    carry_active(fields, client, scope, ORDER_TYPE, quote_custom).await
 }

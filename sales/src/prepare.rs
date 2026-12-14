@@ -65,14 +65,14 @@ pub(crate) fn money(d: Decimal, places: u32) -> Decimal {
     d.rescale(places);
     d
 }
-fn date(v: &Value, k: &str) -> Result<String> {
+pub(crate) fn date(v: &Value, k: &str) -> Result<String> {
     let s = required(v, k, 10)?;
     if s.len() != 10 || jiff::civil::Date::from_str(&s).is_err() {
         return Err(bilibi_agent_api::invalid(k, "Enter a date as YYYY-MM-DD."));
     }
     Ok(s)
 }
-fn today() -> String {
+pub(crate) fn today() -> String {
     jiff::Timestamp::now()
         .to_zoned(jiff::tz::TimeZone::UTC)
         .date()
@@ -111,7 +111,7 @@ impl Prepared {
     }
 }
 
-async fn currency(
+pub(crate) async fn currency(
     sql: &tokio_postgres::Transaction<'_>,
     scope: &Scope,
     code: &str,
@@ -130,7 +130,7 @@ async fn currency(
     Ok(currency)
 }
 
-async fn resolve_lines(
+pub(crate) async fn resolve_lines(
     c: &dyn OperationClient,
     sql: &tokio_postgres::Transaction<'_>,
     scope: &Scope,
@@ -231,7 +231,7 @@ async fn resolve_lines(
     Ok((lines, subtotal, tax_total))
 }
 
-async fn apply_terms(
+pub(crate) async fn apply_terms(
     c: &dyn OperationClient,
     tenant: i64,
     co: i64,

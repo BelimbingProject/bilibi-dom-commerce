@@ -7,6 +7,7 @@ mod contributions;
 mod custom;
 mod delivery;
 mod delivery_layout;
+mod duplicate;
 mod follow_up;
 mod handoff;
 mod issuing;
@@ -151,6 +152,18 @@ impl Sales {
         let client = db.get().await?;
         let listed = companies::allowed(&**client, scope, VIEW).await?;
         Ok(listed.into_iter().map(|company| company.id).collect())
+    }
+
+    /// Duplicate an existing quotation (in any status) into a new draft quotation,
+    /// optionally overriding customer, contact, target company, pricing date,
+    /// validity date, reference, trade terms or custom fields.
+    pub async fn duplicate_quotation(
+        &self,
+        tx: &mut bilibi_database::MutationTransaction<'_>,
+        scope: &Scope,
+        input: &Value,
+    ) -> bilibi_agent_api::Result<Record> {
+        duplicate::commit(tx, scope, input).await
     }
 }
 /// Writes prove the work company through Core Company. Company 0 is never one.

@@ -532,6 +532,16 @@ pub(super) fn render_view(state: &DocState) -> Result<Html> {
                 close_event: "close_preview".into(),
             })?;
         } else {
+            if state.kind == "quotation" && state.manage {
+                header_actions.push(&render(&Button {
+                    id: "commerce-duplicate",
+                    button_type: "button",
+                    event: "duplicate_quotation",
+                    working: "Duplicating…",
+                    body: Html::text("Duplicate"),
+                    ..Button::default()
+                })?);
+            }
             header_actions.push(&render(&Button {
                 id: "commerce-preview",
                 event: "open_preview",

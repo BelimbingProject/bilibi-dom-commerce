@@ -188,6 +188,7 @@ inventory::submit! {
                 ("return_transition", "commerce.sales.return.transition"),
                 ("confirm_action", "commerce.sales.return.transition"),
                 ("create_quotation", "commerce.sales.quotation.create"),
+                ("duplicate_quotation", "commerce.sales.quotation.duplicate"),
                 ("save_grid_lines", "commerce.sales.quotation.update"),
                 ("save_draft_line", "commerce.sales.quotation.update"),
                 ("remove_line", "commerce.sales.quotation.update"),
