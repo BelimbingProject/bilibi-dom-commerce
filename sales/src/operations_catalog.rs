@@ -126,7 +126,7 @@ impl WriteHandler for CatalogWrite {
                         .ok_or(Error::NotFound)?;
                     if let Some(rev) = v.get("revision").and_then(Value::as_i64) {
                         if rev != existing.revision {
-                            return Err(bilibi_database::Error::Conflict.into());
+                            return Err(bilibi_agent_api::record_changed(existing.revision));
                         }
                     }
                     json!({"company_id": company, "code": existing.code, "active": active})

@@ -47,8 +47,9 @@ fn check<'a>(
             "SELECT revision,status FROM commerce_sales_documents WHERE tenant_id=$1 AND id=$2 AND company_id=$3 AND kind='order' FOR UPDATE",
             &[&scope.tenant(), &id, &company],
         ).await?.ok_or(Error::NotFound)?;
-        if input["expected_revision"].as_i64() != Some(row.get::<_, i64>(0)) {
-            return Err(Error::Conflict);
+        let current_revision = row.get::<_, i64>(0);
+        if input["expected_revision"].as_i64() != Some(current_revision) {
+            return Err(Error::stale(current_revision));
         }
         if row.get::<_, String>(1) != "confirmed" {
             return Err(Error::Refused(

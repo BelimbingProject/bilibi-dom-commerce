@@ -1,7 +1,7 @@
-use crate::{custom, prepare, records, shipping, store, CONFIRM, MANAGE, MODULE};
+use crate::{custom, plan_refs, prepare, records, shipping, store, CONFIRM, MANAGE, MODULE};
 use bilibi_agent_api::{
     Channels, CreatedRecord, Definitions, Error, Handler, Operation, OperationClient,
-    OperationFuture, WriteHandler, DEFINITIONS,
+    OperationFuture, PlanReferences, WriteHandler, DEFINITIONS,
 };
 use bilibi_custom_fields::CustomFields;
 use bilibi_database::MutationTransaction;
@@ -107,6 +107,9 @@ impl Write {
         if self.0 == "order.transition" && prepare::text(v, "status") == "confirmed" {
             crate::authorize(c, s, company, CONFIRM).await?;
         }
+        if tx.is_none() {
+            bilibi_company::preview_writable_company(c, company, "company_id")?;
+        }
         let company_row = c
             .query_opt(
                 "SELECT status FROM companies WHERE tenant_id=$1 AND id=$2 AND deleted_at IS NULL FOR NO KEY UPDATE",
@@ -150,6 +153,9 @@ impl WriteHandler for Write {
             id_pointer: "/id",
         })
     }
+    fn accepts_references(&self) -> &'static [(&'static str, &'static str)] {
+        plan_refs::accepts_for(self.0)
+    }
     fn owner(&self) -> &'static str {
         MODULE
     }
@@ -162,6 +168,22 @@ impl WriteHandler for Write {
         Box::pin(async move {
             let input = self.input(c, s, v).await?;
             Ok(self.prepare(c, s, &input, None).await?.review().into())
+        })
+    }
+    fn preview_dependent<'a>(
+        &'a self,
+        c: &'a dyn OperationClient,
+        s: &'a Scope,
+        v: &'a Value,
+        references: &'a PlanReferences,
+    ) -> OperationFuture<'a> {
+        Box::pin(async move {
+            let input = self.input(c, s, v).await?;
+            Ok(
+                plan_refs::preview_dependent_write(c, s, self.0, &input, references)
+                    .await?
+                    .into(),
+            )
         })
     }
     fn commit<'a>(
@@ -489,9 +511,10 @@ fn schema(action: &str) -> Value {
         }});
     }
     if action == "delivery.transition" {
-        return json!({"type":"object","required":["company_id","id","revision","status"],"properties":{
+        return json!({"type":"object","required":["company_id","revision","status"],"properties":{
             "company_id":{"type":"integer","minimum":1},
-            "id":{"type":"integer","minimum":1},
+            "id":{"type":"integer","minimum":1,"description":"Internal delivery ID (or pass number instead). Supports same-plan {\"$ref\":\"N.id\"}."},
+            "number":{"type":"string","maxLength":32,"description":"User-facing delivery number (e.g. \"2\" or \"#2\") when id is omitted."},
             "revision":{"type":"integer","minimum":1},
             "status":{"type":"string","enum":["shipped","delivered","cancelled"]},
             "reason":{"type":"string","maxLength":500}
@@ -508,9 +531,10 @@ fn schema(action: &str) -> Value {
         }});
     }
     if action == "return.transition" {
-        return json!({"type":"object","required":["company_id","id","revision","status"],"properties":{
+        return json!({"type":"object","required":["company_id","revision","status"],"properties":{
             "company_id":{"type":"integer","minimum":1},
-            "id":{"type":"integer","minimum":1},
+            "id":{"type":"integer","minimum":1,"description":"Internal sales return ID (or pass number instead). Supports same-plan {\"$ref\":\"N.id\"}."},
+            "number":{"type":"string","maxLength":32,"description":"User-facing return number (e.g. \"2\" or \"#2\") when id is omitted."},
             "revision":{"type":"integer","minimum":1},
             "status":{"type":"string","enum":["received","cancelled"]},
             "reason":{"type":"string","maxLength":500}
@@ -543,6 +567,7 @@ fn schema(action: &str) -> Value {
     let mut schema = json!({"type":"object","required":["company_id"],"properties":{
         "company_id":{"type":"integer","minimum":1},
         "id":{"type":"integer","minimum":1},
+        "number":{"type":"string","maxLength":32,"description":"User-facing document number (e.g. \"2\" or \"#2\") when id is omitted."},
         "revision":{"type":"integer","minimum":1},
         "price_on":{"type":"string","maxLength":10},
         "customer_kind":{"type":"string","enum":["company","person"]},
@@ -641,8 +666,8 @@ fn schema(action: &str) -> Value {
             &["company_id", "id", "revision"],
         ),
         _ => (
-            &["company_id", "id", "revision", "status", "reason"],
-            &["company_id", "id", "revision", "status"],
+            &["company_id", "id", "number", "revision", "status", "reason"],
+            &["company_id", "revision", "status"],
         ),
     };
     if let Some(properties) = schema["properties"].as_object_mut() {
@@ -650,7 +675,7 @@ fn schema(action: &str) -> Value {
     }
     schema["required"] = json!(required);
     if action == "order.transition" {
-        schema["required"] = json!(["id", "revision", "status"]);
+        schema["required"] = json!(["revision", "status"]);
     }
     if action.ends_with("transition") {
         if action.starts_with("quotation") {
