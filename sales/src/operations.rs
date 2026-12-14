@@ -386,7 +386,12 @@ impl WriteHandler for Write {
                     }
                 }
             }
-            Ok(json!({"id": record.id, "record": record.snapshot()}).into())
+            Ok(json!({
+                "id": record.id,
+                "number": record.code,
+                "record": record.snapshot(),
+            })
+            .into())
         })
     }
 }
@@ -646,7 +651,59 @@ fn schema(action: &str) -> Value {
     }
     schema
 }
-macro_rules! op {($key:literal,$title:literal,$action:literal)=>{Operation{key:$key,title:$title,summary:$title,keywords:&["sales","commerce","quotation","order","return","catalog"],capability:MANAGE,input:||schema($action),output:||json!({"type":"object"}),handler:Handler::SafeWrite(&Write($action)),channels:Channels::Every,step_up:&[]}};}
+fn output_schema(action: &str) -> Value {
+    let mut record_properties = json!({
+        "id": {"type": "integer", "description": "Internal record ID."},
+        "number": {"type": "string", "description": "User-facing document number for this document kind and company."},
+        "code": {"type": "string", "description": "User-facing document number as text (same value as number)."},
+        "revision": {"type": "integer"},
+        "kind": {"type": "string", "enum": ["quotation", "order", "delivery", "return"]},
+        "status": {"type": "string"},
+        "facts": {"type": "object"}
+    });
+    if action.starts_with("order.") {
+        record_properties["shipping"] = json!({"type": "object"});
+    }
+    if action.starts_with("quotation.") || action.starts_with("order.") {
+        record_properties["custom_fields"] = json!({"type": "object"});
+    }
+    json!({
+        "type": "object",
+        "required": ["id", "number", "record"],
+        "properties": {
+            "id": {"type": "integer", "description": "Internal record ID (use for update, transition, get, and $ref links)."},
+            "number": {"type": "string", "description": "User-facing document number for this document kind and company (assigned on commit; distinct from internal id)."},
+            "record": {
+                "type": "object",
+                "required": ["id", "number", "code", "revision", "kind", "status", "facts"],
+                "properties": record_properties
+            }
+        }
+    })
+}
+macro_rules! op {
+    ($key:literal,$title:literal,$action:literal) => {
+        Operation {
+            key: $key,
+            title: $title,
+            summary: $title,
+            keywords: &[
+                "sales",
+                "commerce",
+                "quotation",
+                "order",
+                "return",
+                "catalog",
+            ],
+            capability: MANAGE,
+            input: || schema($action),
+            output: || output_schema($action),
+            handler: Handler::SafeWrite(&Write($action)),
+            channels: Channels::Every,
+            step_up: &[],
+        }
+    };
+}
 inventory::submit! {Contribution::new(DEFINITIONS,"commerce/sales.operations",Provenance{module:MODULE,source:file!(),line:line!()},&Definitions{
 operations:&[
 op!("commerce.sales.delivery.create","Create a delivery order","delivery.create"),

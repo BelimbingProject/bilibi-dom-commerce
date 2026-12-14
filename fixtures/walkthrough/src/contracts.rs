@@ -15,6 +15,54 @@ fn status_error(preview: &Value) -> &str {
         .unwrap_or("")
 }
 
+async fn assert_created_identity(
+    db: &mut Db,
+    registry: &Registry,
+    manager: &Scope,
+    kind: &str,
+    entry: &Value,
+) -> Result<i64> {
+    let expected_kind = format!("commerce.sales.{kind}");
+    let result = &entry["result"]["result"];
+    let id = result
+        .pointer("/id")
+        .and_then(Value::as_i64)
+        .ok_or(Error::Invalid)?;
+    let number = result["number"].as_str().ok_or(Error::Invalid)?;
+    check(
+        entry["created"] == json!({"kind": expected_kind, "id_pointer": "/id"})
+            && id > 0
+            && !number.is_empty()
+            && id.to_string() != number
+            && result["record"]["id"].as_i64() == Some(id)
+            && result["record"]["number"].as_str() == Some(number)
+            && result["record"]["code"].as_str() == Some(number),
+        &format!(
+            "committing {kind}.create returns distinct id ({id}) and user-facing number (#{number}) with created metadata"
+        ),
+    )?;
+    let got = registry
+        .read(
+            db,
+            manager,
+            &format!("commerce.sales.{kind}.get"),
+            &json!({"company_id": COMPANY, "id": id}),
+        )
+        .await
+        .map_err(|error| {
+            eprintln!("FAILED: {kind}.get after create: {error:?}");
+            Error::Invalid
+        })?;
+    let read = &got["result"];
+    check(
+        read["id"].as_i64() == Some(id)
+            && read["number"].as_str() == Some(number)
+            && read["code"].as_str() == Some(number),
+        &format!("{kind}.get returns the same id ({id}) and number (#{number}) as {kind}.create"),
+    )?;
+    Ok(id)
+}
+
 pub(crate) async fn run(
     db: &mut Db,
     registry: &Registry,
@@ -43,8 +91,10 @@ pub(crate) async fn run(
                     Error::Invalid
                 })?;
             check(
-                described["creates"] == json!({"kind": expected_kind, "id_pointer": "/id"}),
-                &format!("describe {key} reports creates kind {expected_kind} with /id pointer"),
+                described["creates"] == json!({"kind": expected_kind, "id_pointer": "/id"})
+                    && described["output"]["properties"]["id"]["type"] == "integer"
+                    && described["output"]["properties"]["number"]["type"] == "string",
+                &format!("describe {key} reports creates kind {expected_kind} and output schema with id + number"),
             )?;
         }
         for key in [
@@ -85,8 +135,44 @@ pub(crate) async fn run(
     }
     db.release();
 
-    // 2. Committing quotation.create and order.create populates `created` with
-    //    the record kind and resolves the new ID through `id_pointer`.
+    // 2. Previewing quotation.create leaves number null until commit; committing
+    //    quotation.create, order.create, delivery.create, and return.create returns
+    //    both internal id and user-facing number alongside `created` metadata.
+    let quote_input = json!({
+        "company_id": COMPANY,
+        "customer_kind": "company",
+        "customer_code": "company_002",
+        "currency_code": "MYR",
+        "valid_until": "2999-12-31",
+        "reference": "CREATES-PROOF-Q",
+        "lines": [{
+            "description": "Contract Proof Item",
+            "quantity": "2",
+            "unit": "pcs",
+            "unit_price": "15.00",
+            "tax_code": "ZERO",
+            "tax_rate": "0"
+        }]
+    });
+    let quote_preview = plans
+        .preview(
+            db,
+            &Held(manager),
+            &[PlannedOperation {
+                key: "commerce.sales.quotation.create".into(),
+                input: quote_input.clone(),
+            }],
+        )
+        .await
+        .map_err(|error| {
+            eprintln!("FAILED: quotation.create preview: {error:?}");
+            Error::Invalid
+        })?;
+    check(
+        quote_preview["valid"] == true
+            && quote_preview["results"][0]["preview"]["result"]["number"].is_null(),
+        "previewing quotation.create reports number: null before commit allocates it",
+    )?;
     let quote_commit = plans
         .commit(
             db,
@@ -94,22 +180,7 @@ pub(crate) async fn run(
             &Held(manager),
             &[PlannedOperation {
                 key: "commerce.sales.quotation.create".into(),
-                input: json!({
-                    "company_id": COMPANY,
-                    "customer_kind": "company",
-                    "customer_code": "company_002",
-                    "currency_code": "MYR",
-                    "valid_until": "2999-12-31",
-                    "reference": "CREATES-PROOF-Q",
-                    "lines": [{
-                        "description": "Contract Proof Item",
-                        "quantity": "2",
-                        "unit": "pcs",
-                        "unit_price": "15.00",
-                        "tax_code": "ZERO",
-                        "tax_rate": "0"
-                    }]
-                }),
+                input: quote_input,
             }],
         )
         .await
@@ -117,16 +188,14 @@ pub(crate) async fn run(
             eprintln!("FAILED: quotation.create commit: {error:?}");
             Error::Invalid
         })?;
-    let quote_entry = &quote_commit["results"][0];
-    let quote_id = quote_entry["result"]["result"]
-        .pointer("/id")
-        .and_then(Value::as_i64)
-        .ok_or(Error::Invalid)?;
-    check(
-        quote_entry["created"] == json!({"kind": "commerce.sales.quotation", "id_pointer": "/id"})
-            && quote_id > 0,
-        "committing quotation.create populates created and resolves id via /id",
-    )?;
+    let quote_id = assert_created_identity(
+        db,
+        registry,
+        manager,
+        "quotation",
+        &quote_commit["results"][0],
+    )
+    .await?;
 
     // 3. Invalid transitions name current status, allowed next statuses, and expiry.
     let draft_accept = plans
@@ -285,16 +354,9 @@ pub(crate) async fn run(
             eprintln!("FAILED: order.create commit: {error:?}");
             Error::Invalid
         })?;
-    let order_entry = &order_commit["results"][0];
-    let order_id = order_entry["result"]["result"]
-        .pointer("/id")
-        .and_then(Value::as_i64)
-        .ok_or(Error::Invalid)?;
-    check(
-        order_entry["created"] == json!({"kind": "commerce.sales.order", "id_pointer": "/id"})
-            && order_id > 0,
-        "committing order.create populates created and resolves id via /id",
-    )?;
+    let order_id =
+        assert_created_identity(db, registry, manager, "order", &order_commit["results"][0])
+            .await?;
 
     // Confirm the order, create a draft delivery, verify `created` and draft -> delivered refusal.
     plans
@@ -329,17 +391,14 @@ pub(crate) async fn run(
         )
         .await
         .map_err(|_| Error::Invalid)?;
-    let delivery_entry = &delivery_commit["results"][0];
-    let delivery_id = delivery_entry["result"]["result"]
-        .pointer("/id")
-        .and_then(Value::as_i64)
-        .ok_or(Error::Invalid)?;
-    check(
-        delivery_entry["created"]
-            == json!({"kind": "commerce.sales.delivery", "id_pointer": "/id"})
-            && delivery_id > 0,
-        "committing delivery.create populates created and resolves id via /id",
-    )?;
+    let delivery_id = assert_created_identity(
+        db,
+        registry,
+        manager,
+        "delivery",
+        &delivery_commit["results"][0],
+    )
+    .await?;
     let skip_shipped = plans
         .preview(
             db,
@@ -363,6 +422,54 @@ pub(crate) async fn run(
             && msg.contains("shipped, cancelled"),
         &format!("draft -> delivered delivery error names allowed statuses ({msg})"),
     )?;
+
+    // Ship and deliver the delivery, then verify return.create returns both id and number.
+    for (rev, status) in [(1_i64, "shipped"), (2_i64, "delivered")] {
+        plans
+            .commit(
+                db,
+                manager,
+                &Held(manager),
+                &[PlannedOperation {
+                    key: "commerce.sales.delivery.transition".into(),
+                    input: json!({
+                        "company_id": COMPANY,
+                        "id": delivery_id,
+                        "revision": rev,
+                        "status": status
+                    }),
+                }],
+            )
+            .await
+            .map_err(|_| Error::Invalid)?;
+    }
+    let return_commit = plans
+        .commit(
+            db,
+            manager,
+            &Held(manager),
+            &[PlannedOperation {
+                key: "commerce.sales.return.create".into(),
+                input: json!({
+                    "company_id": COMPANY,
+                    "order_id": order_id,
+                    "reason": "Damaged in transit"
+                }),
+            }],
+        )
+        .await
+        .map_err(|error| {
+            eprintln!("FAILED: return.create commit: {error:?}");
+            Error::Invalid
+        })?;
+    let _return_id = assert_created_identity(
+        db,
+        registry,
+        manager,
+        "return",
+        &return_commit["results"][0],
+    )
+    .await?;
 
     Ok(())
 }

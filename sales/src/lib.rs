@@ -53,6 +53,7 @@ impl Record {
     pub fn snapshot(&self) -> Value {
         let mut v = serde_json::json!({
             "id": self.id,
+            "number": self.code,
             "revision": self.revision,
             "kind": self.kind,
             "code": self.code,

@@ -146,6 +146,63 @@ fn return_list_schema() -> Value {
     list_schema(&["draft", "received", "cancelled"])
 }
 
+fn record_output_schema(kind: &str, with_history: bool) -> Value {
+    let mut properties = json!({
+        "id": {"type": "integer", "description": "Internal record ID."},
+        "number": {"type": "string", "description": "User-facing document number for this document kind and company."},
+        "code": {"type": "string", "description": "User-facing document number as text (same value as number)."},
+        "revision": {"type": "integer"},
+        "kind": {"type": "string", "enum": [kind]},
+        "company_id": {"type": "integer"},
+        "status": {"type": "string"},
+        "facts": {"type": "object"},
+        "url": {"type": "string"}
+    });
+    if kind == "order" {
+        properties["shipping"] = json!({"type": "object"});
+    }
+    if matches!(kind, "quotation" | "order") {
+        properties["custom_fields"] = json!({"type": "object"});
+    }
+    let mut required = vec![
+        "id",
+        "number",
+        "code",
+        "revision",
+        "kind",
+        "company_id",
+        "status",
+        "facts",
+        "url",
+    ];
+    if with_history {
+        properties["history"] = json!({"type": "array", "items": {"type": "object"}});
+        required.push("history");
+    }
+    json!({
+        "type": "object",
+        "required": required,
+        "properties": properties
+    })
+}
+
+fn read_output_schema(kind: &str, action: &str) -> Value {
+    if action == "list" {
+        json!({
+            "type": "object",
+            "required": ["items", "total", "page", "page_size"],
+            "properties": {
+                "items": {"type": "array", "items": record_output_schema(kind, false)},
+                "total": {"type": "integer"},
+                "page": {"type": "integer"},
+                "page_size": {"type": "integer"}
+            }
+        })
+    } else {
+        record_output_schema(kind, true)
+    }
+}
+
 const QUOTATION_GUIDE: &str = "\
 Quotations move draft -> sent -> accepted | rejected | expired.
 
@@ -157,7 +214,7 @@ Issuing and lifecycle: call commerce.sales.quotation.transition with company_id,
 
 Quote-to-invoice flow: quotations cannot be converted straight into an invoice (neither pages nor operations offer a direct quote-to-invoice action). Follow the full order-to-invoice flow: quotation (draft -> sent -> accepted via commerce.sales.quotation.transition) -> sales order (draft -> confirmed via commerce.sales.order.create and commerce.sales.order.transition) -> delivery order (draft -> shipped -> delivered via commerce.sales.delivery.create and commerce.sales.delivery.transition) -> Finance invoice (via Finance receivables sales delivery invoice when Finance is mounted).
 
-Reading back and linking: use commerce.sales.quotation.list and commerce.sales.quotation.get (and the matching .list / .get operations for order, delivery and return) under commerce.sales.view. Each returned record includes id, code (document number), revision, status, facts, and url for direct deep-linking.";
+Document numbers and reading back: quotation.create, order.create, delivery.create and return.create return both id (internal record ID for update, transition, get and $ref links) and number (user-facing document number for that kind and company, distinct from id because document kinds share one ID sequence), plus record. Use commerce.sales.quotation.list and commerce.sales.quotation.get (and the matching .list / .get operations for order, delivery and return) under commerce.sales.view. Each returned record includes id, number, code, revision, status, facts, and url for direct deep-linking.";
 
 macro_rules! read_op {
     ($key:literal, $title:literal, $summary:literal, $keywords:expr, $schema:ident, $kind:literal, $action:literal) => {
@@ -168,7 +225,7 @@ macro_rules! read_op {
             keywords: $keywords,
             capability: VIEW,
             input: $schema,
-            output: || json!({"type": "object"}),
+            output: || read_output_schema($kind, $action),
             handler: Handler::Read(&DocumentRead {
                 kind: $kind,
                 action: $action,
