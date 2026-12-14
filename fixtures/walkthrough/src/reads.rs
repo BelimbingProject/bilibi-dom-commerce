@@ -142,11 +142,20 @@ pub(crate) async fn run(
         "quotation list returns the same rows as the page for that company",
     )?;
 
-    // An operating company with no desk for this person. The tenant and the
-    // role still decide it, so the page and the read both return its rows.
+    // An operating company with no desk for this person. The quotation proof
+    // already points a customer relationship at one company, so skip current
+    // trading partners. The tenant and the role still decide the rest, and
+    // the page and the read both return this company's rows.
     let second: i64 = checking
         .query_one(
-            "SELECT id FROM companies WHERE tenant_id=$1 AND id<>$2 AND deleted_at IS NULL ORDER BY id LIMIT 1",
+            "SELECT c.id FROM companies c WHERE c.tenant_id=$1 AND c.id<>$2 AND c.deleted_at IS NULL \
+             AND NOT EXISTS (SELECT 1 FROM company_relationships r \
+             JOIN company_relationship_roles role ON role.tenant_id=r.tenant_id AND role.id=r.role_id \
+             WHERE r.tenant_id=c.tenant_id AND r.target_organisation_id=c.id AND r.unlinked_at IS NULL \
+             AND (r.effective_from IS NULL OR r.effective_from<=CURRENT_DATE) \
+             AND (r.effective_to IS NULL OR r.effective_to>=CURRENT_DATE) \
+             AND role.code IN ('customer','vendor','prospect')) \
+             ORDER BY c.id LIMIT 1",
             &[&TENANT, &COMPANY],
         )
         .await?
