@@ -17,6 +17,7 @@ use serde_json::{json, Value};
 use std::{sync::Arc, time::Duration};
 use tokio_postgres::Transaction;
 
+mod contracts;
 mod order_port;
 mod quotation_port;
 mod reads;
@@ -938,6 +939,7 @@ pub async fn run(url: &str) -> Result<()> {
         db, &registry, &plans, &sales, &checking, &auth, &manager, &outsider,
     )
     .await?;
+    contracts::run(db, &registry, &plans, &checking, &manager).await?;
 
     println!("ALL WALKTHROUGH CHECKS PASSED");
     Ok(())

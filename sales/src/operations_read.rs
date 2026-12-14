@@ -155,6 +155,8 @@ Lines are optional on a draft (0 to 100 lines): omit lines or pass [] to open an
 
 Issuing and lifecycle: call commerce.sales.quotation.transition with company_id, id, current revision, and status (sent, accepted, rejected or expired; reason is required for rejected). Moving draft -> sent requires at least one line and a valid_until date that has not passed. An accepted quotation can be copied once into a sales order via commerce.sales.order.create with quotation_id or quotation_number (omit customer and lines). Direct draft sales orders also allow zero lines and require at least one line before draft -> confirmed.
 
+Quote-to-invoice flow: quotations cannot be converted straight into an invoice (neither pages nor operations offer a direct quote-to-invoice action). Follow the full order-to-invoice flow: quotation (draft -> sent -> accepted via commerce.sales.quotation.transition) -> sales order (draft -> confirmed via commerce.sales.order.create and commerce.sales.order.transition) -> delivery order (draft -> shipped -> delivered via commerce.sales.delivery.create and commerce.sales.delivery.transition) -> Finance invoice (via Finance receivables sales delivery invoice when Finance is mounted).
+
 Reading back and linking: use commerce.sales.quotation.list and commerce.sales.quotation.get (and the matching .list / .get operations for order, delivery and return) under commerce.sales.view. Each returned record includes id, code (document number), revision, status, facts, and url for direct deep-linking.";
 
 macro_rules! read_op {
@@ -264,8 +266,8 @@ inventory::submit! {
             guides: &[Guide {
                 key: "commerce.sales.quotation",
                 title: "Quotations and sales document workflow",
-                summary: "Create draft quotations (including zero-line drafts), edit lines with optional tax codes, issue/transition, convert to sales orders, and read back saved documents.",
-                keywords: &["commerce", "sales", "quotation", "quote", "order", "draft", "sent"],
+                summary: "Create draft quotations (including zero-line drafts), edit lines with optional tax codes, follow the quote -> order -> delivery -> invoice flow, and read back saved documents.",
+                keywords: &["commerce", "sales", "quotation", "quote", "order", "delivery", "invoice", "draft", "sent"],
                 capability: VIEW,
                 body: QUOTATION_GUIDE,
             }],
