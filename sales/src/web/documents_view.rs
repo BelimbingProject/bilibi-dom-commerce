@@ -42,35 +42,6 @@ pub(super) fn document_fields() -> &'static [RecordField] {
 
 #[derive(Template)]
 #[template(
-    source = r#"<div data-print-hide class="mb-3 flex flex-wrap items-center justify-between gap-2"><span class="text-xs text-ink-muted">Print preview</span><div class="flex items-center gap-1.5"><button type="button" data-print-button class="inline-flex h-8 cursor-pointer items-center gap-1.5 rounded-md bg-action px-3 text-xs font-medium text-action-ink hover:opacity-90">Print</button><button type="button" data-event="close_preview" title="Close preview" aria-label="Close preview" class="inline-flex size-8 cursor-pointer items-center justify-center rounded-md border border-line bg-surface text-ink-muted hover:bg-surface-muted hover:text-ink"><svg class="size-4" viewBox="0 0 20 20" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M5 5l10 10M15 5L5 15"/></svg></button></div></div><article data-print-sheet class="mx-auto max-w-3xl rounded-md border border-line bg-white p-8 text-neutral-900 shadow-sm"><div class="flex flex-wrap items-start justify-between gap-6 border-b border-neutral-200 pb-6"><div><p class="text-base font-semibold text-neutral-900">{{ company_name }}</p></div><div class="text-right"><h2 class="text-xl font-semibold tracking-tight text-neutral-900">{{ doc_title }}</h2></div></div><dl class="mt-6 grid grid-cols-2 gap-4 text-sm sm:grid-cols-4"><div><dt class="text-xs text-neutral-500">Customer</dt><dd class="mt-0.5 font-medium text-neutral-900">{{ customer_name }}{% if !customer_code.is_empty() %} <span class="font-normal italic text-neutral-500">{{ customer_code }}</span>{% endif %}</dd></div>{% if !reference.is_empty() %}<div><dt class="text-xs text-neutral-500">Reference</dt><dd class="mt-0.5 text-neutral-900">{{ reference }}</dd></div>{% endif %}{% if !price_on.is_empty() %}<div><dt class="text-xs text-neutral-500">Date</dt><dd class="mt-0.5 tabular-nums text-neutral-900">{{ price_on }}</dd></div>{% endif %}{% if !valid_until.is_empty() %}<div><dt class="text-xs text-neutral-500">Valid until</dt><dd class="mt-0.5 tabular-nums text-neutral-900">{{ valid_until }}</dd></div>{% endif %}</dl><table class="mt-6 w-full border-collapse text-sm"><thead><tr class="border-y border-neutral-300 text-xs font-medium text-neutral-600"><th class="py-2 pr-3 text-left">#</th><th class="py-2 pr-3 text-left">Description</th><th class="py-2 px-2 text-right">Qty</th><th class="py-2 px-2 text-left">Unit</th><th class="py-2 px-2 text-right">Unit price</th><th class="py-2 px-2 text-right">Tax</th><th class="py-2 pl-2 text-right">Total</th></tr></thead><tbody class="divide-y divide-neutral-200">{% for line in lines %}<tr><td class="py-2.5 pr-3 align-top tabular-nums text-neutral-500">{{ loop.index }}</td><td class="py-2.5 pr-3 align-top whitespace-pre-wrap text-neutral-900">{{ line.description }}</td><td class="py-2.5 px-2 align-top text-right tabular-nums text-neutral-900">{{ line.qty }}</td><td class="py-2.5 px-2 align-top text-neutral-600">{{ line.unit }}</td><td class="py-2.5 px-2 align-top text-right tabular-nums text-neutral-900">{{ line.unit_price }}</td><td class="py-2.5 px-2 align-top text-right tabular-nums text-neutral-600">{{ line.tax }}</td><td class="py-2.5 pl-2 align-top text-right tabular-nums font-medium text-neutral-900">{{ line.total }}</td></tr>{% endfor %}</tbody></table><div class="mt-6 flex justify-end"><dl class="min-w-60 space-y-1.5 text-sm"><div class="flex justify-between gap-6 text-neutral-600"><dt>Subtotal</dt><dd class="tabular-nums">{{ subtotal }}</dd></div><div class="flex justify-between gap-6 text-neutral-600"><dt>Tax</dt><dd class="tabular-nums">{{ tax_total }}</dd></div><div class="flex justify-between gap-6 border-t border-neutral-300 pt-2 text-base font-semibold text-neutral-900"><dt>Total</dt><dd class="tabular-nums">{% if !currency.is_empty() %}{{ currency }} {% endif %}{{ grand_total }}</dd></div></dl></div></article>"#,
-    ext = "html"
-)]
-struct DocumentPreview {
-    company_name: String,
-    doc_title: String,
-    customer_name: String,
-    customer_code: String,
-    reference: String,
-    price_on: String,
-    valid_until: String,
-    currency: String,
-    lines: Vec<PreviewLine>,
-    subtotal: String,
-    tax_total: String,
-    grand_total: String,
-}
-
-struct PreviewLine {
-    description: String,
-    qty: String,
-    unit: String,
-    unit_price: String,
-    tax: String,
-    total: String,
-}
-
-#[derive(Template)]
-#[template(
     source = r#"{% if !name.is_empty() %}{{ name }} <span class="italic text-ink-muted">{{ code }}</span>{% else %}{{ code }}{% endif %}"#,
     ext = "html"
 )]
@@ -621,6 +592,7 @@ pub(super) fn render_view(state: &DocState) -> Result<Html> {
                 subtotal: format_money(text(&record.facts, "subtotal")),
                 tax_total: format_money(text(&record.facts, "tax_total")),
                 grand_total: format_money(text(&record.facts, "total")),
+                close_event: "close_preview".into(),
             })?;
         } else {
             header_actions.push(&render(&Button {
