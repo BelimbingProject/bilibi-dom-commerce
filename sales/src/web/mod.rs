@@ -20,6 +20,7 @@ use std::{collections::HashMap, sync::Arc};
 mod custom_ui;
 mod documents;
 mod documents_actions;
+mod documents_email;
 mod documents_facts;
 mod documents_grid;
 mod documents_inline;

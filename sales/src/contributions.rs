@@ -41,6 +41,7 @@ inventory::submit! {
             "base/events",
             "base/grid",
             "base/locale",
+            "base/mail",
             "base/menu",
             "base/queue",
             "base/records",
@@ -48,8 +49,10 @@ inventory::submit! {
             "base/ports",
             "base/tenancy",
             "base/ui",
+            "core/address",
             "core/company",
             "core/currency",
+            "core/person",
             "core/product",
         ],
         migrations: &[
@@ -58,6 +61,7 @@ inventory::submit! {
             ("commerce-sales-003-core-products", include_str!("../migrations/003-core-products.sql")),
             ("commerce-sales-004-com-exp-1", include_str!("../migrations/004-com-exp-1.sql")),
             ("commerce-sales-005-packing-deliveries", include_str!("../migrations/005-packing-deliveries.sql")),
+            ("commerce-sales-006-quotation-mail", include_str!("../migrations/006-quotation-mail.sql")),
         ],
         services: &[
             Service {
@@ -70,6 +74,9 @@ inventory::submit! {
                         services.get(bilibi_currency::SERVICE)?,
                         services.get(bilibi_product::SERVICE)?,
                         services.get(bilibi_custom_fields::SERVICE)?,
+                        services.get(bilibi_queue::SERVICE)?,
+                        services.get(bilibi_templates::SERVICE)?,
+                        services.get("base/settings.store")?,
                     )?;
                     Ok(Arc::new(Sales))
                 },
@@ -87,6 +94,49 @@ inventory::submit! {
                         services.get(bilibi_branding::SERVICE)?,
                         services.get("base/settings.store")?,
                     )))))
+                },
+            },
+            Service {
+                id: crate::quotation_print::RENDERER_SERVICE,
+                factory: |services| {
+                    Ok(Arc::new(crate::quotation_print::QuotationPrint::new(
+                        services.get::<Sales>(SERVICE)?,
+                        services.get("base/artifacts.store")?,
+                        services.get(bilibi_templates::SERVICE)?,
+                        services.get(bilibi_branding::SERVICE)?,
+                        services.get("base/settings.store")?,
+                        services.get("base/tenancy.parties")?,
+                    )))
+                },
+            },
+            Service {
+                id: crate::quotation_print::SERVICE,
+                factory: |services| {
+                    Ok(Arc::new(bilibi_ui::download::DownloadService::<
+                        Scope,
+                        bilibi_database::Error,
+                    >(Arc::new(crate::quotation_print::QuotationDownload::new(
+                        services.get(crate::quotation_print::RENDERER_SERVICE)?,
+                    )))))
+                },
+            },
+            Service {
+                id: crate::quotation_mail_worker::SERVICE,
+                factory: |services| {
+                    Ok(Arc::new(bilibi_queue::HandlerService(Arc::new(
+                        crate::quotation_mail_worker::SendQuotationEmail {
+                            printer: services.get(crate::quotation_print::RENDERER_SERVICE)?,
+                            mailer: services.get(bilibi_mail::SERVICE)?,
+                        },
+                    ))))
+                },
+            },
+            Service {
+                id: crate::quotation_mail_worker::ENDING_SERVICE,
+                factory: |_| {
+                    Ok(Arc::new(bilibi_queue::EndingService(Arc::new(
+                        crate::quotation_mail_worker::QuotationMailEnded,
+                    ))))
                 },
             },
             Service {
@@ -141,12 +191,13 @@ inventory::submit! {
         provenance!(),
         &VocabularyContribution {
             domains: &["commerce"],
-            verbs: &["confirm"],
+            verbs: &["confirm", "fail"],
             capabilities: &[
                 C::tenant(VIEW),
                 C::tenant(MANAGE),
                 C::tenant(CONFIRM),
                 C::tenant(crate::follow_up::MANAGE),
+                C::tenant(crate::quotation_mail_worker::MAIL_FAIL),
             ],
             roles: &[
                 RoleDefinition {
@@ -158,10 +209,16 @@ inventory::submit! {
                 },
                 RoleDefinition::staff(&[VIEW, MANAGE, CONFIRM, crate::follow_up::MANAGE]),
             ],
-            system_principals: &[bilibi_authz::SystemPrincipalDefinition {
-                name: crate::packing_subscriber::PACKING_PRINCIPAL,
-                capabilities: &[MANAGE],
-            }],
+            system_principals: &[
+                bilibi_authz::SystemPrincipalDefinition {
+                    name: crate::packing_subscriber::PACKING_PRINCIPAL,
+                    capabilities: &[MANAGE],
+                },
+                bilibi_authz::SystemPrincipalDefinition {
+                    name: crate::quotation_mail_worker::MONITOR,
+                    capabilities: &[crate::quotation_mail_worker::MAIL_FAIL],
+                },
+            ],
         },
     )
 }
@@ -189,6 +246,7 @@ inventory::submit! {
                 ("confirm_action", "commerce.sales.return.transition"),
                 ("create_quotation", "commerce.sales.quotation.create"),
                 ("duplicate_quotation", "commerce.sales.quotation.duplicate"),
+                ("send_quotation_email", "commerce.sales.quotation.send_email"),
                 ("save_grid_lines", "commerce.sales.quotation.update"),
                 ("save_draft_line", "commerce.sales.quotation.update"),
                 ("remove_line", "commerce.sales.quotation.update"),
@@ -389,6 +447,19 @@ inventory::submit! {
             path: "/commerce/delivery-orders/{id}/pdf",
             service: crate::print::SERVICE,
             operation: "delivery_pdf",
+            access: Access::Capability(VIEW),
+        },
+    )
+}
+inventory::submit! {
+    Contribution::new(
+        bilibi_module_registry::contributions::DOWNLOADS,
+        "commerce/sales.quotation-pdf",
+        provenance!(),
+        &bilibi_module_registry::contributions::Download {
+            path: "/commerce/quotations/{id}/pdf",
+            service: crate::quotation_print::SERVICE,
+            operation: "quotation_pdf",
             access: Access::Capability(VIEW),
         },
     )

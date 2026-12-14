@@ -26,6 +26,9 @@ pub(crate) struct Services {
     pub(crate) currencies: Arc<bilibi_currency::Currencies>,
     pub(crate) products: Arc<bilibi_product::Products>,
     pub(crate) custom_fields: Arc<CustomFields>,
+    pub(crate) queue: Arc<bilibi_queue::Queue>,
+    pub(crate) templates: Arc<bilibi_templates::Templates>,
+    pub(crate) settings: Arc<bilibi_settings::Settings>,
 }
 static SERVICES: OnceLock<Services> = OnceLock::new();
 pub(crate) fn services() -> bilibi_agent_api::Result<&'static Services> {
@@ -33,6 +36,7 @@ pub(crate) fn services() -> bilibi_agent_api::Result<&'static Services> {
         .get()
         .ok_or(bilibi_database::Error::Internal.into())
 }
+#[allow(clippy::too_many_arguments)]
 pub(crate) fn bind(
     events: Arc<Events>,
     records: Arc<Records>,
@@ -40,6 +44,9 @@ pub(crate) fn bind(
     currencies: Arc<bilibi_currency::Currencies>,
     products: Arc<bilibi_product::Products>,
     custom_fields: Arc<CustomFields>,
+    queue: Arc<bilibi_queue::Queue>,
+    templates: Arc<bilibi_templates::Templates>,
+    settings: Arc<bilibi_settings::Settings>,
 ) -> bilibi_module_registry::Result<()> {
     SERVICES
         .set(Services {
@@ -49,6 +56,9 @@ pub(crate) fn bind(
             currencies,
             products,
             custom_fields,
+            queue,
+            templates,
+            settings,
         })
         .map_err(|_| {
             bilibi_module_registry::RegistryError::Service("duplicate commerce binding".into())
@@ -643,11 +653,15 @@ fn schema(action: &str) -> Value {
         schema["required"] = json!(["id", "revision", "status"]);
     }
     if action.ends_with("transition") {
-        schema["properties"]["status"]["enum"] = if action.starts_with("quotation") {
-            json!(["sent", "accepted", "rejected", "expired"])
+        if action.starts_with("quotation") {
+            schema["properties"]["status"]["enum"] =
+                json!(["sent", "accepted", "rejected", "expired"]);
+            schema["properties"]["status"]["description"] = json!(
+                "Target status. Setting 'sent' only updates the quotation status manually and does NOT email the customer; use commerce.sales.quotation.send_email to email the quotation PDF."
+            );
         } else {
-            json!(["confirmed", "cancelled"])
-        };
+            schema["properties"]["status"]["enum"] = json!(["confirmed", "cancelled"]);
+        }
     }
     if action == "quotation.update" {
         schema["properties"]["lines"]["description"] = json!(
@@ -731,7 +745,13 @@ op!(
     "quotation.update"
 ),
 crate::line_patch::QUOTATION_OPERATION,
-op!("commerce.sales.quotation.transition","Change quotation status","quotation.transition"),
+crate::quotation_email::OPERATION,
+op!(
+    "commerce.sales.quotation.transition",
+    "Change quotation status (manual)",
+    "Update a quotation's status manually (for example mark as sent, accepted, rejected or expired). Setting status to 'sent' only flips the status and does NOT email the customer; use commerce.sales.quotation.send_email to email the quotation PDF.",
+    "quotation.transition"
+),
 op!("commerce.sales.order.create","Create a sales order","order.create"),
 op!(
     "commerce.sales.order.update",

@@ -1,6 +1,9 @@
 //! Rendering for quotations, sales orders, delivery orders and sales returns.
 use super::{
     documents::DocState,
+    documents_email::{
+        quotation_confirm_copy, quotation_status_label, render_email_modal, render_email_status,
+    },
     documents_facts::{
         create_fields, draft_line_fields, format_date, line_fields, render_detail_facts,
         render_shipping_facts, shipping_create_fields,
@@ -412,30 +415,39 @@ pub(super) fn render_view(state: &DocState) -> Result<Html> {
             _ => vec![],
         },
     };
+    let status_hint = if state.kind == "quotation"
+        && state.record.as_ref().is_some_and(|r| r.status == "draft")
+    {
+        "Updates status only — does not email the customer. Use Send email above to email the quotation PDF."
+    } else {
+        ""
+    };
+    let mut status_field = Field::in_form("form", "status")
+        .label("New status")
+        .required()
+        .kind(InputKind::Select)
+        .options(
+            action_options
+                .iter()
+                .map(|s| Choice::new(quotation_status_label(state.kind, s), *s))
+                .collect(),
+        );
+    if !status_hint.is_empty() {
+        status_field = status_field.hint(status_hint);
+    }
     let action_fields = vec![
-        Field::in_form("form", "status")
-            .label("New status")
-            .required()
-            .kind(InputKind::Select)
-            .options(action_options.iter().map(|s| Choice::new(*s, *s)).collect()),
+        status_field,
         Field::in_form("form", "reason").label("Reason").hint(
             "Required when rejecting a quotation or cancelling an order, delivery or return.",
         ),
     ];
     let confirmation = if let Some((_, _, input)) = &state.pending {
+        let (consequence, detail, confirm) = quotation_confirm_copy(state.kind, input);
         render(&ConfirmDialog {
             id: "commerce-confirm",
-            consequence: "Change this record?",
-            detail: &format!(
-                "Set status to {}. {}",
-                text(input, "status"),
-                match text(input, "status") {
-                    "confirmed" => "Finance can use this confirmed order to prepare an invoice.",
-                    "received" => "Receiving this return publishes the return event for stock and credit notes.",
-                    _ => "The change stays in the status history.",
-                }
-            ),
-            confirm: "Confirm",
+            consequence,
+            detail: &detail,
+            confirm,
             working: "Saving…",
             confirm_event: "confirm_action",
             cancel_event: "close",
@@ -532,6 +544,19 @@ pub(super) fn render_view(state: &DocState) -> Result<Html> {
                 close_event: "close_preview".into(),
             })?;
         } else {
+            if state.kind == "quotation"
+                && state.manage
+                && matches!(record.status.as_str(), "draft" | "sent")
+            {
+                header_actions.push(&render(&Button {
+                    id: "commerce-send-email",
+                    button_type: "button",
+                    event: "open_send_email",
+                    variant: ButtonVariant::Primary,
+                    body: Html::text("Send email"),
+                    ..Button::default()
+                })?);
+            }
             if state.kind == "quotation" && state.manage {
                 header_actions.push(&render(&Button {
                     id: "commerce-duplicate",
@@ -556,6 +581,19 @@ pub(super) fn render_view(state: &DocState) -> Result<Html> {
             ..BackLink::default()
         })?);
     }
+
+    let email_status_html = render_email_status(state)?;
+    let email_modal = match &state.record {
+        Some(record) => render_email_modal(state, record)?,
+        None => Html::EMPTY,
+    };
+    let status_submit_label = if state.kind == "quotation"
+        && state.record.as_ref().is_some_and(|r| r.status == "draft")
+    {
+        "Mark as sent"
+    } else {
+        "Review change"
+    };
 
     render(&View {
         variant: if state.id.is_some() {
@@ -669,8 +707,11 @@ pub(super) fn render_view(state: &DocState) -> Result<Html> {
         toolbar,
         pagination,
         action_fields,
+        status_submit_label,
         actions: state.manage && !action_options.is_empty(),
         confirmation,
+        email_status_html,
+        email_modal,
         header_panels,
         bottom_panels,
         errors: state.errors.values().flatten().cloned().collect(),
@@ -724,8 +765,11 @@ struct View<'a> {
     toolbar: Html,
     pagination: Html,
     action_fields: Vec<Field>,
+    status_submit_label: &'a str,
     actions: bool,
     confirmation: Html,
+    email_status_html: Html,
+    email_modal: Html,
     header_panels: Html,
     bottom_panels: Html,
     errors: Vec<String>,

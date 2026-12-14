@@ -510,6 +510,55 @@ impl DocState {
         Ok(())
     }
 
+    pub(super) async fn resolve_product_defaults(
+        &self,
+        db: &mut Db,
+        scope: &Scope,
+        company: i64,
+        product_id: i64,
+        customer_kind: &str,
+        customer_code: &str,
+        currency: &str,
+        price_on: &str,
+        quantity: rust_decimal::Decimal,
+    ) -> Result<(String, String, Option<String>)> {
+        let client = db.get().await?;
+        let product = self.products.get(&**client, scope, product_id).await?;
+        let customer_id = if !customer_kind.is_empty() && !customer_code.is_empty() {
+            self.parties
+                .parties_by_codes(&**client, scope, &[customer_code.to_owned()])
+                .await?
+                .into_iter()
+                .find(|i| i.record_kind() == customer_kind)
+                .map(|i| i.record_id())
+        } else {
+            None
+        };
+        let price = if !currency.is_empty() && price_on.parse::<jiff::civil::Date>().is_ok() {
+            crate::catalog::resolve_unit_price(
+                &**client,
+                scope,
+                company,
+                (!customer_kind.is_empty()).then_some(customer_kind),
+                customer_id,
+                product_id,
+                currency,
+                quantity,
+                price_on,
+                &self.products,
+            )
+            .await
+            .map_err(|_| Error::Internal)?
+        } else {
+            None
+        };
+        Ok((
+            product.name,
+            product.base_unit,
+            price.map(|p| p.to_string()),
+        ))
+    }
+
     pub(super) fn read_draft_lines_array(record: &Record) -> Vec<Value> {
         record.facts["lines"]
             .as_array()

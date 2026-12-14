@@ -18,6 +18,10 @@ mod operations_read;
 mod packing_subscriber;
 mod prepare;
 mod print;
+mod quotation_email;
+mod quotation_layout;
+mod quotation_mail_worker;
+mod quotation_print;
 mod records;
 mod returns;
 mod shipping;
@@ -187,6 +191,18 @@ impl Sales {
         input: &Value,
     ) -> bilibi_agent_api::Result<Record> {
         line_patch::commit(tx, scope, "order", input).await
+    }
+
+    /// Queue an email to the customer with the quotation PDF attached.
+    /// Automatically transitions a draft quotation to sent; resending an
+    /// already-sent quotation keeps its sent status.
+    pub async fn send_quotation_email(
+        &self,
+        tx: &mut bilibi_database::MutationTransaction<'_>,
+        scope: &Scope,
+        input: &Value,
+    ) -> bilibi_agent_api::Result<Value> {
+        quotation_email::commit(tx, scope, input).await
     }
 }
 /// Writes prove the work company through Core Company. Company 0 is never one.
