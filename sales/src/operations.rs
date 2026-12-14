@@ -651,7 +651,7 @@ fn schema(action: &str) -> Value {
     }
     schema
 }
-fn output_schema(action: &str) -> Value {
+pub(crate) fn output_schema(action: &str) -> Value {
     let mut record_properties = json!({
         "id": {"type": "integer", "description": "Internal record ID."},
         "number": {"type": "string", "description": "User-facing document number for this document kind and company."},
@@ -711,6 +711,7 @@ op!("commerce.sales.delivery.transition","Ship, deliver or cancel a delivery ord
 op!("commerce.sales.return.create","Create a sales return order","return.create"),
 op!("commerce.sales.return.transition","Receive or cancel a sales return order","return.transition"),
 op!("commerce.sales.quotation.create","Create a quotation","quotation.create"),
+crate::duplicate::OPERATION,
 op!("commerce.sales.quotation.update","Edit a draft quotation","quotation.update"),
 op!("commerce.sales.quotation.transition","Change quotation status","quotation.transition"),
 op!("commerce.sales.order.create","Create a sales order","order.create"),

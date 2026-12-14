@@ -18,6 +18,7 @@ use std::{sync::Arc, time::Duration};
 use tokio_postgres::Transaction;
 
 mod contracts;
+mod duplicate;
 mod order_port;
 mod quotation_port;
 mod reads;
@@ -942,6 +943,10 @@ pub async fn run(url: &str) -> Result<()> {
     .await?;
     contracts::run(db, &registry, &plans, &checking, &manager).await?;
     worksheet_grid::run(db, &services, &plans, &sales, &checking, &manager).await?;
+    duplicate::run(
+        db, &services, &registry, &plans, &sales, &boundary, &checking, &manager, &outsider,
+    )
+    .await?;
 
     println!("ALL WALKTHROUGH CHECKS PASSED");
     Ok(())

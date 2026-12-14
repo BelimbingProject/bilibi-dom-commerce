@@ -79,6 +79,10 @@ pub(crate) async fn run(
                 "commerce.sales.quotation.create",
                 "commerce.sales.quotation",
             ),
+            (
+                "commerce.sales.quotation.duplicate",
+                "commerce.sales.quotation",
+            ),
             ("commerce.sales.order.create", "commerce.sales.order"),
             ("commerce.sales.delivery.create", "commerce.sales.delivery"),
             ("commerce.sales.return.create", "commerce.sales.return"),
