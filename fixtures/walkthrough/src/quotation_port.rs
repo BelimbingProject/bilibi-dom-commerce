@@ -98,6 +98,21 @@ pub(crate) async fn run(
         )?;
     }
 
+    // The fixture company is a customer only once a current customer
+    // relationship points at it. That is what Core Company treats as not an
+    // issuing company.
+    {
+        let client = db.get().await?;
+        client
+            .execute(
+                "INSERT INTO company_relationships (tenant_id, source_organisation_id, target_organisation_id, role_id) \
+                 SELECT $1, $2, $3, id FROM company_relationship_roles WHERE tenant_id=$1 AND code='customer'",
+                &[&TENANT, &COMPANY, &customer],
+            )
+            .await?;
+    }
+    db.release();
+
     // The customer is visible, and this caller can sell, so the refusal names
     // the mistake. An id this caller cannot read stays an access error.
     let mut wrong_company = request(customer, "2999-12-31");
@@ -118,7 +133,9 @@ pub(crate) async fn run(
                 .as_str()
                 .unwrap_or("")
                 .contains("issuing company"),
-        "a customer company used as company_id is refused as the issuing company",
+        &format!(
+            "a customer company used as company_id is refused as the issuing company, got {answer}"
+        ),
     )?;
     tx.commit().await?;
     check(
