@@ -136,6 +136,7 @@ pub(super) struct DocState {
     pub(super) company_touched: bool,
     pub(super) available_panels: Vec<RecordPanel>,
     pub(super) panels: Vec<DocPanel>,
+    pub(super) email: super::documents_email::EmailState,
 }
 
 impl DocState {
@@ -248,6 +249,7 @@ impl DocState {
             total: 0,
             available_panels: p.panels.clone(),
             panels: Vec::new(),
+            email: super::documents_email::EmailState::default(),
         })
     }
 
@@ -471,6 +473,7 @@ impl DocState {
             }
             self.record = Some(record);
             self.history = self.sales.history(db, s, company, id).await?;
+            self.load_quotation_mail(db, s, company, id).await?;
         } else {
             self.panels.clear();
             let listed = self.listed_companies();
@@ -655,55 +658,6 @@ impl DocState {
         self.line_count = 1;
         self.source = None;
         self.source_requested = false;
-    }
-
-    pub(super) async fn resolve_product_defaults(
-        &self,
-        db: &mut Db,
-        scope: &Scope,
-        company: i64,
-        product_id: i64,
-        customer_kind: &str,
-        customer_code: &str,
-        currency: &str,
-        price_on: &str,
-        quantity: Decimal,
-    ) -> Result<(String, String, Option<String>)> {
-        let client = db.get().await?;
-        let product = self.products.get(&**client, scope, product_id).await?;
-        let customer_id = if !customer_kind.is_empty() && !customer_code.is_empty() {
-            self.parties
-                .parties_by_codes(&**client, scope, &[customer_code.to_owned()])
-                .await?
-                .into_iter()
-                .find(|i| i.record_kind() == customer_kind)
-                .map(|i| i.record_id())
-        } else {
-            None
-        };
-        let price = if !currency.is_empty() && price_on.parse::<jiff::civil::Date>().is_ok() {
-            catalog::resolve_unit_price(
-                &**client,
-                scope,
-                company,
-                (!customer_kind.is_empty()).then_some(customer_kind),
-                customer_id,
-                product_id,
-                currency,
-                quantity,
-                price_on,
-                &self.products,
-            )
-            .await
-            .map_err(|_| Error::Internal)?
-        } else {
-            None
-        };
-        Ok((
-            product.name,
-            product.base_unit,
-            price.map(|p| p.to_string()),
-        ))
     }
 
     async fn product_pickers(&mut self, db: &mut Db, scope: &Scope) -> Result<()> {

@@ -1,0 +1,114 @@
+{
+  "blocks": [
+    {
+      "type": "heading",
+      "text": "Sebut harga"
+    },
+    {
+      "type": "field",
+      "field": "number"
+    },
+    {
+      "type": "field",
+      "field": "status"
+    },
+    {
+      "type": "field",
+      "field": "price_on"
+    },
+    {
+      "type": "field",
+      "field": "valid_until"
+    },
+    {
+      "type": "field",
+      "field": "issuer"
+    },
+    {
+      "type": "field",
+      "field": "customer"
+    },
+    {
+      "type": "field",
+      "field": "contact",
+      "label": "Orang hubungan"
+    },
+    {
+      "type": "field",
+      "field": "reference",
+      "label": "Rujukan"
+    },
+    {
+      "type": "field",
+      "field": "incoterm",
+      "label": "Incoterm"
+    },
+    {
+      "type": "field",
+      "field": "payment_term",
+      "label": "Terma pembayaran"
+    },
+    {
+      "type": "table",
+      "rows": "lines",
+      "columns": [
+        {
+          "field": "line"
+        },
+        {
+          "field": "product",
+          "heading": "Kod produk"
+        },
+        {
+          "field": "description"
+        },
+        {
+          "field": "quantity"
+        },
+        {
+          "field": "unit"
+        },
+        {
+          "field": "unit_price"
+        },
+        {
+          "field": "tax_code",
+          "heading": "Kod cukai"
+        },
+        {
+          "field": "tax_rate",
+          "heading": "Kadar cukai"
+        },
+        {
+          "field": "tax_total"
+        },
+        {
+          "field": "total"
+        }
+      ]
+    },
+    {
+      "type": "section",
+      "heading": "Jumlah sebut harga",
+      "blocks": [
+        {
+          "type": "field",
+          "field": "subtotal"
+        },
+        {
+          "type": "field",
+          "field": "tax_total"
+        },
+        {
+          "type": "field",
+          "field": "total"
+        }
+      ]
+    },
+    {
+      "type": "field",
+      "field": "notes",
+      "label": "Catatan"
+    }
+  ]
+}

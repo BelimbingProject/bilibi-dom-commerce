@@ -1,0 +1,114 @@
+{
+  "blocks": [
+    {
+      "type": "heading",
+      "text": "Quotation"
+    },
+    {
+      "type": "field",
+      "field": "number"
+    },
+    {
+      "type": "field",
+      "field": "status"
+    },
+    {
+      "type": "field",
+      "field": "price_on"
+    },
+    {
+      "type": "field",
+      "field": "valid_until"
+    },
+    {
+      "type": "field",
+      "field": "issuer"
+    },
+    {
+      "type": "field",
+      "field": "customer"
+    },
+    {
+      "type": "field",
+      "field": "contact",
+      "label": "Contact"
+    },
+    {
+      "type": "field",
+      "field": "reference",
+      "label": "Reference"
+    },
+    {
+      "type": "field",
+      "field": "incoterm",
+      "label": "Incoterm"
+    },
+    {
+      "type": "field",
+      "field": "payment_term",
+      "label": "Payment term"
+    },
+    {
+      "type": "table",
+      "rows": "lines",
+      "columns": [
+        {
+          "field": "line"
+        },
+        {
+          "field": "product",
+          "heading": "Product code"
+        },
+        {
+          "field": "description"
+        },
+        {
+          "field": "quantity"
+        },
+        {
+          "field": "unit"
+        },
+        {
+          "field": "unit_price"
+        },
+        {
+          "field": "tax_code",
+          "heading": "Tax code"
+        },
+        {
+          "field": "tax_rate",
+          "heading": "Tax rate"
+        },
+        {
+          "field": "tax_total"
+        },
+        {
+          "field": "total"
+        }
+      ]
+    },
+    {
+      "type": "section",
+      "heading": "Quotation totals",
+      "blocks": [
+        {
+          "type": "field",
+          "field": "subtotal"
+        },
+        {
+          "type": "field",
+          "field": "tax_total"
+        },
+        {
+          "type": "field",
+          "field": "total"
+        }
+      ]
+    },
+    {
+      "type": "field",
+      "field": "notes",
+      "label": "Notes"
+    }
+  ]
+}

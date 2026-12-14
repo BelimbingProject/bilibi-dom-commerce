@@ -206,6 +206,12 @@ impl DocState {
         v: &Value,
     ) -> Result<()> {
         let event = text(v, "type");
+        if self
+            .handle_email_event(db, scope, credential, event, v)
+            .await?
+        {
+            return Ok(());
+        }
         if event.starts_with("pick_product_") || event.starts_with("clear_product_") {
             let Some(company) = self.writing_company(scope) else {
                 return Ok(());
