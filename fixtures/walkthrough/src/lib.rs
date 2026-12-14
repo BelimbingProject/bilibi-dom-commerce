@@ -19,6 +19,7 @@ use tokio_postgres::Transaction;
 
 mod contracts;
 mod duplicate;
+mod line_patch;
 mod order_port;
 mod quotation_port;
 mod reads;
@@ -945,6 +946,10 @@ pub async fn run(url: &str) -> Result<()> {
     worksheet_grid::run(db, &services, &plans, &sales, &checking, &manager).await?;
     duplicate::run(
         db, &services, &registry, &plans, &sales, &boundary, &checking, &manager, &outsider,
+    )
+    .await?;
+    line_patch::run(
+        db, &registry, &plans, &sales, &boundary, &checking, &manager, &outsider,
     )
     .await?;
 

@@ -103,8 +103,10 @@ pub(crate) async fn run(
         }
         for key in [
             "commerce.sales.quotation.update",
+            "commerce.sales.quotation.patch_lines",
             "commerce.sales.quotation.transition",
             "commerce.sales.order.update",
+            "commerce.sales.order.patch_lines",
             "commerce.sales.order.transition",
             "commerce.sales.delivery.transition",
             "commerce.sales.return.transition",
