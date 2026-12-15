@@ -330,7 +330,22 @@ impl DocState {
                 self.pending = None;
             }
             "draft" => {
+                let prev_codes: Vec<Option<String>> = (0..self.line_count)
+                    .map(|i| self.form.get(&format!("line_{i}_tax_code")).cloned())
+                    .collect();
                 self.apply_posted_form(v);
+                if let Some(codes) = self.tax_codes.as_deref() {
+                    for (i, prev) in prev_codes.iter().enumerate() {
+                        let next = self.form.get(&format!("line_{i}_tax_code")).cloned();
+                        super::documents_facts::sync_tax_rate_for_code(
+                            codes,
+                            prev.as_deref(),
+                            next.as_deref(),
+                            &mut self.form,
+                            &format!("line_{i}_tax_rate"),
+                        );
+                    }
+                }
                 self.errors.clear();
             }
             "pick_contact" => {
@@ -514,6 +529,7 @@ impl DocState {
                 self.line_form.clear();
             }
             "draft_line_change" => {
+                let prev_code = self.line_form.get("tax_code").cloned();
                 let keep_product = self.line_form.get("product").cloned();
                 self.line_form = v
                     .as_object()
@@ -526,6 +542,16 @@ impl DocState {
                     .collect();
                 if let Some(p) = keep_product {
                     self.line_form.entry("product".into()).or_insert(p);
+                }
+                if let Some(codes) = self.tax_codes.as_deref() {
+                    let next_code = self.line_form.get("tax_code").cloned();
+                    super::documents_facts::sync_tax_rate_for_code(
+                        codes,
+                        prev_code.as_deref(),
+                        next_code.as_deref(),
+                        &mut self.line_form,
+                        "tax_rate",
+                    );
                 }
                 self.line_errors.clear();
             }

@@ -4,7 +4,47 @@ use crate::{prepare::text, shipping, Record};
 use bilibi_database::Result;
 use bilibi_ui::*;
 use rust_decimal::Decimal;
-use std::str::FromStr;
+use std::{collections::HashMap, str::FromStr};
+
+fn tax_code_choices(codes: &[bilibi_ports::TaxCode], current: &str) -> Vec<Choice> {
+    let mut options = Vec::with_capacity(codes.len() + 2);
+    if !codes.iter().any(|tc| tc.code.eq_ignore_ascii_case("NONE")) {
+        options.push(Choice::new("NONE (0%)", "NONE"));
+    }
+    for tc in codes {
+        options.push(Choice::new(
+            format!("{} — {} ({}%)", tc.code, tc.name, tc.rate.normalize()),
+            &tc.code,
+        ));
+    }
+    let trimmed = current.trim();
+    if !trimmed.is_empty()
+        && !trimmed.eq_ignore_ascii_case("NONE")
+        && !codes.iter().any(|tc| tc.code.eq_ignore_ascii_case(trimmed))
+    {
+        options.push(Choice::new(format!("{trimmed} (inactive)"), trimmed));
+    }
+    options
+}
+
+pub(super) fn sync_tax_rate_for_code(
+    codes: &[bilibi_ports::TaxCode],
+    prev_code: Option<&str>,
+    new_code: Option<&str>,
+    form: &mut HashMap<String, String>,
+    rate_key: &str,
+) {
+    let prev = prev_code.map(str::trim).unwrap_or("");
+    let next = new_code.map(str::trim).unwrap_or("");
+    if prev.eq_ignore_ascii_case(next) {
+        return;
+    }
+    if let Some(tc) = codes.iter().find(|tc| tc.code.eq_ignore_ascii_case(next)) {
+        form.insert(rate_key.into(), tc.rate.normalize().to_string());
+    } else if next.is_empty() || next.eq_ignore_ascii_case("NONE") {
+        form.insert(rate_key.into(), "0".into());
+    }
+}
 
 fn title_case(value: &str) -> String {
     let mut chars = value.chars();
@@ -168,7 +208,22 @@ pub(super) fn line_fields(state: &DocState) -> Vec<Vec<Field>> {
                 ("tax_code", "Tax code"),
                 ("tax_rate", "Tax rate (%)"),
             ] {
-                let field = form_field(state, &format!("line_{i}_{k}"), l);
+                let mut field = form_field(state, &format!("line_{i}_{k}"), l);
+                if k == "tax_code" {
+                    if let Some(codes) = &state.tax_codes {
+                        let current = state
+                            .form
+                            .get(&format!("line_{i}_tax_code"))
+                            .map(String::as_str)
+                            .unwrap_or("");
+                        field = field
+                            .kind(InputKind::Select)
+                            .value(if current.is_empty() { "NONE" } else { current })
+                            .options(tax_code_choices(codes, current));
+                    }
+                } else if k == "tax_rate" && state.tax_codes.is_some() {
+                    field = field.hint("Leave blank to use the tax code's rate.");
+                }
                 fields.push(if has_product && ["description", "unit"].contains(&k) {
                     field.readonly()
                 } else {
@@ -199,6 +254,17 @@ pub(super) fn draft_line_fields(state: &DocState) -> Vec<Field> {
             .label(label)
             .value(state.line_form.get(k).cloned().unwrap_or_default())
             .errors(state.line_errors.get(k).cloned().unwrap_or_default());
+        if k == "tax_code" {
+            if let Some(codes) = &state.tax_codes {
+                let current = state.line_form.get(k).map(String::as_str).unwrap_or("");
+                f = f
+                    .kind(InputKind::Select)
+                    .value(if current.is_empty() { "NONE" } else { current })
+                    .options(tax_code_choices(codes, current));
+            }
+        } else if k == "tax_rate" && state.tax_codes.is_some() {
+            f = f.hint("Leave blank to use the tax code's rate.");
+        }
         if has_product && ["description", "unit"].contains(&k) {
             f = f.readonly();
         }

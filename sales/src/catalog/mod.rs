@@ -65,3 +65,47 @@ pub(super) fn optional_date(v: &Value, key: &str) -> Result<Option<String>> {
     }
     Ok(Some(s.to_owned()))
 }
+
+pub(crate) async fn apply_terms(
+    c: &dyn bilibi_agent_api::OperationClient,
+    tenant: i64,
+    co: i64,
+    v: &Value,
+    facts: &mut Value,
+    held_incoterm: Option<&str>,
+    held_payment: Option<&str>,
+) -> Result<()> {
+    if let Some(raw) = v.get("incoterm_code") {
+        let code = if raw.is_null() {
+            ""
+        } else {
+            raw.as_str().unwrap_or_default().trim()
+        };
+        if let Some(term) = resolve_incoterm(c, tenant, co, code, held_incoterm).await? {
+            facts["incoterm_code"] = serde_json::json!(term.code);
+            facts["incoterm_description"] = serde_json::json!(term.description);
+        } else {
+            facts["incoterm_code"] = Value::Null;
+            facts["incoterm_description"] = Value::Null;
+        }
+    }
+    if let Some(raw) = v.get("payment_term_code") {
+        let code = if raw.is_null() {
+            ""
+        } else {
+            raw.as_str().unwrap_or_default().trim()
+        };
+        if let Some(term) = resolve_payment_term(c, tenant, co, code, held_payment).await? {
+            facts["payment_term_code"] = serde_json::json!(term.code);
+            facts["payment_term_description"] = serde_json::json!(term.description);
+            facts["payment_term_rule_kind"] = serde_json::json!(term.rule_kind);
+            facts["payment_term_net_days"] = serde_json::json!(term.net_days);
+        } else {
+            facts["payment_term_code"] = Value::Null;
+            facts["payment_term_description"] = Value::Null;
+            facts["payment_term_rule_kind"] = Value::Null;
+            facts["payment_term_net_days"] = Value::Null;
+        }
+    }
+    Ok(())
+}

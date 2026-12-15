@@ -416,6 +416,10 @@ async fn prepare_duplicate(
         &input_lines,
         &svc.records,
         &svc.products,
+        crate::tax::TaxContext {
+            ports: &svc.ports,
+            existing: crate::tax::ExistingLines::Bag(source_lines),
+        },
     )
     .await?;
 

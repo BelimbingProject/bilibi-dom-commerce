@@ -33,8 +33,10 @@ mod web;
 
 use bilibi_agent_api::OperationClient;
 use bilibi_database::{Db, Error, Result};
+use bilibi_ports::{Ports, TaxCode};
 use bilibi_tenancy::Scope;
 use serde_json::Value;
+use std::sync::Arc;
 
 pub const MODULE: &str = "commerce/sales";
 pub const SERVICE: &str = "commerce/sales.sales";
@@ -80,9 +82,36 @@ impl Record {
 /// The read facade. Write callers use the registered operation contracts,
 /// which authorize and validate on the audited transaction they receive.
 #[derive(Clone)]
-pub struct Sales;
+pub struct Sales {
+    ports: Arc<Ports>,
+}
 
 impl Sales {
+    pub(crate) fn new(ports: Arc<Ports>) -> Self {
+        Self { ports }
+    }
+
+    /// Whether a mounted module supplies the company tax-code catalog port.
+    pub fn tax_codes_available(&self) -> bool {
+        self.ports.tax_codes_available()
+    }
+
+    /// Lists a company's active tax codes from the mounted `base/ports.tax_codes`
+    /// provider after proving the caller can view that company in Sales.
+    /// Returns `Ok(None)` when no tax-code catalog provider is mounted.
+    pub async fn tax_codes(
+        &self,
+        db: &Db,
+        scope: &Scope,
+        company: i64,
+    ) -> Result<Option<Vec<TaxCode>>> {
+        if company < 1 {
+            return Err(Error::NotFound);
+        }
+        let client = db.get().await?;
+        bilibi_company::authorize_work_target(&**client, scope, company, VIEW).await?;
+        self.ports.tax_codes(&**client, scope, company).await
+    }
     pub async fn list(
         &self,
         db: &Db,

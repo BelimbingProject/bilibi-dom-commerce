@@ -912,7 +912,7 @@ pub async fn run(url: &str) -> Result<()> {
             .await?;
     }
     db.release();
-    let stored = Sales
+    let stored = sales
         .get(db, &manager, COMPANY, "quotation", quotation_id)
         .await?;
     check(
@@ -941,6 +941,24 @@ pub async fn run(url: &str) -> Result<()> {
     )?;
     order_port::run(db, &services, &checking, &plans, &manager, &outsider).await?;
     let registry = services.get::<bilibi_agent_api::Registry>("base/agent_api.registry")?;
+    check(
+        !sales.tax_codes_available() && sales.tax_codes(db, &manager, COMPANY).await?.is_none(),
+        "unmounted standalone Commerce reports tax_codes_available() == false and Ok(None)",
+    )?;
+    let unmounted_tax = &registry
+        .read(
+            db,
+            &manager,
+            "commerce.sales.tax_codes.list",
+            &json!({"company_id": COMPANY}),
+        )
+        .await
+        .map_err(|_| Error::Invalid)?["result"];
+    check(
+        unmounted_tax["catalog_mounted"] == false
+            && unmounted_tax["items"].as_array().is_some_and(Vec::is_empty),
+        "unmounted commerce.sales.tax_codes.list reports catalog_mounted: false and empty items",
+    )?;
     reads::run(
         db, &registry, &plans, &sales, &checking, &auth, &manager, &outsider,
     )

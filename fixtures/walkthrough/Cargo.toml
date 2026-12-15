@@ -27,6 +27,8 @@ bilibi-ui.workspace = true
 bilibi-user.workspace = true
 bilibi-walkthrough-fixture = { path = "../../../../../fixtures/walkthrough" }
 bilibi-web.workspace = true
+inventory.workspace = true
+rust_decimal.workspace = true
 serde_json.workspace = true
 tokio.workspace = true
 tokio-postgres.workspace = true
