@@ -1,5 +1,5 @@
 //! Rendering for the customer price tiers and customer groups page.
-use super::{pricing::PricingState, render};
+use super::{format_money, format_quantity, pricing::PricingState, render, title_case};
 use askama::Template;
 use bilibi_database::Result;
 use bilibi_ui::*;
@@ -168,7 +168,7 @@ pub(super) fn render_view(state: &PricingState) -> Result<Html> {
                     format!(
                         "{} · {}",
                         t.customer_code.as_deref().unwrap_or(""),
-                        t.customer_kind.as_deref().unwrap_or("")
+                        title_case(t.customer_kind.as_deref().unwrap_or(""))
                     )
                 } else {
                     format!(
@@ -188,9 +188,12 @@ pub(super) fn render_view(state: &PricingState) -> Result<Html> {
                     .slot("currency", Html::text(&t.currency_code))
                     .slot(
                         "min_qty",
-                        Html::text(t.min_quantity.as_deref().unwrap_or("Any")),
+                        Html::text(&match t.min_quantity.as_deref() {
+                            Some(q) => format_quantity(q),
+                            None => "Any".into(),
+                        }),
                     )
-                    .slot("unit_price", Html::text(&t.unit_price))
+                    .slot("unit_price", Html::text(&format_money(&t.unit_price)))
                     .slot(
                         "valid_from",
                         Html::text(&format_date(state, t.valid_from.as_deref())),
@@ -280,7 +283,7 @@ pub(super) fn render_view(state: &PricingState) -> Result<Html> {
             form_fields.push(
                 field(state, "customer_code", "Customer code")
                     .required()
-                    .hint("Use the code from Core Companies or Contacts."),
+                    .hint("Use the code from Companies or Contacts."),
             );
         } else {
             form_fields.push(
@@ -334,7 +337,7 @@ pub(super) fn render_view(state: &PricingState) -> Result<Html> {
             .iter()
             .map(|m| {
                 let mut row = FlexRow::new(m.id.to_string())
-                    .slot("kind", Html::text(&m.customer_kind))
+                    .slot("kind", Html::text(&title_case(&m.customer_kind)))
                     .slot("code", Html::text(&m.customer_code));
                 if state.manage {
                     let val = format!("{}:{}", m.customer_kind, m.customer_id);

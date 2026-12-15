@@ -1,5 +1,5 @@
 //! Create-form fields and detail/shipping fact rendering for commerce documents.
-use super::{documents::DocState, render};
+use super::{documents::DocState, format_money, render, title_case};
 use crate::{prepare::text, shipping, Record};
 use bilibi_database::Result;
 use bilibi_ui::*;
@@ -43,14 +43,6 @@ pub(super) fn sync_tax_rate_for_code(
         form.insert(rate_key.into(), tc.rate.normalize().to_string());
     } else if next.is_empty() || next.eq_ignore_ascii_case("NONE") {
         form.insert(rate_key.into(), "0".into());
-    }
-}
-
-fn title_case(value: &str) -> String {
-    let mut chars = value.chars();
-    match chars.next() {
-        Some(first) => format!("{}{}", first.to_uppercase(), chars.as_str()),
-        None => String::new(),
     }
 }
 
@@ -104,7 +96,7 @@ pub(super) fn create_fields(state: &DocState) -> Vec<Field> {
             Choice::new("Person", "person"),
         ]);
     let mut customer_code = form_field(state, "customer_code", "Customer code")
-        .hint("Use the code from Core Companies or Contacts.");
+        .hint("Use the code from Companies or Contacts.");
     if state.kind == "quotation" {
         customer_kind = customer_kind.required();
         customer_code = customer_code.required();
@@ -400,10 +392,16 @@ pub(super) fn render_detail_facts(state: &DocState, record: &Record) -> Result<H
                 ("tax_total", "Tax"),
                 ("total", "Total"),
             ] {
+                let raw = text(&record.facts, k);
+                let val = if matches!(k, "subtotal" | "tax_total" | "total") {
+                    format_money(raw)
+                } else {
+                    raw.to_owned()
+                };
                 facts.push(Fact {
                     title: label,
                     id: k,
-                    value: Html::text(text(&record.facts, k)),
+                    value: Html::text(&val),
                 });
             }
         }
@@ -647,17 +645,17 @@ pub(super) fn render_detail_facts(state: &DocState, record: &Record) -> Result<H
         facts.push(Fact {
             title: "Subtotal",
             id: "subtotal",
-            value: Html::text(text(&record.facts, "subtotal")),
+            value: Html::text(&format_money(text(&record.facts, "subtotal"))),
         });
         facts.push(Fact {
             title: "Tax",
             id: "tax_total",
-            value: Html::text(text(&record.facts, "tax_total")),
+            value: Html::text(&format_money(text(&record.facts, "tax_total"))),
         });
         facts.push(Fact {
             title: "Total",
             id: "total",
-            value: Html::text(text(&record.facts, "total")),
+            value: Html::text(&format_money(text(&record.facts, "total"))),
         });
     }
     render(&Facts {

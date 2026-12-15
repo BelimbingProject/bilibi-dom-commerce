@@ -1,5 +1,5 @@
 //! Worksheet rendering and `save_grid_lines` handling for draft quotations and sales orders.
-use super::{contract_error_message, documents::DocState, render};
+use super::{contract_error_message, documents::DocState, format_money, format_quantity, render};
 use crate::{contributions::PAGES, prepare::text, Record};
 use bilibi_agent_api::page::Call;
 use bilibi_database::{Db, Error, Result};
@@ -167,7 +167,21 @@ pub(super) fn render_lines_table(kind: &str, lines: &[Value]) -> Result<Html> {
             .map(|(i, l)| {
                 let mut row = FlexRow::new(i.to_string());
                 for (k, _) in columns {
-                    row = row.slot(k, Html::text(text(l, k)));
+                    let raw = text(l, k);
+                    let formatted;
+                    let shown = match *k {
+                        "unit_price" | "total" | "tax_total" => {
+                            formatted = format_money(raw);
+                            formatted.as_str()
+                        }
+                        "quantity" | "ordered_quantity" | "delivered_quantity" | "delivered"
+                        | "remaining" | "available" | "returned" | "returnable" => {
+                            formatted = format_quantity(raw);
+                            formatted.as_str()
+                        }
+                        _ => raw,
+                    };
+                    row = row.slot(k, Html::text(shown));
                 }
                 row
             })
