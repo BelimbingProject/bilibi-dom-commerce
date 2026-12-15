@@ -29,6 +29,7 @@ pub(crate) struct Services {
     pub(crate) queue: Arc<bilibi_queue::Queue>,
     pub(crate) templates: Arc<bilibi_templates::Templates>,
     pub(crate) settings: Arc<bilibi_settings::Settings>,
+    pub(crate) ports: Arc<bilibi_ports::Ports>,
 }
 static SERVICES: OnceLock<Services> = OnceLock::new();
 pub(crate) fn services() -> bilibi_agent_api::Result<&'static Services> {
@@ -47,6 +48,7 @@ pub(crate) fn bind(
     queue: Arc<bilibi_queue::Queue>,
     templates: Arc<bilibi_templates::Templates>,
     settings: Arc<bilibi_settings::Settings>,
+    ports: Arc<bilibi_ports::Ports>,
 ) -> bilibi_module_registry::Result<()> {
     SERVICES
         .set(Services {
@@ -59,6 +61,7 @@ pub(crate) fn bind(
             queue,
             templates,
             settings,
+            ports,
         })
         .map_err(|_| {
             bilibi_module_registry::RegistryError::Service("duplicate commerce binding".into())
@@ -134,6 +137,7 @@ impl Write {
             &services.currencies,
             &services.products,
             &services.custom_fields,
+            &services.ports,
             tx,
         )
         .await
@@ -561,8 +565,8 @@ fn schema(action: &str) -> Value {
         "quantity":{"type":"string","maxLength":30},
         "unit":{"type":"string","maxLength":80},
         "unit_price":{"type":"string","maxLength":30},
-        "tax_code":{"type":"string","maxLength":50,"nullable":true},
-        "tax_rate":{"type":"string","maxLength":30}
+        "tax_code":{"type":"string","maxLength":50,"nullable":true,"description":"Company tax code (see commerce.sales.tax_codes.list when a tax catalog is mounted). Omit, pass null, or pass NONE for 0% tax."},
+        "tax_rate":{"type":"string","maxLength":30,"nullable":true,"description":"Tax percentage (0 to 100). Optional when a tax catalog is mounted: omit to auto-fill from tax_code (or 0 for NONE/blank)."}
     }});
     let mut schema = json!({"type":"object","required":["company_id"],"properties":{
         "company_id":{"type":"integer","minimum":1},

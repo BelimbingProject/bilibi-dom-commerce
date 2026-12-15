@@ -101,6 +101,95 @@ impl ReadHandler for DocumentRead {
     }
 }
 
+struct TaxCodesRead;
+
+impl ReadHandler for TaxCodesRead {
+    fn owner(&self) -> &'static str {
+        MODULE
+    }
+
+    fn call<'a>(
+        &'a self,
+        c: &'a dyn OperationClient,
+        s: &'a Scope,
+        v: &'a Value,
+    ) -> OperationFuture<'a> {
+        Box::pin(async move {
+            let company = integer(v, "company_id")?;
+            if company < 1 {
+                return Err(Error::NotFound);
+            }
+            // Authorize the company before invoking the optional tax-code port.
+            bilibi_company::authorize_work_target(c, s, company, VIEW).await?;
+            let ports = &crate::operations::services()?.ports;
+            let listed = if let Some(tx) = c.transaction() {
+                ports.tax_codes(tx, s, company).await?
+            } else {
+                let sql = c.sql_client().await?;
+                ports.tax_codes(sql, s, company).await?
+            };
+            let (catalog_mounted, items) = match listed {
+                Some(codes) => (
+                    true,
+                    codes
+                        .into_iter()
+                        .map(|tc| {
+                            json!({
+                                "code": tc.code,
+                                "rate": tc.rate.normalize().to_string(),
+                                "name": tc.name,
+                            })
+                        })
+                        .collect::<Vec<_>>(),
+                ),
+                None => (false, Vec::new()),
+            };
+            Ok(json!({
+                "company_id": company,
+                "catalog_mounted": catalog_mounted,
+                "items": items,
+            })
+            .into())
+        })
+    }
+}
+
+fn tax_codes_list_schema() -> Value {
+    json!({
+        "type": "object",
+        "required": ["company_id"],
+        "properties": {
+            "company_id": {"type": "integer", "minimum": 1}
+        }
+    })
+}
+
+fn tax_codes_output_schema() -> Value {
+    json!({
+        "type": "object",
+        "required": ["company_id", "catalog_mounted", "items"],
+        "properties": {
+            "company_id": {"type": "integer"},
+            "catalog_mounted": {
+                "type": "boolean",
+                "description": "True when a tax-code catalog provider (such as Finance) is mounted and line tax codes are validated against this list; false when Commerce runs standalone with free-text tax codes."
+            },
+            "items": {
+                "type": "array",
+                "items": {
+                    "type": "object",
+                    "required": ["code", "rate", "name"],
+                    "properties": {
+                        "code": {"type": "string"},
+                        "rate": {"type": "string", "description": "Percentage rate as an exact decimal string (for example \"6\" or \"8\")."},
+                        "name": {"type": "string"}
+                    }
+                }
+            }
+        }
+    })
+}
+
 fn list_schema(statuses: &[&str]) -> Value {
     let mut allowed: Vec<&str> = statuses.to_vec();
     allowed.push("");
@@ -209,7 +298,7 @@ Creating a draft: call commerce.sales.quotation.create with company_id, customer
 
 Duplicating a quotation: call commerce.sales.quotation.duplicate with company_id and id of any existing quotation (draft, sent, accepted, rejected or expired) to copy its header defaults, lines and active custom fields into a new draft quotation with a fresh number and revision 1. Optionally override target_company_id, customer_kind + customer_id (or customer_code), contact_id (automatically cleared when switching customers unless provided), price_on (defaults to today UTC), valid_until (reuses source if still current, otherwise defaults to 30 days ahead), reference, incoterm_code, payment_term_code or custom. Returns id, number and record.
 
-Lines are optional on a draft (0 to 100 lines): omit lines or pass [] to open an empty draft. To add, update, or remove individual lines without resending untouched lines, call commerce.sales.quotation.patch_lines (or commerce.sales.order.patch_lines for draft sales orders) with company_id, id, current revision, and changes (each entry has action: add, update, or remove; update and remove target a 1-based line_number and preserve all omitted fields including product_id; add appends or inserts at insert_at). Supplying lines on commerce.sales.quotation.update or commerce.sales.order.update replaces the entire line list — omitting an existing line removes it; omit lines on .update when editing only header fields. Each line takes quantity (positive decimal string), tax_rate (0 to 100 decimal string), and either product_id (resolves description, unit and unit_price from customer price tiers or Core selling prices) or typed description, unit and unit_price. tax_code is optional and nullable. Omit it, pass null, or pass NONE only when the tax rate is 0. A rate above zero needs some other tax code. There is no tax-code catalog, so the code and the rate you send are what is stored. A line already stored stays readable, and an update that omits lines leaves that line unchanged.
+Lines are optional on a draft (0 to 100 lines): omit lines or pass [] to open an empty draft. To add, update, or remove individual lines without resending untouched lines, call commerce.sales.quotation.patch_lines (or commerce.sales.order.patch_lines for draft sales orders) with company_id, id, current revision, and changes (each entry has action: add, update, or remove; update and remove target a 1-based line_number and preserve all omitted fields including product_id; add appends or inserts at insert_at). Supplying lines on commerce.sales.quotation.update or commerce.sales.order.update replaces the entire line list — omitting an existing line removes it; omit lines on .update when editing only header fields. Each line takes quantity (positive decimal string), optional tax_code, optional or required tax_rate (0 to 100 decimal string), and either product_id (resolves description, unit and unit_price from customer price tiers or Core selling prices) or typed description, unit and unit_price. Call commerce.sales.tax_codes.list with company_id to check whether a company tax-code catalog is mounted (catalog_mounted: true) and see active codes and rates. When a catalog is mounted, new or tax-changed lines must use an active code from that catalog (matched case-insensitively and normalized to the catalog code) with its matching rate, or blank/NONE with rate 0; omitting tax_rate auto-fills the matched code's rate (or 0 for blank/NONE). When no catalog is mounted (catalog_mounted: false), free-text tax codes and rates are stored as entered (blank/NONE still requires rate 0). Existing untouched lines with legacy or deactivated codes stay readable, saveable, and convertible.
 
 Emailing and printing a quotation: call commerce.sales.quotation.send_email with company_id and id (plus optional revision, to, subject and body) to queue an email to the customer with the rendered quotation PDF attached (from the customizable commerce.sales.quotation print layout, also downloadable at /commerce/quotations/{id}/pdf). When to is omitted, Commerce uses the quotation's linked contact email or falls back to the customer's email; when subject or body is omitted, Commerce renders the customizable commerce.sales.quotation_email wording template. Emailing a draft quotation automatically transitions it to sent; emailing an already-sent quotation resends it without failing a status transition. Both require at least one line and a valid_until date that has not passed.
 
@@ -324,6 +413,27 @@ inventory::submit! {
                     "return",
                     "get"
                 ),
+                Operation {
+                    key: "commerce.sales.tax_codes.list",
+                    title: "List company tax codes",
+                    summary: "List active tax codes and rates for a selling company from the mounted tax-code catalog, or report catalog_mounted: false when standalone free-text tax codes apply.",
+                    keywords: &[
+                        "sales",
+                        "commerce",
+                        "tax",
+                        "tax_code",
+                        "tax_codes",
+                        "rate",
+                        "catalog",
+                        "list",
+                    ],
+                    capability: VIEW,
+                    input: tax_codes_list_schema,
+                    output: tax_codes_output_schema,
+                    handler: Handler::Read(&TaxCodesRead),
+                    channels: Channels::Every,
+                    step_up: &[],
+                },
             ],
             guides: &[Guide {
                 key: "commerce.sales.quotation",

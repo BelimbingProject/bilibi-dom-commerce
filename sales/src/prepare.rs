@@ -130,6 +130,7 @@ pub(crate) async fn currency(
     Ok(currency)
 }
 
+#[allow(clippy::too_many_arguments)]
 pub(crate) async fn resolve_lines(
     c: &dyn OperationClient,
     sql: &tokio_postgres::Transaction<'_>,
@@ -143,7 +144,10 @@ pub(crate) async fn resolve_lines(
     input: &[Value],
     records: &Records,
     products: &bilibi_product::Products,
+    tax: crate::tax::TaxContext<'_>,
 ) -> Result<(Vec<Value>, Decimal, Decimal)> {
+    let catalog = tax.load_catalog(sql, scope, co, input.len()).await?;
+    let mut preserved = crate::tax::TaxPreservation::new(tax.existing);
     let mut lines = Vec::new();
     let mut subtotal = Decimal::ZERO;
     let mut tax_total = Decimal::ZERO;
@@ -197,13 +201,11 @@ pub(crate) async fn resolve_lines(
             product_code = json!(product.code);
         }
         let price = money(decimal(&source, "unit_price", false)?, places);
-        let rate = decimal(&source, "tax_rate", false)?;
-        if rate > Decimal::from(100) {
-            return Err(bilibi_agent_api::invalid(
-                "tax_rate",
-                "Tax rate must be from 0 to 100 percent.",
-            ));
-        }
+        let raw_code = optional_text(&source, "tax_code", 50)?;
+        let supplied_rate = crate::tax::parse_optional_rate(&source)?;
+        let preserve = preserved.take(i, raw_code.as_deref(), supplied_rate);
+        let (tax_code, rate) =
+            crate::tax::resolve_line(raw_code, supplied_rate, catalog.as_deref(), preserve)?;
         let net = money(
             quantity.checked_mul(price).ok_or_else(|| {
                 bilibi_agent_api::invalid("lines", "The line amount is too large.")
@@ -221,7 +223,7 @@ pub(crate) async fn resolve_lines(
             "unit": required(&source, "unit", 80)?,
             "quantity": quantity.to_string(),
             "unit_price": price.to_string(),
-            "tax_code": crate::tax::code_for_rate(optional_text(&source, "tax_code", 50)?, rate)?,
+            "tax_code": tax_code,
             "tax_rate": rate.to_string(),
             "subtotal": net.to_string(),
             "tax_total": tax.to_string(),
@@ -231,50 +233,7 @@ pub(crate) async fn resolve_lines(
     Ok((lines, subtotal, tax_total))
 }
 
-pub(crate) async fn apply_terms(
-    c: &dyn OperationClient,
-    tenant: i64,
-    co: i64,
-    v: &Value,
-    facts: &mut Value,
-    held_incoterm: Option<&str>,
-    held_payment: Option<&str>,
-) -> Result<()> {
-    if let Some(raw) = v.get("incoterm_code") {
-        let code = if raw.is_null() {
-            ""
-        } else {
-            raw.as_str().unwrap_or_default().trim()
-        };
-        if let Some(term) = catalog::resolve_incoterm(c, tenant, co, code, held_incoterm).await? {
-            facts["incoterm_code"] = json!(term.code);
-            facts["incoterm_description"] = json!(term.description);
-        } else {
-            facts["incoterm_code"] = Value::Null;
-            facts["incoterm_description"] = Value::Null;
-        }
-    }
-    if let Some(raw) = v.get("payment_term_code") {
-        let code = if raw.is_null() {
-            ""
-        } else {
-            raw.as_str().unwrap_or_default().trim()
-        };
-        if let Some(term) = catalog::resolve_payment_term(c, tenant, co, code, held_payment).await?
-        {
-            facts["payment_term_code"] = json!(term.code);
-            facts["payment_term_description"] = json!(term.description);
-            facts["payment_term_rule_kind"] = json!(term.rule_kind);
-            facts["payment_term_net_days"] = json!(term.net_days);
-        } else {
-            facts["payment_term_code"] = Value::Null;
-            facts["payment_term_description"] = Value::Null;
-            facts["payment_term_rule_kind"] = Value::Null;
-            facts["payment_term_net_days"] = Value::Null;
-        }
-    }
-    Ok(())
-}
+pub(crate) use catalog::apply_terms;
 
 pub(crate) async fn prepare(
     c: &dyn OperationClient,
@@ -286,6 +245,7 @@ pub(crate) async fn prepare(
     currencies: &bilibi_currency::Currencies,
     products: &bilibi_product::Products,
     custom_fields: &CustomFields,
+    ports: &bilibi_ports::Ports,
     tx: Option<&MutationTransaction<'_>>,
 ) -> Result<Prepared> {
     let co = integer(v, "company_id")?;
@@ -507,6 +467,14 @@ pub(crate) async fn prepare(
                     .as_array()
                     .filter(|a| a.len() <= 100)
                     .ok_or_else(|| bilibi_agent_api::invalid("lines", "Use up to 100 lines."))?;
+                let existing = old.facts["lines"]
+                    .as_array()
+                    .map(Vec::as_slice)
+                    .unwrap_or(&[]);
+                let tax_ctx = crate::tax::TaxContext {
+                    ports,
+                    existing: crate::tax::ExistingLines::Bag(existing),
+                };
                 resolve_lines(
                     c,
                     sql,
@@ -520,6 +488,7 @@ pub(crate) async fn prepare(
                     input,
                     records,
                     products,
+                    tax_ctx,
                 )
                 .await?
             } else {
@@ -729,6 +698,10 @@ pub(crate) async fn prepare(
         input,
         records,
         products,
+        crate::tax::TaxContext {
+            ports,
+            existing: crate::tax::ExistingLines::None,
+        },
     )
     .await?;
 

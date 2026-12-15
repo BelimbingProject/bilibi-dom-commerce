@@ -211,8 +211,9 @@ pub(crate) async fn run(
         rendered_meta.as_ref().is_some_and(|meta| {
             meta["product_id"].as_str() == Some(prod_id_str.as_str())
                 && meta["product_description"].as_str() == Some("Worksheet Widget Alpha")
-        }) && rendered.contains("data-min-rows=\"0\""),
-        "draft quotation worksheet renders data-row-meta with product_id and product_description (and min_rows=0)",
+        }) && rendered.contains("data-min-rows=\"0\"")
+            && !rendered.contains("NONE 0%"),
+        "draft quotation worksheet renders data-row-meta with product_id and product_description (and min_rows=0, no mounted tax-code strip)",
     )?;
 
     // 4. Editing quantity, unit_price, and adding a multiline note keeps `product_id` & `product_code`.

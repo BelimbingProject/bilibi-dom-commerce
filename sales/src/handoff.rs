@@ -55,7 +55,8 @@ struct Line {
     unit_price: String,
     #[serde(default)]
     tax_code: Option<String>,
-    tax_rate: String,
+    #[serde(default)]
+    tax_rate: Option<String>,
 }
 
 #[derive(Serialize)]
@@ -158,8 +159,15 @@ async fn create(
         .map(|line| {
             let mut value = json!({
                 "quantity": line.quantity,
-                "tax_rate": line.tax_rate,
             });
+            if let Some(tax_rate) = line
+                .tax_rate
+                .as_deref()
+                .map(str::trim)
+                .filter(|s| !s.is_empty())
+            {
+                value["tax_rate"] = json!(tax_rate);
+            }
             if let Some(tax_code) = line
                 .tax_code
                 .as_deref()

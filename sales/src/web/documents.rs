@@ -90,6 +90,7 @@ pub(super) struct DocState {
     pub(super) payment_term_choices: Vec<Choice>,
     pub(super) incoterms: Vec<Incoterm>,
     pub(super) payment_terms: Vec<PaymentTerm>,
+    pub(super) tax_codes: Option<Vec<bilibi_ports::TaxCode>>,
     pub(super) custom_defs: Vec<Definition>,
     pub(super) create_custom_html: Vec<Html>,
     pub(super) detail_custom_facts: Vec<(String, String, Html)>,
@@ -197,6 +198,7 @@ impl DocState {
             payment_term_choices: Vec::new(),
             incoterms: Vec::new(),
             payment_terms: Vec::new(),
+            tax_codes: None,
             custom_defs: Vec::new(),
             create_custom_html: Vec::new(),
             detail_custom_facts: Vec::new(),
@@ -400,7 +402,12 @@ impl DocState {
                     .iter()
                     .map(|t| Choice::new(&t.description, &t.code).detail(&t.code))
                     .collect();
+                self.tax_codes = self.sales.tax_codes(db, s, co).await?;
+            } else {
+                self.tax_codes = None;
             }
+        } else {
+            self.tax_codes = None;
         }
 
         if let Some(id) = self.id {

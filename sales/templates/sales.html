@@ -23,7 +23,7 @@
 {% if !custom_html.is_empty() %}
 {% call ui::card(id="commerce-custom-fields",title="Custom fields") %}{{ custom_html }}{% endcall %}
 {% endif %}
-{% call ui::card(id="commerce-lines",title="Lines") %}
+{% call ui::card(id="commerce-lines",title="Lines",card_actions=tax_codes_html) %}
 {{ body }}
 {% if can_edit_draft_lines && !editing_line && kind != "quotation" && kind != "order" %}
 {% call ui::button(id="add-draft-line",event="add_draft_line",button_type="button") %}+ Line{% endcall %}

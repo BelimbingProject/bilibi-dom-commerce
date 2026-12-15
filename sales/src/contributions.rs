@@ -67,6 +67,7 @@ inventory::submit! {
             Service {
                 id: SERVICE,
                 factory: |services| {
+                    let ports = services.get::<bilibi_ports::Ports>(bilibi_ports::SERVICE)?;
                     crate::operations::bind(
                         services.get::<Events>(bilibi_events::SERVICE)?,
                         services.get(bilibi_records::SERVICE)?,
@@ -77,8 +78,9 @@ inventory::submit! {
                         services.get(bilibi_queue::SERVICE)?,
                         services.get(bilibi_templates::SERVICE)?,
                         services.get("base/settings.store")?,
+                        ports.clone(),
                     )?;
-                    Ok(Arc::new(Sales))
+                    Ok(Arc::new(Sales::new(ports)))
                 },
             },
             Service {

@@ -9,8 +9,9 @@ use bilibi_agent_api::{
 };
 use bilibi_database::MutationTransaction;
 use bilibi_tenancy::Scope;
+use rust_decimal::Decimal;
 use serde_json::{json, Value};
-use std::collections::BTreeMap;
+use std::{collections::BTreeMap, str::FromStr};
 
 const LINE_FIELDS: &[&str] = &[
     "product_id",
@@ -64,7 +65,7 @@ fn copy_existing_line(line: &Value) -> Value {
     out
 }
 
-fn merge_line(existing: &Value, patch: &Value) -> Result<Value> {
+fn merge_line(existing: &Value, patch: &Value, catalog_mounted: bool) -> Result<(Value, bool)> {
     let mut out = copy_existing_line(existing);
     let old_product_id = existing["product_id"].as_i64().filter(|id| *id > 0);
     let mut switched_to_new_product = false;
@@ -111,10 +112,46 @@ fn merge_line(existing: &Value, patch: &Value) -> Result<Value> {
     if let Some(val) = patch.get("tax_code") {
         out["tax_code"] = val.clone();
     }
-    Ok(out)
+
+    let patch_has_code = patch.get("tax_code").is_some();
+    let patch_has_rate = patch.get("tax_rate").is_some();
+    let old_code = crate::tax::code_key(existing.get("tax_code").and_then(Value::as_str));
+    let new_code = if patch_has_code {
+        crate::tax::code_key(patch.get("tax_code").and_then(Value::as_str))
+    } else {
+        old_code.clone()
+    };
+    let code_changed = patch_has_code && new_code != old_code;
+    let rate_supplied = patch
+        .get("tax_rate")
+        .and_then(Value::as_str)
+        .is_some_and(|s| !s.trim().is_empty());
+    let rate_changed = if patch_has_rate {
+        if !rate_supplied {
+            true
+        } else {
+            let old_rate = Decimal::from_str(prepare::text(existing, "tax_rate"))
+                .ok()
+                .map(|d| d.normalize());
+            let new_rate = Decimal::from_str(prepare::text(patch, "tax_rate"))
+                .ok()
+                .map(|d| d.normalize());
+            old_rate != new_rate
+        }
+    } else {
+        false
+    };
+    if code_changed && catalog_mounted && !rate_supplied {
+        out["tax_rate"] = Value::Null;
+    }
+    Ok((out, !code_changed && !rate_changed))
 }
 
-fn apply_patch_changes(existing: &[Value], raw_changes: &[Value]) -> Result<Vec<Value>> {
+fn apply_patch_changes(
+    existing: &[Value],
+    raw_changes: &[Value],
+    catalog_mounted: bool,
+) -> Result<(Vec<Value>, Vec<bool>)> {
     if raw_changes.is_empty() {
         return Err(bilibi_agent_api::invalid(
             "changes",
@@ -226,17 +263,28 @@ fn apply_patch_changes(existing: &[Value], raw_changes: &[Value]) -> Result<Vec<
     }
 
     let mut merged = Vec::with_capacity(existing.len() + adds.len());
+    let mut preserve_tax = Vec::with_capacity(existing.len() + adds.len());
     for (idx, line) in existing.iter().enumerate() {
         match targets.get(&idx) {
             Some(PatchOp::Remove) => {}
-            Some(PatchOp::Update(patch)) => merged.push(merge_line(line, patch)?),
-            None => merged.push(copy_existing_line(line)),
+            Some(PatchOp::Update(patch)) => {
+                let (updated, keep_tax) = merge_line(line, patch, catalog_mounted)?;
+                merged.push(updated);
+                preserve_tax.push(keep_tax);
+            }
+            None => {
+                merged.push(copy_existing_line(line));
+                preserve_tax.push(true);
+            }
         }
     }
 
     for (insert_at, new_line) in adds {
         match insert_at {
-            None => merged.push(new_line),
+            None => {
+                merged.push(new_line);
+                preserve_tax.push(false);
+            }
             Some(pos) => {
                 let max_pos = merged.len() + 1;
                 if pos == 0 || pos > max_pos {
@@ -248,6 +296,7 @@ fn apply_patch_changes(existing: &[Value], raw_changes: &[Value]) -> Result<Vec<
                     ));
                 }
                 merged.insert(pos - 1, new_line);
+                preserve_tax.insert(pos - 1, false);
             }
         }
     }
@@ -259,7 +308,7 @@ fn apply_patch_changes(existing: &[Value], raw_changes: &[Value]) -> Result<Vec<
         ));
     }
 
-    Ok(merged)
+    Ok((merged, preserve_tax))
 }
 
 pub(crate) fn validate_changes_shape(raw_changes: &[Value]) -> Result<()> {
@@ -401,13 +450,14 @@ async fn prepare_patch(
         .as_array()
         .map(Vec::as_slice)
         .unwrap_or(&[]);
-    let merged_input = apply_patch_changes(existing_lines, raw_changes)?;
+    let svc = services()?;
+    let (merged_input, preserve_tax) =
+        apply_patch_changes(existing_lines, raw_changes, svc.ports.tax_codes_available())?;
 
     let sql = match tx {
         Some(tx) => tx.sql(),
         None => c.transaction().ok_or(bilibi_database::Error::Internal)?,
     };
-    let svc = services()?;
 
     let curr = prepare::currency(
         sql,
@@ -468,6 +518,10 @@ async fn prepare_patch(
         &merged_input,
         &svc.records,
         &svc.products,
+        crate::tax::TaxContext {
+            ports: &svc.ports,
+            existing: crate::tax::ExistingLines::PerLine(preserve_tax),
+        },
     )
     .await?;
 
@@ -665,8 +719,18 @@ fn schema(kind: &str) -> Value {
                             "nullable": true,
                             "description": "Exact decimal unit price. Omit on 'update' to keep the existing unit_price; pass null on a product line to re-resolve from customer price tiers or Core product prices."
                         },
-                        "tax_code": {"type": "string", "maxLength": 50, "nullable": true},
-                        "tax_rate": {"type": "string", "maxLength": 30}
+                        "tax_code": {
+                            "type": "string",
+                            "maxLength": 50,
+                            "nullable": true,
+                            "description": "Company tax code (see commerce.sales.tax_codes.list when a tax catalog is mounted). Omit on 'update' to keep the existing tax_code; pass NONE or null for 0% tax."
+                        },
+                        "tax_rate": {
+                            "type": "string",
+                            "maxLength": 30,
+                            "nullable": true,
+                            "description": "Tax percentage (0 to 100). Optional when a tax catalog is mounted: omit on 'add' or when changing tax_code to auto-fill from the matched tax_code (or 0 for NONE/blank)."
+                        }
                     }
                 }
             }

@@ -76,6 +76,7 @@ pub(super) fn render_view(state: &DocState) -> Result<Html> {
         }
     }
     let mut body = Html::EMPTY;
+    let mut tax_codes_html = Html::EMPTY;
     let mut detail = Html::EMPTY;
     let mut shipping_html = Html::EMPTY;
     let mut custom_html = Html::EMPTY;
@@ -119,62 +120,17 @@ pub(super) fn render_view(state: &DocState) -> Result<Html> {
             if matches!(state.kind, "quotation" | "order")
                 && (can_edit_draft_lines || state.kind == "quotation")
             {
+                let tc = state.tax_codes.as_deref();
                 body = super::documents_grid::render_lines_worksheet(
                     record,
                     lines,
                     can_edit_draft_lines,
+                    tc,
                 )?;
+                tax_codes_html =
+                    super::documents_grid::render_tax_codes_strip(tc, can_edit_draft_lines)?;
             } else {
-                let columns = if state.kind == "delivery" {
-                    vec![
-                        ("description", "Description"),
-                        ("ordered_quantity", "Ordered"),
-                        ("quantity", "Delivery quantity"),
-                        ("unit", "Unit"),
-                    ]
-                } else if state.kind == "return" {
-                    vec![
-                        ("description", "Description"),
-                        ("delivered_quantity", "Delivered"),
-                        ("quantity", "Return quantity"),
-                        ("unit", "Unit"),
-                        ("unit_price", "Unit price"),
-                        ("total", "Total"),
-                    ]
-                } else {
-                    vec![
-                        ("description", "Description"),
-                        ("quantity", "Ordered"),
-                        ("delivered", "Delivered"),
-                        ("remaining", "Remaining"),
-                        ("available", "Available"),
-                        ("returned", "Returned"),
-                        ("returnable", "Returnable"),
-                        ("unit", "Unit"),
-                        ("unit_price", "Unit price"),
-                        ("total", "Total"),
-                    ]
-                };
-                let mut table = FlexTable::new(
-                    "document-lines",
-                    columns
-                        .iter()
-                        .map(|(k, l)| FlexColumn::new(k, k, l))
-                        .collect(),
-                    lines
-                        .iter()
-                        .enumerate()
-                        .map(|(i, l)| {
-                            let mut row = FlexRow::new(i.to_string());
-                            for (k, _) in &columns {
-                                row = row.slot(k, Html::text(text(l, k)));
-                            }
-                            Ok(row)
-                        })
-                        .collect::<Result<Vec<_>>>()?,
-                );
-                table.caption = "Lines";
-                body = render(&table)?;
+                body = super::documents_grid::render_lines_table(state.kind, lines)?;
             }
         }
         if !state.history.is_empty() {
@@ -458,18 +414,18 @@ pub(super) fn render_view(state: &DocState) -> Result<Html> {
 
     let shipping_fields = shipping_create_fields(state);
     let shipping_open = state.errors.keys().any(|k| {
-        matches!(
-            k.as_str(),
-            "container_type"
-                | "container_count"
-                | "vessel_voyage"
-                | "seal_number"
-                | "port_of_loading"
-                | "port_of_discharge"
-                | "etd"
-                | "eta"
-                | "shipping"
-        )
+        const SHIP_KEYS: &[&str] = &[
+            "container_type",
+            "container_count",
+            "vessel_voyage",
+            "seal_number",
+            "port_of_loading",
+            "port_of_discharge",
+            "etd",
+            "eta",
+            "shipping",
+        ];
+        SHIP_KEYS.contains(&k.as_str())
     });
 
     let action_slot = header_action_slot(state.kind);
@@ -700,6 +656,7 @@ pub(super) fn render_view(state: &DocState) -> Result<Html> {
         },
         line_count: state.line_count,
         body,
+        tax_codes_html,
         detail,
         shipping_html,
         custom_html,
@@ -758,6 +715,7 @@ struct View<'a> {
     line_count: usize,
     line_description: &'a str,
     body: Html,
+    tax_codes_html: Html,
     detail: Html,
     shipping_html: Html,
     custom_html: Html,

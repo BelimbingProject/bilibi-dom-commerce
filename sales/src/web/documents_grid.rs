@@ -3,18 +3,54 @@ use super::{contract_error_message, documents::DocState, render};
 use crate::{contributions::PAGES, prepare::text, Record};
 use bilibi_agent_api::page::Call;
 use bilibi_database::{Db, Error, Result};
+use bilibi_ports::TaxCode;
 use bilibi_tenancy::Scope;
-use bilibi_ui::{Html, StatusKind, Worksheet, WorksheetColumn, WorksheetRow, WorksheetSummaryRow};
+use bilibi_ui::{
+    Badge, BadgeKind, Cluster, FlexColumn, FlexRow, FlexTable, Html, StatusKind, Worksheet,
+    WorksheetColumn, WorksheetRow, WorksheetSummaryRow,
+};
 use serde_json::{json, Value};
 
 const META_PRODUCT_ID: &str = "product_id";
 const META_PRODUCT_DESCRIPTION: &str = "product_description";
 
+pub(super) fn render_tax_codes_strip(
+    tax_codes: Option<&[TaxCode]>,
+    can_edit: bool,
+) -> Result<Html> {
+    let Some(codes) = tax_codes.filter(|_| can_edit) else {
+        return Ok(Html::EMPTY);
+    };
+    let mut parts = Vec::with_capacity(codes.len() + 1);
+    for tc in codes {
+        parts.push(render(&Badge {
+            kind: BadgeKind::Neutral,
+            dot: false,
+            class: "",
+            body: Html::text(&format!("{} {}%", tc.code, tc.rate.normalize())),
+        })?);
+    }
+    if !codes.iter().any(|tc| tc.code.eq_ignore_ascii_case("NONE")) {
+        parts.push(render(&Badge {
+            kind: BadgeKind::Neutral,
+            dot: false,
+            class: "",
+            body: Html::text("NONE 0%"),
+        })?);
+    }
+    render(&Cluster { parts })
+}
+
 pub(super) fn render_lines_worksheet(
     record: &Record,
     lines: &[Value],
     can_edit: bool,
+    tax_codes: Option<&[TaxCode]>,
 ) -> Result<Html> {
+    let tax_placeholder = tax_codes
+        .and_then(|codes| codes.first())
+        .map(|tc| tc.code.as_str())
+        .unwrap_or("NONE");
     let columns = vec![
         WorksheetColumn::text("description", "Description")
             .width("min-w-56")
@@ -32,7 +68,7 @@ pub(super) fn render_lines_worksheet(
             .default_value("0.00"),
         WorksheetColumn::text("tax_code", "Tax code")
             .width("w-24")
-            .placeholder("NONE")
+            .placeholder(tax_placeholder)
             .default_value("NONE"),
         WorksheetColumn::number("tax_rate", "Tax %")
             .width("w-20")
@@ -90,6 +126,57 @@ pub(super) fn render_lines_worksheet(
     render(&grid)
 }
 
+pub(super) fn render_lines_table(kind: &str, lines: &[Value]) -> Result<Html> {
+    let columns: &[(&str, &str)] = match kind {
+        "delivery" => &[
+            ("description", "Description"),
+            ("ordered_quantity", "Ordered"),
+            ("quantity", "Delivery quantity"),
+            ("unit", "Unit"),
+        ],
+        "return" => &[
+            ("description", "Description"),
+            ("delivered_quantity", "Delivered"),
+            ("quantity", "Return quantity"),
+            ("unit", "Unit"),
+            ("unit_price", "Unit price"),
+            ("total", "Total"),
+        ],
+        _ => &[
+            ("description", "Description"),
+            ("quantity", "Ordered"),
+            ("delivered", "Delivered"),
+            ("remaining", "Remaining"),
+            ("available", "Available"),
+            ("returned", "Returned"),
+            ("returnable", "Returnable"),
+            ("unit", "Unit"),
+            ("unit_price", "Unit price"),
+            ("total", "Total"),
+        ],
+    };
+    let mut table = FlexTable::new(
+        "document-lines",
+        columns
+            .iter()
+            .map(|(k, l)| FlexColumn::new(k, k, l))
+            .collect(),
+        lines
+            .iter()
+            .enumerate()
+            .map(|(i, l)| {
+                let mut row = FlexRow::new(i.to_string());
+                for (k, _) in columns {
+                    row = row.slot(k, Html::text(text(l, k)));
+                }
+                row
+            })
+            .collect(),
+    );
+    table.caption = "Lines";
+    render(&table)
+}
+
 /// Whether a submitted worksheet row still refers to the product recorded in
 /// `_meta.product_description`.
 ///
@@ -136,7 +223,7 @@ fn row_product_id(row: &Value, description: &str) -> Option<i64> {
     )
 }
 
-fn parse_grid_lines(raw_rows: &str) -> Result<Vec<Value>> {
+fn parse_grid_lines(raw_rows: &str, has_catalog: bool) -> Result<Vec<Value>> {
     let parsed: Vec<Value> = serde_json::from_str(raw_rows).map_err(|_| Error::Invalid)?;
     Ok(parsed
         .into_iter()
@@ -151,14 +238,23 @@ fn parse_grid_lines(raw_rows: &str) -> Result<Vec<Value>> {
             let price = text(&row, "unit_price").trim();
             let tax_code = text(&row, "tax_code").trim();
             let tax_rate = text(&row, "tax_rate").trim();
+            let effective_code = if tax_code.is_empty() {
+                "NONE"
+            } else {
+                tax_code
+            };
             let mut line = json!({
                 "description": description,
                 "quantity": if qty.is_empty() { "1" } else { qty },
                 "unit": if unit.is_empty() { "unit" } else { unit },
                 "unit_price": if price.is_empty() { "0.00" } else { price },
-                "tax_code": if tax_code.is_empty() { "NONE" } else { tax_code },
-                "tax_rate": if tax_rate.is_empty() { "0" } else { tax_rate },
+                "tax_code": effective_code,
             });
+            if !tax_rate.is_empty() {
+                line["tax_rate"] = json!(tax_rate);
+            } else if !has_catalog || effective_code.eq_ignore_ascii_case("NONE") {
+                line["tax_rate"] = json!("0");
+            }
             if let Some(product_id) = row_product_id(&row, description) {
                 line["product_id"] = json!(product_id);
             }
@@ -181,7 +277,7 @@ impl DocState {
         if record.status != "draft" || !matches!(self.kind, "quotation" | "order") {
             return Ok(());
         }
-        let lines = parse_grid_lines(text(v, "rows"))?;
+        let lines = parse_grid_lines(text(v, "rows"), self.tax_codes.is_some())?;
         let contract = if self.kind == "quotation" {
             "commerce.sales.quotation.update"
         } else {
@@ -206,11 +302,19 @@ impl DocState {
                 self.line_errors.clear();
             }
             Err(bilibi_agent_api::Error::InvalidInput(fields)) => {
+                let details = fields
+                    .values()
+                    .flatten()
+                    .cloned()
+                    .collect::<Vec<_>>()
+                    .join(" ");
                 self.line_errors = fields;
-                self.flash = Some((
-                    StatusKind::Error,
-                    "Some line values could not be saved. Check the grid values.".into(),
-                ));
+                let msg = if details.is_empty() {
+                    "Some line values could not be saved. Check the grid values.".into()
+                } else {
+                    format!("Some line values could not be saved. {details}")
+                };
+                self.flash = Some((StatusKind::Error, msg));
             }
             Err(e) => {
                 self.flash = Some((StatusKind::Error, contract_error_message(&e)));
