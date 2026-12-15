@@ -8,7 +8,8 @@ use super::{
         create_fields, draft_line_fields, format_date, line_fields, render_detail_facts,
         render_shipping_facts, shipping_create_fields,
     },
-    header_action_slot, path_for_kind, render, title_for_kind,
+    format_money, format_quantity, header_action_slot, path_for_kind, render, title_case,
+    title_for_kind,
 };
 use crate::{prepare::text, MODULE};
 use askama::Template;
@@ -51,20 +52,6 @@ pub(super) fn document_fields() -> &'static [RecordField] {
 struct CustomerCell<'a> {
     name: &'a str,
     code: &'a str,
-}
-
-fn format_status(status: &str) -> String {
-    let mut chars = status.chars();
-    match chars.next() {
-        Some(first) => format!("{}{}", first.to_uppercase(), chars.as_str()),
-        None => String::new(),
-    }
-}
-
-fn format_money(raw: &str) -> String {
-    Decimal::from_str(raw.trim())
-        .map(|amount| bilibi_locale::money(amount, 2))
-        .unwrap_or_else(|_| raw.to_owned())
 }
 
 pub(super) fn render_view(state: &DocState) -> Result<Html> {
@@ -150,8 +137,8 @@ pub(super) fn render_view(state: &DocState) -> Result<Html> {
                             .unwrap_or_default();
                         HistoryRow {
                             at,
-                            from: text(h, "from").into(),
-                            to: text(h, "to").into(),
+                            from: title_case(text(h, "from")),
+                            to: title_case(text(h, "to")),
                             user: h["user_id"].to_string(),
                             impersonator: h["impersonator_id"]
                                 .as_i64()
@@ -211,7 +198,7 @@ pub(super) fn render_view(state: &DocState) -> Result<Html> {
                 let packing = super::documents_facts::format_packing_label(&r.facts);
                 let subtotal = format_money(text(&r.facts, "subtotal"));
                 let tax_total = format_money(text(&r.facts, "tax_total"));
-                let status_label = format_status(&r.status);
+                let status_label = title_case(&r.status);
                 let order_num = {
                     let raw = text(&r.facts, "order_number");
                     if raw.is_empty() {
@@ -374,7 +361,7 @@ pub(super) fn render_view(state: &DocState) -> Result<Html> {
     let status_hint = if state.kind == "quotation"
         && state.record.as_ref().is_some_and(|r| r.status == "draft")
     {
-        "Updates status only — does not email the customer. Use Send email above to email the quotation PDF."
+        "Updates status only — does not email the customer."
     } else {
         ""
     };
@@ -393,9 +380,9 @@ pub(super) fn render_view(state: &DocState) -> Result<Html> {
     }
     let action_fields = vec![
         status_field,
-        Field::in_form("form", "reason").label("Reason").hint(
-            "Required when rejecting a quotation or cancelling an order, delivery or return.",
-        ),
+        Field::in_form("form", "reason")
+            .label("Reason")
+            .hint("Required when rejecting or cancelling."),
     ];
     let confirmation = if let Some((_, _, input)) = &state.pending {
         let (consequence, detail, confirm) = quotation_confirm_copy(state.kind, input);
@@ -475,7 +462,7 @@ pub(super) fn render_view(state: &DocState) -> Result<Html> {
                     arr.iter()
                         .map(|l| PreviewLine {
                             description: text(l, "description").to_owned(),
-                            qty: text(l, "quantity").to_owned(),
+                            qty: format_quantity(text(l, "quantity")),
                             unit: text(l, "unit").to_owned(),
                             unit_price: format_money(text(l, "unit_price")),
                             tax: format_money(text(l, "tax_total")),

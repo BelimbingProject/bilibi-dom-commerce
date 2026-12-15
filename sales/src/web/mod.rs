@@ -14,8 +14,9 @@ use bilibi_ui::{
     page::{LiveState, MountFuture, Page, PageBody, PageFuture, PageRequest},
     Html,
 };
+use rust_decimal::Decimal;
 use serde_json::Value;
-use std::{collections::HashMap, sync::Arc};
+use std::{collections::HashMap, str::FromStr, sync::Arc};
 
 mod custom_ui;
 mod documents;
@@ -139,6 +140,44 @@ impl Pages {
 
 pub(super) fn render(t: &impl Template) -> Result<Html> {
     Html::render(t).map_err(|_| Error::Internal)
+}
+
+pub(super) fn title_case(value: &str) -> String {
+    let mut chars = value.chars();
+    match chars.next() {
+        Some(first) => format!("{}{}", first.to_uppercase(), chars.as_str()),
+        None => String::new(),
+    }
+}
+
+pub(super) fn format_money(raw: &str) -> String {
+    Decimal::from_str(raw.trim())
+        .map(|amount| bilibi_locale::money(amount, 2))
+        .unwrap_or_else(|_| raw.to_owned())
+}
+
+pub(super) fn format_quantity(raw: &str) -> String {
+    let Ok(amount) = Decimal::from_str(raw.trim()) else {
+        return raw.to_owned();
+    };
+    let normalized = amount.normalize();
+    let digits = normalized.abs().to_string();
+    let (whole, fraction) = digits.split_once('.').unwrap_or((&digits, ""));
+    let mut out = String::with_capacity(digits.len() + whole.len() / 3 + 1);
+    if normalized.is_sign_negative() && !normalized.is_zero() {
+        out.push('-');
+    }
+    for (i, digit) in whole.char_indices() {
+        if i > 0 && (whole.len() - i).is_multiple_of(3) {
+            out.push(',');
+        }
+        out.push(digit);
+    }
+    if !fraction.is_empty() {
+        out.push('.');
+        out.push_str(fraction);
+    }
+    out
 }
 
 pub(super) fn current_company(scope: &Scope) -> Option<i64> {

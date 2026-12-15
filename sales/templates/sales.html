@@ -41,11 +41,12 @@
 {% endif %}
 {% endcall %}
 {% if actions %}
-{% call ui::card(id="commerce-status",title="Change status") %}
+{% call ui::card(id="commerce-status") %}
+{% call ui::fold(id="commerce-status-fold",title="Change status") %}
 {% call forms::form(id="status-form",event=status_event) %}
 {% call forms::fields(fields=action_fields) %}{% endcall %}
 {% call ui::button(button_type="submit") %}{{ status_submit_label }}{% endcall %}
-{% endcall %}{% endcall %}
+{% endcall %}{% endcall %}{% endcall %}
 {% endif %}
 {{ history }}
 {{ bottom_panels }}
