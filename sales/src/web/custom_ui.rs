@@ -66,11 +66,19 @@ pub(super) async fn render_create_controls(
         let name = custom::name(&def.key);
         let val = form.get(&name).cloned().unwrap_or_default();
         let errs = errors.get(&name).cloned().unwrap_or_default();
+        // A dependent field offers only the choices under the controlling
+        // field's value on this form.
+        let parent = def
+            .parent_field
+            .as_deref()
+            .and_then(|key| form.get(&custom::name(key)))
+            .map(String::as_str)
+            .filter(|code| !code.is_empty());
         let html = match def.kind {
             Kind::Choice => {
                 let client = db.get().await?;
                 let opts = custom_fields
-                    .choice_options(&**client, scope, def, &[])
+                    .choice_options(&**client, scope, def, &[], parent)
                     .await?;
                 let mut combo = Combobox::new(format!("form-{name}"), format!("form[{name}]"))
                     .label(&def.label)
@@ -85,7 +93,7 @@ pub(super) async fn render_create_controls(
             Kind::Choices => {
                 let client = db.get().await?;
                 let opts = custom_fields
-                    .choice_options(&**client, scope, def, &[])
+                    .choice_options(&**client, scope, def, &[], parent)
                     .await?;
                 let values: Vec<String> = val
                     .split(',')
@@ -314,6 +322,13 @@ pub(super) async fn render_detail_facts(
         if let Some(help) = &def.help {
             field.hint = help.clone();
         }
+        // A dependent field offers only the choices under the record's value
+        // of its controlling field.
+        let parent = def
+            .parent_field
+            .as_deref()
+            .and_then(|key| stored_map.get(key))
+            .and_then(Value::as_str);
         let value_html = match def.kind {
             Kind::Choice => {
                 let client = db.get().await?;
@@ -321,7 +336,7 @@ pub(super) async fn render_detail_facts(
                     .choice_text(&**client, scope, def, stored)
                     .await?;
                 let opts = custom_fields
-                    .choice_options(&**client, scope, def, &[&value_str])
+                    .choice_options(&**client, scope, def, &[&value_str], parent)
                     .await?;
                 let editor = Combobox::new(format!("{name}-input"), &name)
                     .value(&value_str)
@@ -339,7 +354,7 @@ pub(super) async fn render_detail_facts(
                     .choice_text(&**client, scope, def, stored)
                     .await?;
                 let opts = custom_fields
-                    .choice_options(&**client, scope, def, &codes)
+                    .choice_options(&**client, scope, def, &codes, parent)
                     .await?;
                 let editor = MultiSelect::new(format!("{name}-input"), &name)
                     .label(&def.label)
