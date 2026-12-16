@@ -328,6 +328,8 @@ impl DocState {
                 self.editing = false;
                 self.editing_line = None;
                 self.pending = None;
+                self.errors.clear();
+                self.line_errors.clear();
             }
             "draft" => {
                 let prev_codes: Vec<Option<String>> = (0..self.line_count)

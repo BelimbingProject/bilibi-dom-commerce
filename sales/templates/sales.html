@@ -1,4 +1,5 @@
 {% import "components.html" as ui %}
+{% import "dialog.html" as dialog %}
 {% import "forms.html" as forms %}
 {% import "feedback.html" as feedback %}
 {% import "workspace.html" as workspace %}
@@ -23,19 +24,18 @@
 {% if !custom_html.is_empty() %}
 {% call ui::card(id="commerce-custom-fields",title="Custom fields") %}{{ custom_html }}{% endcall %}
 {% endif %}
-{% call ui::card(id="commerce-lines",title="Lines",card_actions=tax_codes_html) %}
+{% call ui::card(id="commerce-lines",title="Lines",card_actions=lines_card_actions) %}
 {{ body }}
-{% if can_edit_draft_lines && !editing_line && kind != "quotation" && kind != "order" %}
-{% call ui::button(id="add-draft-line",event="add_draft_line",button_type="button") %}+ Line{% endcall %}
-{% endif %}
 {% if editing_line %}
 {% call forms::section(labelledby="draft-line-heading",heading=draft_line_title,description=line_description) %}
 {% for error in line_errors %}{% call feedback::alert(kind=bilibi_ui::StatusKind::Error) %}{{ error }}{% endcall %}{% endfor %}
 {% call forms::form(id="draft-line-form",event="draft_line_change",change=true,submit_event="save_draft_line") %}
 {{ line_picker }}
 {% call forms::field_row(fields=draft_line_fields) %}{% endcall %}
+<div class="flex flex-wrap items-center gap-2">
 {% call ui::button(button_type="submit",variant=bilibi_ui::ButtonVariant::Primary) %}Save line{% endcall %}
 {% call ui::button(event="close",button_type="button") %}Cancel{% endcall %}
+</div>
 {% endcall %}
 {% endcall %}
 {% endif %}
@@ -45,22 +45,23 @@
 {% call ui::fold(id="commerce-status-fold",title="Change status") %}
 {% call forms::form(id="status-form",event=status_event) %}
 {% call forms::fields(fields=action_fields) %}{% endcall %}
+<div class="flex flex-wrap items-center gap-2">
 {% call ui::button(button_type="submit") %}{{ status_submit_label }}{% endcall %}
+</div>
 {% endcall %}{% endcall %}{% endcall %}
 {% endif %}
 {{ history }}
 {{ bottom_panels }}
 {% else %}
-{% if manage %}{% call ui::button(event="new",button_type="button",variant=bilibi_ui::ButtonVariant::Primary) %}{% if kind == "quotation" %}+ Quotation{% elif kind == "delivery" %}+ Delivery order{% elif kind == "return" %}+ Sales return{% else %}+ Sales order{% endif %}{% endcall %}{% endif %}
 {{ toolbar }}{{ body }}{{ pagination }}
 {% endif %}
 {% if editing %}
-{% call ui::card(id="commerce-create",title=create_title) %}
+{% call dialog::modal(id="commerce-create",title=create_title,cancel_event="close",width=bilibi_ui::ModalWidth::Wide,owns_flash=true,messages=flash,close_icon=true) %}
 {% for error in errors %}{% call feedback::alert(kind=bilibi_ui::StatusKind::Error) %}{{ error }}{% endcall %}{% endfor %}
 {% call forms::form(id="commerce-form",event="draft",change=true,submit_event=create_event) %}
 {% call forms::field_row(fields=fields) %}{% endcall %}
 {% if kind == "quotation" %}{{ contact_picker }}{% endif %}
-{% if kind == "delivery" || kind == "return" %}{% call ui::button(button_type="submit",name="intent",value="load_order") %}Load order lines{% endcall %}{% endif %}
+{% if kind == "delivery" || kind == "return" %}<div class="flex flex-wrap items-center gap-2">{% call ui::button(button_type="submit",name="intent",value="load_order") %}Load order lines{% endcall %}</div>{% endif %}
 {% if kind == "quotation" || kind == "order" %}
 {% call forms::combobox(combo=currency) %}{% endcall %}
 {% call forms::combobox(combo=incoterm) %}{% endcall %}
@@ -83,9 +84,11 @@
 {% call forms::field_row(fields=row) %}{% endcall %}
 {% endcall %}
 {% endfor %}
+<div class="flex flex-wrap items-center gap-2">
 {% if (kind == "quotation" || kind == "order") && line_count < 100 %}{% call ui::button(button_type="submit",name="intent",value="add_line") %}+ Line{% endcall %}{% endif %}
 {% if (kind != "delivery" && kind != "return") || source_loaded %}{% call ui::button(button_type="submit",variant=bilibi_ui::ButtonVariant::Primary) %}Save draft{% endcall %}{% endif %}
 {% call ui::button(event="close",button_type="button") %}Cancel{% endcall %}
+</div>
 {% endcall %}
 {% endcall %}
 {% endif %}

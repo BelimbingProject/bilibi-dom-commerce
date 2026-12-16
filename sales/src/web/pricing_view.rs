@@ -359,7 +359,7 @@ pub(super) fn render_view(state: &PricingState) -> Result<Html> {
         if state.group_members.is_empty() {
             tbl.empty = Some(TableEmpty::State(EmptyState::missing(
                 "No customers in this group",
-                "Add a customer below.",
+                "Use Add customer to include customers in this group.",
             )));
         }
         let m_fields = vec![
@@ -367,14 +367,41 @@ pub(super) fn render_view(state: &PricingState) -> Result<Html> {
                 .label("Customer type")
                 .kind(InputKind::Select)
                 .required()
-                .value("company")
+                .value(
+                    state
+                        .member_form
+                        .get("customer_kind")
+                        .cloned()
+                        .unwrap_or_else(|| "company".into()),
+                )
                 .options(vec![
                     Choice::new("Company", "company"),
                     Choice::new("Person", "person"),
-                ]),
+                ])
+                .errors(
+                    state
+                        .member_errors
+                        .get("customer_kind")
+                        .cloned()
+                        .unwrap_or_default(),
+                ),
             Field::in_form("member", "customer_code")
                 .label("Customer code")
-                .required(),
+                .required()
+                .value(
+                    state
+                        .member_form
+                        .get("customer_code")
+                        .cloned()
+                        .unwrap_or_default(),
+                )
+                .errors(
+                    state
+                        .member_errors
+                        .get("customer_code")
+                        .cloned()
+                        .unwrap_or_default(),
+                ),
         ];
         (
             format!("Members of {} ({})", group.name, group.code),
@@ -385,13 +412,37 @@ pub(super) fn render_view(state: &PricingState) -> Result<Html> {
         (String::new(), Html::EMPTY, Vec::new())
     };
 
+    let manage = state.manage && state.selected_company.is_some();
+    let noun = if state.tab == "groups" {
+        "Customer group"
+    } else {
+        "Price tier"
+    };
+    let header_actions = if manage {
+        render(&CreateButton {
+            id: "pricing-new",
+            noun,
+            event: "new",
+            button_type: "button",
+            ..CreateButton::default()
+        })?
+    } else {
+        Html::EMPTY
+    };
+    let members_actions = if manage && selected_group.is_some() {
+        render(&Button {
+            id: "group-add-member",
+            button_type: "button",
+            event: "open_add_member",
+            body: Html::text("Add customer"),
+            ..Button::default()
+        })?
+    } else {
+        Html::EMPTY
+    };
+
     render(&PricingView {
-        noun: if state.tab == "groups" {
-            "Customer group"
-        } else {
-            "Price tier"
-        },
-        manage: state.manage && state.selected_company.is_some(),
+        header_actions,
         editing: state.creating || state.editing_tier.is_some(),
         show_picker: state.creating && state.tab == "tiers",
         picker: state.picker_html.clone(),
@@ -405,8 +456,12 @@ pub(super) fn render_view(state: &PricingState) -> Result<Html> {
         fields: form_fields,
         show_members: state.tab == "groups" && selected_group.is_some(),
         members_title,
+        members_count: state.group_members.len(),
+        members_actions,
         members_table,
+        adding_member: state.tab == "groups" && selected_group.is_some() && state.adding_member,
         member_fields,
+        member_errors: state.member_errors.values().flatten().cloned().collect(),
         errors: state.errors.values().flatten().cloned().collect(),
     })
 }
@@ -414,8 +469,7 @@ pub(super) fn render_view(state: &PricingState) -> Result<Html> {
 #[derive(Template)]
 #[template(path = "pricing.html")]
 struct PricingView<'a> {
-    noun: &'a str,
-    manage: bool,
+    header_actions: Html,
     editing: bool,
     show_picker: bool,
     picker: Html,
@@ -429,7 +483,11 @@ struct PricingView<'a> {
     fields: Vec<Field>,
     show_members: bool,
     members_title: String,
+    members_count: usize,
+    members_actions: Html,
     members_table: Html,
+    adding_member: bool,
     member_fields: Vec<Field>,
+    member_errors: Vec<String>,
     errors: Vec<String>,
 }
