@@ -58,9 +58,12 @@ pub(super) struct PricingState {
     pub(super) group_members: Vec<GroupMember>,
     pub(super) creating: bool,
     pub(super) editing_tier: Option<(i64, i64)>,
+    pub(super) adding_member: bool,
     pub(super) picker_html: Html,
     pub(super) form: HashMap<String, String>,
     pub(super) errors: BTreeMap<String, Vec<String>>,
+    pub(super) member_form: HashMap<String, String>,
+    pub(super) member_errors: BTreeMap<String, Vec<String>>,
     pub(super) statuses: CommitStates,
     pub(super) flash: Option<(StatusKind, String)>,
 }
@@ -94,9 +97,12 @@ impl PricingState {
             group_members: Vec::new(),
             creating: false,
             editing_tier: None,
+            adding_member: false,
             picker_html: Html::EMPTY,
             form: HashMap::new(),
             errors: BTreeMap::new(),
+            member_form: HashMap::new(),
+            member_errors: BTreeMap::new(),
             statuses: CommitStates::default(),
             flash: None,
         })
@@ -173,9 +179,11 @@ impl PricingState {
                         catalog::list_group_members(&**c, scope.tenant(), co, gid).await?;
                 } else {
                     self.selected_group_id = None;
+                    self.adding_member = false;
                     self.group_members.clear();
                 }
             } else {
+                self.adding_member = false;
                 self.group_members.clear();
             }
         } else {
@@ -277,6 +285,7 @@ impl PricingState {
             "new" => {
                 self.creating = true;
                 self.editing_tier = None;
+                self.adding_member = false;
                 self.errors.clear();
                 self.form.clear();
                 if self.tab == "tiers" {
@@ -287,7 +296,24 @@ impl PricingState {
             "close" => {
                 self.creating = false;
                 self.editing_tier = None;
+                self.adding_member = false;
                 self.errors.clear();
+                self.member_errors.clear();
+            }
+            "open_add_member" => {
+                if self.manage && self.selected_group_id.is_some() {
+                    self.creating = false;
+                    self.editing_tier = None;
+                    self.adding_member = true;
+                    self.member_errors.clear();
+                    self.member_form.clear();
+                    self.member_form
+                        .insert("customer_kind".into(), "company".into());
+                }
+            }
+            "close_member" => {
+                self.adding_member = false;
+                self.member_errors.clear();
             }
             "draft" => {
                 let keep_product = self.form.get("product_id").cloned();
@@ -324,6 +350,7 @@ impl PricingState {
                     {
                         self.creating = false;
                         self.editing_tier = Some((tier.id, tier.revision));
+                        self.adding_member = false;
                         self.errors.clear();
                         self.form.clear();
                         self.form
@@ -549,12 +576,16 @@ impl PricingState {
                 self.selected_group_id = Some(id);
                 self.creating = false;
                 self.editing_tier = None;
-                self.form.clear();
-                self.form.insert("customer_kind".into(), "company".into());
+                self.adding_member = false;
+                self.member_errors.clear();
+                self.member_form.clear();
+                self.member_form
+                    .insert("customer_kind".into(), "company".into());
             }
             "assign_group_member" => {
                 let form = params::form_values_checked(v, "member", params::FIELD_LIMIT)
                     .map_err(Error::refused)?;
+                self.member_form = form.clone();
                 let Some(co) = self.selected_company else {
                     return Ok(());
                 };
@@ -567,15 +598,34 @@ impl PricingState {
                     "customer_kind": form.get("customer_kind").cloned().unwrap_or_default(),
                     "customer_code": form.get("customer_code").cloned().unwrap_or_default(),
                 });
-                self.submit_simple(
-                    db,
+                let call = Call {
                     scope,
                     credential,
-                    "assign_group_member",
-                    "commerce.sales.customer_group.assign",
-                    input,
-                )
-                .await?;
+                    service: PAGES,
+                    event: "assign_group_member",
+                    contract: "commerce.sales.customer_group.assign",
+                };
+                match self.contracts.submit(db, &call, input).await {
+                    Ok(_) => {
+                        self.flash = Some((StatusKind::Success, "Saved.".into()));
+                        self.adding_member = false;
+                        self.member_errors.clear();
+                        self.member_form.clear();
+                    }
+                    Err(bilibi_agent_api::Error::InvalidInput(fields)) => {
+                        self.member_errors = fields;
+                        self.flash = Some((
+                            StatusKind::Error,
+                            "The customer was not added. Check the fields below.".into(),
+                        ));
+                    }
+                    Err(e) => {
+                        self.flash = Some((
+                            StatusKind::Error,
+                            format!("The customer was not added. {}", contract_error_message(&e)),
+                        ));
+                    }
+                }
             }
             "remove_group_member" => {
                 let Some(co) = self.selected_company else {
@@ -691,6 +741,7 @@ impl LiveState<Scope, Error> for PricingState {
                     };
                     self.creating = false;
                     self.editing_tier = None;
+                    self.adding_member = false;
                 }
                 LiveInput::Event(v) => self.event(r.db, r.scope, r.credential, v).await?,
                 _ => {}

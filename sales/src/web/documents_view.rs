@@ -63,12 +63,11 @@ pub(super) fn render_view(state: &DocState) -> Result<Html> {
         }
     }
     let mut body = Html::EMPTY;
-    let mut tax_codes_html = Html::EMPTY;
+    let mut lines_card_actions = Html::EMPTY;
     let mut detail = Html::EMPTY;
     let mut shipping_html = Html::EMPTY;
     let mut custom_html = Html::EMPTY;
     let mut history = Html::EMPTY;
-    let mut can_edit_draft_lines = false;
     let mut return_link = String::new();
 
     if let Some(record) = &state.record {
@@ -89,7 +88,7 @@ pub(super) fn render_view(state: &DocState) -> Result<Html> {
                 items,
             })?;
         }
-        can_edit_draft_lines =
+        let can_edit_draft_lines =
             state.manage && record.status == "draft" && matches!(state.kind, "quotation" | "order");
 
         if record.kind == "order" && record.status == "confirmed" {
@@ -114,11 +113,23 @@ pub(super) fn render_view(state: &DocState) -> Result<Html> {
                     can_edit_draft_lines,
                     tc,
                 )?;
-                tax_codes_html =
+                lines_card_actions =
                     super::documents_grid::render_tax_codes_strip(tc, can_edit_draft_lines)?;
             } else {
                 body = super::documents_grid::render_lines_table(state.kind, lines)?;
             }
+        }
+        if can_edit_draft_lines
+            && state.editing_line.is_none()
+            && !matches!(state.kind, "quotation" | "order")
+        {
+            lines_card_actions.push(&render(&Button {
+                id: "add-draft-line",
+                button_type: "button",
+                event: "add_draft_line",
+                body: Html::text("+ Line"),
+                ..Button::default()
+            })?);
         }
         if !state.history.is_empty() {
             history = render(&History {
@@ -523,6 +534,20 @@ pub(super) fn render_view(state: &DocState) -> Result<Html> {
             title: back_title,
             ..BackLink::default()
         })?);
+    } else if state.manage {
+        let noun = match state.kind {
+            "quotation" => "Quotation",
+            "delivery" => "Delivery order",
+            "return" => "Sales return",
+            _ => "Sales order",
+        };
+        header_actions.push(&render(&CreateButton {
+            id: "commerce-new",
+            noun,
+            event: "new",
+            button_type: "button",
+            ..CreateButton::default()
+        })?);
     }
 
     let email_status_html = render_email_status(state)?;
@@ -579,7 +604,6 @@ pub(super) fn render_view(state: &DocState) -> Result<Html> {
         is_detail: state.id.is_some(),
         manage: state.manage,
         editing: state.editing,
-        can_edit_draft_lines,
         editing_line: state.editing_line.is_some(),
         draft_line_title: if state.editing_line == Some(usize::MAX) {
             "Add line"
@@ -643,7 +667,7 @@ pub(super) fn render_view(state: &DocState) -> Result<Html> {
         },
         line_count: state.line_count,
         body,
-        tax_codes_html,
+        lines_card_actions,
         detail,
         shipping_html,
         custom_html,
@@ -682,7 +706,6 @@ struct View<'a> {
     is_detail: bool,
     manage: bool,
     editing: bool,
-    can_edit_draft_lines: bool,
     editing_line: bool,
     draft_line_title: &'a str,
     line_picker: Html,
@@ -702,7 +725,7 @@ struct View<'a> {
     line_count: usize,
     line_description: &'a str,
     body: Html,
-    tax_codes_html: Html,
+    lines_card_actions: Html,
     detail: Html,
     shipping_html: Html,
     custom_html: Html,

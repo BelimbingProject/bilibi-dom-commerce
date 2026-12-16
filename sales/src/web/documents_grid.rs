@@ -188,6 +188,7 @@ pub(super) fn render_lines_table(kind: &str, lines: &[Value]) -> Result<Html> {
             .collect(),
     );
     table.caption = "Lines";
+    table.framed = false;
     render(&table)
 }
 

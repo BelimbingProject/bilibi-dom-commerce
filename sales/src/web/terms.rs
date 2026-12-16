@@ -674,10 +674,22 @@ impl TermsState {
             }
         }
 
+        let manage = self.manage && self.selected_company.is_some();
+        let header_actions = if manage {
+            render(&CreateButton {
+                id: "terms-new",
+                noun,
+                event: "new",
+                button_type: "button",
+                ..CreateButton::default()
+            })?
+        } else {
+            Html::EMPTY
+        };
+
         render(&TermsView {
             title,
-            noun,
-            manage: self.manage && self.selected_company.is_some(),
+            header_actions,
             editing: self.creating || self.editing_payment.is_some(),
             form_title,
             form_event,
@@ -716,8 +728,7 @@ impl LiveState<Scope, Error> for TermsState {
 #[template(path = "terms.html")]
 struct TermsView<'a> {
     title: &'a str,
-    noun: &'a str,
-    manage: bool,
+    header_actions: Html,
     editing: bool,
     form_title: &'a str,
     form_event: &'a str,
