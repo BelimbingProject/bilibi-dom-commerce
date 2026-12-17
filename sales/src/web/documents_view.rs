@@ -314,7 +314,6 @@ pub(super) fn render_view(state: &DocState) -> Result<Html> {
                     .label("Companies")
                     .placeholder("All companies")
                     .selection_label(":count company|:count companies")
-                    .searchable()
                     .options(
                         real_companies
                             .iter()
