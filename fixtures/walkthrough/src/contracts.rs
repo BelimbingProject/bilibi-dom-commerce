@@ -135,8 +135,9 @@ pub(crate) async fn run(
             body.contains("cannot be converted straight into an invoice")
                 && body.contains("sales order")
                 && body.contains("delivery")
-                && body.contains("Finance receivables"),
-            "quotation guide explains the quote -> order -> delivery -> Finance invoice flow",
+                && body.contains("Finance receivables")
+                && body.contains("finance.receivables.sales_order.invoice"),
+            "quotation guide explains quote -> order -> Finance invoice, direct order invoicing, and the optional delivery path",
         )?;
     }
     db.release();
