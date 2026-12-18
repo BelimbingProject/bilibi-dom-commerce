@@ -344,7 +344,7 @@ pub(crate) async fn run(
         "wrong revision on chained step 2 refuses in preview with current_revision=1 and rolls back commit",
     )?;
 
-    // 3b. Invalid status transition on chained step 2 (draft -> accepted).
+    // 3b. Invalid status transition on chained step 2 (draft -> expired).
     let bad_status_plan = vec![
         bad_rev_plan[0].clone(),
         op(
@@ -353,7 +353,7 @@ pub(crate) async fn run(
                 "company_id": COMPANY,
                 "id": {"$ref": "1.id"},
                 "revision": 1,
-                "status": "accepted"
+                "status": "expired"
             }),
         ),
     ];
@@ -369,10 +369,11 @@ pub(crate) async fn run(
         .await;
     check(
         bad_status_preview["valid"] == false
-            && bad_status_msg.contains("Allowed next statuses from draft: sent.")
+            && bad_status_msg
+                .contains("Allowed next statuses from draft: sent, accepted, rejected.")
             && bad_status_commit.is_err()
             && doc_count(checking).await? == before_invalid,
-        "invalid draft->accepted on chained step 2 refuses in preview and rolls back commit",
+        "invalid draft->expired on chained step 2 refuses in preview and rolls back commit",
     )?;
 
     // 3c. Order from unaccepted quotation in same plan refuses in preview and commit.

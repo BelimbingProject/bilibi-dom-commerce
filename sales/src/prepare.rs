@@ -334,13 +334,16 @@ pub(crate) async fn prepare(
         } else {
             crate::transitions::check_order(&old.status, &to)?;
         }
-        if ((kind == "quotation" && to == "sent") || (kind == "order" && to == "confirmed"))
+        if ((kind == "quotation" && matches!(to.as_str(), "sent" | "accepted"))
+            || (kind == "order" && to == "confirmed"))
             && !old.facts["lines"].as_array().is_some_and(|a| !a.is_empty())
         {
-            let msg = if kind == "quotation" {
-                "Add at least one line before sending this quotation."
-            } else {
-                "Add at least one line before confirming this sales order."
+            let msg = match (kind, to.as_str()) {
+                ("quotation", "accepted") => {
+                    "Add at least one line before accepting this quotation."
+                }
+                ("quotation", _) => "Add at least one line before sending this quotation.",
+                _ => "Add at least one line before confirming this sales order.",
             };
             return Err(bilibi_agent_api::invalid("lines", msg));
         }

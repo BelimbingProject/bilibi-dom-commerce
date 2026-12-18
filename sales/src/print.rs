@@ -165,11 +165,11 @@ impl Download<Scope, Error> for DeliveryPrint {
             let ship_date = if record.status == "draft" {
                 None
             } else {
-                self.sales
-                    .history(r.db, r.scope, company.get(), id)
-                    .await?
+                let history = self.sales.history(r.db, r.scope, company.get(), id).await?;
+                history
                     .iter()
                     .find(|event| event["to"] == "shipped")
+                    .or_else(|| history.iter().find(|event| event["to"] == "delivered"))
                     .and_then(|event| event["at"].as_str()?.parse::<jiff::Timestamp>().ok())
                     .map(|when| when.to_zoned(jiff::tz::TimeZone::UTC).date())
             };
