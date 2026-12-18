@@ -343,12 +343,12 @@ pub(super) fn render_view(state: &DocState) -> Result<Html> {
 
     let action_options = match state.kind {
         "quotation" => match state.record.as_ref().map(|r| r.status.as_str()) {
-            Some("draft") => vec!["sent"],
+            Some("draft") => vec!["sent", "accepted", "rejected"],
             Some("sent") => vec!["accepted", "rejected", "expired"],
             _ => vec![],
         },
         "delivery" => match state.record.as_ref().map(|r| r.status.as_str()) {
-            Some("draft") => vec!["shipped", "cancelled"],
+            Some("draft") => vec!["shipped", "delivered", "cancelled"],
             Some("shipped") => vec!["delivered", "cancelled"],
             _ => vec![],
         },
@@ -555,6 +555,7 @@ pub(super) fn render_view(state: &DocState) -> Result<Html> {
         None => Html::EMPTY,
     };
     let status_submit_label = if state.kind == "quotation"
+        && action_options.as_slice() == ["sent"]
         && state.record.as_ref().is_some_and(|r| r.status == "draft")
     {
         "Mark as sent"

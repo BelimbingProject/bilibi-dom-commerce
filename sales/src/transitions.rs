@@ -18,7 +18,7 @@ fn invalid_transition(document: &str, from: &str, to: &str, allowed: &[&str]) ->
 pub(crate) fn check_quotation(from: &str, to: &str, valid_until: &str, today: &str) -> Result<()> {
     let past_expiry = valid_until < today;
     match (from, to) {
-        ("draft", "sent") => {
+        ("draft", "sent" | "accepted" | "rejected") => {
             if past_expiry {
                 return Err(bilibi_agent_api::invalid(
                     "valid_until",
@@ -55,7 +55,12 @@ pub(crate) fn check_quotation(from: &str, to: &str, valid_until: &str, today: &s
             to,
             &["accepted", "rejected"],
         )),
-        ("draft", _) => Err(invalid_transition("quotation", from, to, &["sent"])),
+        ("draft", _) => Err(invalid_transition(
+            "quotation",
+            from,
+            to,
+            &["sent", "accepted", "rejected"],
+        )),
         _ => Err(invalid_transition("quotation", from, to, &[])),
     }
 }
@@ -76,12 +81,13 @@ pub(crate) fn check_order(from: &str, to: &str) -> Result<()> {
 
 pub(crate) fn check_delivery(from: &str, to: &str) -> Result<()> {
     match (from, to) {
-        ("draft", "shipped" | "cancelled") | ("shipped", "delivered" | "cancelled") => Ok(()),
+        ("draft", "shipped" | "delivered" | "cancelled")
+        | ("shipped", "delivered" | "cancelled") => Ok(()),
         ("draft", _) => Err(invalid_transition(
             "delivery order",
             from,
             to,
-            &["shipped", "cancelled"],
+            &["shipped", "delivered", "cancelled"],
         )),
         ("shipped", _) => Err(invalid_transition(
             "delivery order",

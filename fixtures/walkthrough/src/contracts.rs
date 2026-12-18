@@ -205,7 +205,7 @@ pub(crate) async fn run(
     .await?;
 
     // 3. Invalid transitions name current status, allowed next statuses, and expiry.
-    let draft_accept = plans
+    let draft_expire = plans
         .preview(
             db,
             &Held(manager),
@@ -215,22 +215,146 @@ pub(crate) async fn run(
                     "company_id": COMPANY,
                     "id": quote_id,
                     "revision": 1,
+                    "status": "expired"
+                }),
+            }],
+        )
+        .await
+        .map_err(|error| {
+            eprintln!("FAILED: preview draft -> expired: {error:?}");
+            Error::Invalid
+        })?;
+    let msg = status_error(&draft_expire);
+    check(
+        draft_expire["valid"] == false
+            && msg.contains("draft")
+            && msg.contains("expired")
+            && msg.contains("Allowed next statuses from draft: sent, accepted, rejected."),
+        &format!("draft -> expired quotation error names current and allowed statuses ({msg})"),
+    )?;
+
+    // A valid draft quotation can be recorded as accepted without first marking it sent.
+    let direct_quote_commit = plans
+        .commit(
+            db,
+            manager,
+            &Held(manager),
+            &[PlannedOperation {
+                key: "commerce.sales.quotation.create".into(),
+                input: json!({
+                    "company_id": COMPANY,
+                    "customer_kind": "company",
+                    "customer_code": "company_002",
+                    "currency_code": "MYR",
+                    "valid_until": "2999-12-31",
+                    "reference": "DIRECT-ACCEPT-Q",
+                    "lines": [{
+                        "description": "Direct Accept Item",
+                        "quantity": "1",
+                        "unit": "pcs",
+                        "unit_price": "10.00",
+                        "tax_code": "ZERO",
+                        "tax_rate": "0"
+                    }]
+                }),
+            }],
+        )
+        .await
+        .map_err(|error| {
+            eprintln!("FAILED: direct accept quotation.create: {error:?}");
+            Error::Invalid
+        })?;
+    let direct_quote_id = assert_created_identity(
+        db,
+        registry,
+        manager,
+        "quotation",
+        &direct_quote_commit["results"][0],
+    )
+    .await?;
+    let direct_accept = plans
+        .commit(
+            db,
+            manager,
+            &Held(manager),
+            &[PlannedOperation {
+                key: "commerce.sales.quotation.transition".into(),
+                input: json!({
+                    "company_id": COMPANY,
+                    "id": direct_quote_id,
+                    "revision": 1,
                     "status": "accepted"
                 }),
             }],
         )
         .await
         .map_err(|error| {
-            eprintln!("FAILED: preview draft -> accepted: {error:?}");
+            eprintln!("FAILED: direct accept quotation.transition: {error:?}");
             Error::Invalid
         })?;
-    let msg = status_error(&draft_accept);
+    let direct_history: i64 = checking
+        .query_one(
+            "SELECT count(*) FROM commerce_sales_history WHERE tenant_id=$1 AND document_id=$2 AND from_status='draft' AND to_status='accepted'",
+            &[&TENANT, &direct_quote_id],
+        )
+        .await?
+        .get(0);
     check(
-        draft_accept["valid"] == false
-            && msg.contains("draft")
-            && msg.contains("accepted")
-            && msg.contains("Allowed next statuses from draft: sent."),
-        &format!("draft -> accepted quotation error names current and allowed statuses ({msg})"),
+        direct_accept["results"][0]["result"]["result"]["record"]["status"] == "accepted"
+            && direct_history == 1,
+        "a valid draft quotation is recorded as accepted in one step with its audit history",
+    )?;
+
+    // An empty draft quotation cannot be recorded as accepted.
+    let empty_quote_commit = plans
+        .commit(
+            db,
+            manager,
+            &Held(manager),
+            &[PlannedOperation {
+                key: "commerce.sales.quotation.create".into(),
+                input: json!({
+                    "company_id": COMPANY,
+                    "customer_kind": "company",
+                    "customer_code": "company_002",
+                    "currency_code": "MYR",
+                    "valid_until": "2999-12-31",
+                    "reference": "EMPTY-ACCEPT-Q"
+                }),
+            }],
+        )
+        .await
+        .map_err(|error| {
+            eprintln!("FAILED: empty quotation.create: {error:?}");
+            Error::Invalid
+        })?;
+    let empty_quote_id = assert_created_identity(
+        db,
+        registry,
+        manager,
+        "quotation",
+        &empty_quote_commit["results"][0],
+    )
+    .await?;
+    let empty_accept = plans
+        .commit(
+            db,
+            manager,
+            &Held(manager),
+            &[PlannedOperation {
+                key: "commerce.sales.quotation.transition".into(),
+                input: json!({
+                    "company_id": COMPANY,
+                    "id": empty_quote_id,
+                    "revision": 1,
+                    "status": "accepted"
+                }),
+            }],
+        )
+        .await;
+    check(
+        empty_accept.is_err(),
+        "accepting an empty draft quotation is refused",
     )?;
 
     // Move draft -> sent, then test premature sent -> expired.
@@ -406,9 +530,11 @@ pub(crate) async fn run(
         &delivery_commit["results"][0],
     )
     .await?;
-    let skip_shipped = plans
-        .preview(
+    // Mark the draft delivery delivered directly, then verify return.create returns both id and number.
+    let direct_delivery = plans
+        .commit(
             db,
+            manager,
             &Held(manager),
             &[PlannedOperation {
                 key: "commerce.sales.delivery.transition".into(),
@@ -421,35 +547,30 @@ pub(crate) async fn run(
             }],
         )
         .await
-        .map_err(|_| Error::Invalid)?;
-    let msg = status_error(&skip_shipped);
+        .map_err(|error| {
+            eprintln!("FAILED: draft -> delivered delivery.transition: {error:?}");
+            Error::Invalid
+        })?;
+    let delivered_history: i64 = checking
+        .query_one(
+            "SELECT count(*) FROM commerce_sales_history WHERE tenant_id=$1 AND document_id=$2 AND from_status='draft' AND to_status='delivered'",
+            &[&TENANT, &delivery_id],
+        )
+        .await?
+        .get(0);
+    let delivered_events: i64 = checking
+        .query_one(
+            "SELECT count(*) FROM base_events WHERE tenant_id=$1 AND name='commerce/sales.delivery_delivered' AND subject=$2",
+            &[&TENANT, &format!("delivery:{delivery_id}")],
+        )
+        .await?
+        .get(0);
     check(
-        skip_shipped["valid"] == false
-            && msg.contains("draft")
-            && msg.contains("shipped, cancelled"),
-        &format!("draft -> delivered delivery error names allowed statuses ({msg})"),
+        direct_delivery["results"][0]["result"]["result"]["record"]["status"] == "delivered"
+            && delivered_history == 1
+            && delivered_events == 1,
+        "a draft delivery is recorded as delivered in one step with its audit history and delivered event",
     )?;
-
-    // Ship and deliver the delivery, then verify return.create returns both id and number.
-    for (rev, status) in [(1_i64, "shipped"), (2_i64, "delivered")] {
-        plans
-            .commit(
-                db,
-                manager,
-                &Held(manager),
-                &[PlannedOperation {
-                    key: "commerce.sales.delivery.transition".into(),
-                    input: json!({
-                        "company_id": COMPANY,
-                        "id": delivery_id,
-                        "revision": rev,
-                        "status": status
-                    }),
-                }],
-            )
-            .await
-            .map_err(|_| Error::Invalid)?;
-    }
     let return_commit = plans
         .commit(
             db,
