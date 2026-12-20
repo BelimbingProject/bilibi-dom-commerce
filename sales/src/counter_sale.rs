@@ -9,8 +9,7 @@ use crate::{
     prepare, records, CONFIRM, MANAGE, MODULE,
 };
 use bilibi_agent_api::{
-    Channels, CreatedRecord, Handler, Operation, OperationClient, OperationFuture,
-    WriteHandler,
+    Channels, CreatedRecord, Handler, Operation, OperationClient, OperationFuture, WriteHandler,
 };
 use bilibi_database::MutationTransaction;
 use bilibi_tenancy::Scope;
@@ -113,7 +112,9 @@ impl WriteHandler for CounterSale {
             crate::authorize(tx.sql(), s, company, MANAGE).await?;
             crate::authorize(tx.sql(), s, company, CONFIRM).await?;
 
-            let order = commit_write(ORDER_POSTED, tx, s, v).await?;
+            let mut input = v.clone();
+            CounterSale.bind_defaults(&mut input);
+            let order = commit_write(ORDER_POSTED, tx, s, &input).await?;
             let order_id = id_of(&order)?;
             let order_number = order
                 .get("number")
