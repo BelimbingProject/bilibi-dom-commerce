@@ -2,7 +2,6 @@
 //! quotation email delivery.
 use crate::{operations::services, quotation_print::QuotationPrint, MANAGE, MODULE, VIEW};
 use bilibi_agent_api::OperationClient;
-use bilibi_authz::{StandingGrant, STANDING_GRANTS};
 use bilibi_database::{Change, Db, Error, MutationTransaction, Result};
 use bilibi_mail::{Address, Attachment, Mailer, Message};
 use bilibi_module_registry::{Contribution, Provenance};
@@ -133,17 +132,6 @@ inventory::submit! {
             service: ENDING_SERVICE,
             principal: MONITOR,
             capability: MAIL_FAIL,
-        },
-    )
-}
-inventory::submit! {
-    Contribution::new(
-        STANDING_GRANTS,
-        MONITOR,
-        provenance!(),
-        &StandingGrant {
-            principal: MONITOR,
-            capabilities: &[MAIL_FAIL],
         },
     )
 }
