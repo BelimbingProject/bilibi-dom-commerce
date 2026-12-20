@@ -424,14 +424,19 @@ impl DocState {
                     }
                     return Ok(());
                 }
+                let counter_sale = self.kind == "order" && text(v, "intent") == "post_counter_sale";
                 let key = match self.kind {
                     "quotation" => "commerce.sales.quotation.create",
                     "delivery" => "commerce.sales.delivery.create",
                     "return" => "commerce.sales.return.create",
+                    _ if counter_sale => "commerce.sales.counter_sale.post",
                     _ => "commerce.sales.order.create",
                 };
                 self.submit(db, scope, credential, event, key, self.input(scope))
                     .await?;
+                if counter_sale && self.errors.is_empty() {
+                    self.flash = Some((StatusKind::Success, "Counter sale posted.".into()));
+                }
             }
             "save_quotation_field" | "save_order_field" => {
                 self.save_inline_header(db, scope, credential, v).await?;

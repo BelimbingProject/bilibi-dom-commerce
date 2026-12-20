@@ -4,6 +4,7 @@
 mod catalog;
 mod companies;
 mod contributions;
+mod counter_sale;
 mod custom;
 mod delivery;
 mod delivery_layout;
