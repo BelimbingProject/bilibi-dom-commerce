@@ -271,6 +271,7 @@ inventory::submit! {
                 ("save_shipping_field", "commerce.sales.order.update_shipping"),
                 ("order_transition", "commerce.sales.order.transition"),
                 ("create_order", "commerce.sales.counter_sale.post"),
+                ("confirm_action", "commerce.sales.counter_sale.post"),
                 ("confirm_action", "commerce.sales.order.transition"),
                 ("save_incoterm", "commerce.sales.incoterm.save"),
                 ("save_incoterm_field", "commerce.sales.incoterm.save"),

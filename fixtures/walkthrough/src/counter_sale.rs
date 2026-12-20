@@ -1,6 +1,6 @@
 //! A counter sale posts an order and its delivered delivery in one step.
 use crate::{check, write, COMPANY, TENANT};
-use bilibi_agent_api::plans::Plans;
+use bilibi_agent_api::plans::{PlannedOperation, Plans};
 use bilibi_database::{Db, Result};
 use bilibi_tenancy::Scope;
 use bilibi_walkthrough_fixture::Checking;
@@ -122,6 +122,30 @@ pub(crate) async fn run(
     check(
         refused.is_err(),
         "a counter sale without lines is refused and posts nothing",
+    )?;
+    let review = plans
+        .preview(
+            db,
+            &crate::Held(manager),
+            &[PlannedOperation {
+                key: "commerce.sales.counter_sale.post".into(),
+                input: json!({
+                    "company_id": COMPANY,
+                    "customer_kind": "company",
+                    "customer_code": "company_002",
+                    "currency_code": "MYR",
+                    "lines": []
+                }),
+            }],
+        )
+        .await
+        .map_err(|_| bilibi_database::Error::Invalid)?;
+    check(
+        review["valid"] == false
+            && review["results"][0]["error"]["fields"]["lines"][0]
+                .as_str()
+                .is_some_and(|message| message.contains("at least one line")),
+        "counter sale preview refuses no lines before an agent approves it",
     )?;
     let orders_after: i64 = checking
         .query_one(

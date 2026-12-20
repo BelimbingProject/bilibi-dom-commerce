@@ -161,7 +161,7 @@ impl DocState {
         event: &str,
         key: &'static str,
         input: Value,
-    ) -> Result<()> {
+    ) -> Result<bool> {
         let call = Call {
             scope: s,
             credential,
@@ -180,6 +180,7 @@ impl DocState {
                         self.redirect = Some(format!("{}/{id}", path_for_kind(self.kind)));
                     }
                 }
+                Ok(true)
             }
             Err(bilibi_agent_api::Error::InvalidInput(fields)) => {
                 self.errors = fields;
@@ -187,15 +188,16 @@ impl DocState {
                     StatusKind::Error,
                     "The record was not saved. Check the fields below.".into(),
                 ));
+                Ok(false)
             }
             Err(e) => {
                 self.flash = Some((
                     StatusKind::Error,
                     format!("The record was not saved. {}", contract_error_message(&e)),
                 ));
+                Ok(false)
             }
         }
-        Ok(())
     }
 
     pub(super) async fn event(
@@ -432,10 +434,29 @@ impl DocState {
                     _ if counter_sale => "commerce.sales.counter_sale.post",
                     _ => "commerce.sales.order.create",
                 };
-                self.submit(db, scope, credential, event, key, self.input(scope))
-                    .await?;
-                if counter_sale && self.errors.is_empty() {
-                    self.flash = Some((StatusKind::Success, "Counter sale posted.".into()));
+                if counter_sale {
+                    let input = self.input(scope);
+                    let call = Call {
+                        scope,
+                        credential,
+                        service: PAGES,
+                        event,
+                        contract: key,
+                    };
+                    match self.contracts.preview(db, &call, input.clone()).await {
+                        Ok(review) if review["valid"] == true => {
+                            self.pending = Some((event.into(), key.into(), input));
+                        }
+                        Ok(review) => {
+                            self.flash = Some((StatusKind::Error, review_refusal(&review)));
+                        }
+                        Err(e) => {
+                            self.flash = Some((StatusKind::Error, contract_error_message(&e)));
+                        }
+                    }
+                } else {
+                    self.submit(db, scope, credential, event, key, self.input(scope))
+                        .await?;
                 }
             }
             "save_quotation_field" | "save_order_field" => {
@@ -771,6 +792,7 @@ impl DocState {
             "confirm_action" => {
                 if let Some((_event, key, input)) = self.pending.take() {
                     let key = match key.as_str() {
+                        "commerce.sales.counter_sale.post" => "commerce.sales.counter_sale.post",
                         "commerce.sales.quotation.transition" => {
                             "commerce.sales.quotation.transition"
                         }
@@ -788,8 +810,25 @@ impl DocState {
                         contract: key,
                     };
                     match self.contracts.commit(db, &call, input).await {
-                        Ok(_) => self.flash = Some((StatusKind::Success, "Status updated.".into())),
-                        Err(e) => self.flash = Some((StatusKind::Error, e.to_string())),
+                        Ok(out) => {
+                            if key == "commerce.sales.counter_sale.post" {
+                                self.flash =
+                                    Some((StatusKind::Success, "Counter sale posted.".into()));
+                                self.editing = false;
+                                if let Some(id) = out["id"].as_i64().or_else(|| {
+                                    out.pointer("/results/0/result/result/id")
+                                        .and_then(Value::as_i64)
+                                }) {
+                                    self.redirect =
+                                        Some(format!("{}/{id}", path_for_kind(self.kind)));
+                                }
+                            } else {
+                                self.flash = Some((StatusKind::Success, "Status updated.".into()));
+                            }
+                        }
+                        Err(e) => {
+                            self.flash = Some((StatusKind::Error, contract_error_message(&e)))
+                        }
                     }
                 }
             }

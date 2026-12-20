@@ -394,20 +394,43 @@ pub(super) fn render_view(state: &DocState) -> Result<Html> {
             .label("Reason")
             .hint("Required when rejecting or cancelling."),
     ];
-    let confirmation = if let Some((_, _, input)) = &state.pending {
-        let (consequence, detail, confirm) = quotation_confirm_copy(state.kind, input);
+    let confirmation = if let Some((_, key, input)) = &state.pending {
+        let counter_sale = key == "commerce.sales.counter_sale.post";
+        let (consequence, detail, confirm) = if counter_sale {
+            (
+                "Post counter sale?",
+                "This confirms the order and delivers every line. Stock is issued and the invoice is prepared. It cannot be undone.".to_owned(),
+                "Post counter sale",
+            )
+        } else {
+            let (consequence, detail, confirm) = quotation_confirm_copy(state.kind, input);
+            (consequence, detail, confirm)
+        };
         render(&ConfirmDialog {
             id: "commerce-confirm",
             consequence,
             detail: &detail,
             confirm,
-            working: "Saving…",
+            working: if counter_sale {
+                "Posting…"
+            } else {
+                "Saving…"
+            },
             confirm_event: "confirm_action",
             cancel_event: "close",
         })?
     } else {
         Html::EMPTY
     };
+    // The counter sale action is only offered where it can run: the person may
+    // confirm orders, and the form is not copying a quotation (which supplies
+    // its own customer and lines).
+    let counter_sale = state.kind == "order"
+        && state.confirm
+        && state
+            .form
+            .get("quotation_number")
+            .is_none_or(|number| number.trim().is_empty());
 
     let shipping_fields = shipping_create_fields(state);
     let shipping_open = state.errors.keys().any(|k| {
@@ -592,6 +615,7 @@ pub(super) fn render_view(state: &DocState) -> Result<Html> {
         previewing: state.previewing,
         preview_html,
         kind: state.kind,
+        counter_sale,
         delivery_link: state
             .record
             .as_ref()
@@ -699,6 +723,7 @@ struct View<'a> {
     previewing: bool,
     preview_html: Html,
     kind: &'a str,
+    counter_sale: bool,
     record_id: String,
     delivery_link: String,
     return_link: String,

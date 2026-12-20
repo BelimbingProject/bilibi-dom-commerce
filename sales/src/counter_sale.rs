@@ -27,6 +27,13 @@ fn counter_schema() -> Value {
         properties.remove("quotation_id");
         properties.remove("quotation_number");
     }
+    schema["required"] = json!([
+        "company_id",
+        "customer_kind",
+        "customer_code",
+        "currency_code",
+        "lines"
+    ]);
     schema
 }
 
@@ -92,6 +99,17 @@ impl WriteHandler for CounterSale {
         v: &'a Value,
     ) -> OperationFuture<'a> {
         Box::pin(async move {
+            let company = prepare::integer(v, "company_id")?;
+            crate::authorize(c, s, company, CONFIRM).await?;
+            if v.get("lines")
+                .and_then(Value::as_array)
+                .is_none_or(Vec::is_empty)
+            {
+                return Err(bilibi_agent_api::invalid(
+                    "lines",
+                    "Add at least one line before posting a counter sale.",
+                ));
+            }
             let mut review = preview_write(ORDER_POSTED, c, s, v).await?;
             review["counter_sale"] = json!({
                 "posts": "The order is confirmed and fully delivered in one step, so stock is issued and the customer invoice is prepared by the existing paths.",
