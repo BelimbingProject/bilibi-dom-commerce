@@ -417,7 +417,9 @@ pub(super) fn render_view(state: &DocState) -> Result<Html> {
                 "Saving…"
             },
             confirm_event: "confirm_action",
-            cancel_event: "close",
+            // Cancelling a counter sale confirmation keeps the filled form;
+            // cancelling a status change has no form to keep.
+            cancel_event: if counter_sale { "cancel_confirm" } else { "close" },
         })?
     } else {
         Html::EMPTY

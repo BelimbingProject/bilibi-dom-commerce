@@ -326,6 +326,7 @@ impl DocState {
             }
             "new" => self.open_new(),
             bilibi_records::DROP_EVENT => self.receive_drop(db, scope, text(v, "records")).await?,
+            "cancel_confirm" => self.pending = None,
             "close" => {
                 self.editing = false;
                 self.editing_line = None;
