@@ -196,240 +196,261 @@ impl WriteHandler for Write {
         s: &'a Scope,
         v: &'a Value,
     ) -> OperationFuture<'a> {
-        Box::pin(async move {
-            let input = self.input(tx.sql(), s, v).await?;
-            let v = &input;
-            let company = prepare::integer(v, "company_id")?;
-            crate::authorize(tx.sql(), s, company, MANAGE).await?;
-            bilibi_company::require_writable(tx.sql(), s, company, true)
-                .await
-                .map_err(|e| match e {
-                    bilibi_company::WriteError::Archived => bilibi_agent_api::invalid(
-                        "company_id",
-                        "This company is archived; nothing in it can change.",
-                    ),
-                    bilibi_company::WriteError::NotFound => Error::NotFound,
-                    bilibi_company::WriteError::Access(error) => error.into(),
-                    _ => bilibi_database::Error::Internal.into(),
-                })?;
-            let p = self.prepare(tx.sql(), s, v, Some(tx)).await?;
-            if let Some(code) = &p.assigns_currency {
-                let services = services()?;
-                services
-                    .currencies
-                    .check(tx, s, code)
-                    .await?
-                    .map_err(|e| bilibi_agent_api::invalid("currency_code", e.message()))?;
-            }
-            let created = p.old.is_none();
-            let changed = p.old.as_ref().is_some_and(|r| r.status != p.target);
-            let record = store::apply(
+        Box::pin(async move { Ok(commit_write(self.0, tx, s, v).await?.into()) })
+    }
+}
+
+/// The one write path every operation uses: authorize the company, prepare the
+/// facts, save the document and record its events. Callers that post several
+/// documents (a counter sale) call it again on the same transaction.
+pub(crate) async fn commit_write(
+    action: &'static str,
+    tx: &mut MutationTransaction<'_>,
+    s: &Scope,
+    v: &Value,
+) -> bilibi_agent_api::Result<Value> {
+    let w = Write(action);
+    let input = w.input(tx.sql(), s, v).await?;
+    let v = &input;
+    let company = prepare::integer(v, "company_id")?;
+    crate::authorize(tx.sql(), s, company, MANAGE).await?;
+    bilibi_company::require_writable(tx.sql(), s, company, true)
+        .await
+        .map_err(|e| match e {
+            bilibi_company::WriteError::Archived => bilibi_agent_api::invalid(
+                "company_id",
+                "This company is archived; nothing in it can change.",
+            ),
+            bilibi_company::WriteError::NotFound => Error::NotFound,
+            bilibi_company::WriteError::Access(error) => error.into(),
+            _ => bilibi_database::Error::Internal.into(),
+        })?;
+    let p = w.prepare(tx.sql(), s, v, Some(tx)).await?;
+    if let Some(code) = &p.assigns_currency {
+        let services = services()?;
+        services
+            .currencies
+            .check(tx, s, code)
+            .await?
+            .map_err(|e| bilibi_agent_api::invalid("currency_code", e.message()))?;
+    }
+    let created = p.old.is_none();
+    let changed = p.old.as_ref().is_some_and(|r| r.status != p.target);
+    let record = store::apply(
+        tx,
+        s,
+        p.company,
+        &p.kind,
+        &p.code,
+        p.old,
+        p.facts,
+        p.shipping,
+        p.custom_fields,
+        &p.target,
+        &p.reason,
+        p.quotation,
+    )
+    .await?;
+    if record.kind == "order" && (created || changed) {
+        let services = services()?;
+        let name = if created {
+            ORDER_CREATED
+        } else {
+            ORDER_TRANSITIONED
+        };
+        services
+            .events
+            .record(
                 tx,
-                s,
-                p.company,
-                &p.kind,
-                &p.code,
-                p.old,
-                p.facts,
-                p.shipping,
-                p.custom_fields,
-                &p.target,
-                &p.reason,
-                p.quotation,
+                NewEvent {
+                    name,
+                    subject: &format!("order:{}", record.id),
+                    key: &format!("order:{}:revision:{}", record.id, record.revision),
+                    payload: json!({
+                        "company_id": p.company,
+                        "order_id": record.id,
+                        "revision": record.revision,
+                        "status": record.status
+                    }),
+                },
             )
             .await?;
-            if record.kind == "order" && (created || changed) {
-                let services = services()?;
-                let name = if created {
-                    ORDER_CREATED
-                } else {
-                    ORDER_TRANSITIONED
-                };
+    }
+    if record.kind == "delivery" && record.status == "delivered" && changed {
+        let services = services()?;
+        let lines = record.facts["lines"]
+            .as_array()
+            .ok_or(bilibi_database::Error::Internal)?;
+        for (index, line) in lines.iter().enumerate() {
+            services
+                .events
+                .record(
+                    tx,
+                    NewEvent {
+                        name: DELIVERED,
+                        subject: &format!("delivery:{}", record.id),
+                        key: &format!(
+                            "delivery:{}:revision:{}:delivered:line:{}",
+                            record.id,
+                            record.revision,
+                            index + 1
+                        ),
+                        payload: json!({
+                            "company_id": p.company,
+                            "delivery_id": record.id,
+                            "delivery_number": record.code,
+                            "revision": record.revision,
+                            "status": record.status,
+                            "order_id": record.facts["order_id"],
+                            "order_number": record.facts["order_number"],
+                            "order_revision": record.facts["order_revision"],
+                            "customer_kind": record.facts["customer_kind"],
+                            "customer_id": record.facts["customer_id"],
+                            "customer_code": record.facts["customer_code"],
+                            "reference": record.facts["reference"],
+                            "part_index": index + 1,
+                            "part_count": lines.len(),
+                            "lines": [line]
+                        }),
+                    },
+                )
+                .await?;
+        }
+    }
+    if record.kind == "return" && record.status == "received" && changed {
+        let services = services()?;
+        let lines = record.facts["lines"]
+            .as_array()
+            .ok_or(bilibi_database::Error::Internal)?;
+        for (index, line) in lines.iter().enumerate() {
+            services
+                .events
+                .record(
+                    tx,
+                    NewEvent {
+                        name: RETURN_RECEIVED,
+                        subject: &format!("return:{}", record.id),
+                        key: &format!(
+                            "return:{}:revision:{}:received:line:{}",
+                            record.id,
+                            record.revision,
+                            index + 1
+                        ),
+                        payload: json!({
+                            "company_id": p.company,
+                            "return_id": record.id,
+                            "return_number": record.code,
+                            "revision": record.revision,
+                            "status": record.status,
+                            "order_id": record.facts["order_id"],
+                            "order_number": record.facts["order_number"],
+                            "order_revision": record.facts["order_revision"],
+                            "customer_kind": record.facts["customer_kind"],
+                            "customer_id": record.facts["customer_id"],
+                            "customer_code": record.facts["customer_code"],
+                            "currency_code": record.facts["currency_code"],
+                            "incoterm_code": record.facts["incoterm_code"],
+                            "payment_term_code": record.facts["payment_term_code"],
+                            "reference": record.facts["reference"],
+                            "reason": record.facts["reason"],
+                            "subtotal": record.facts["subtotal"],
+                            "tax_total": record.facts["tax_total"],
+                            "total": record.facts["total"],
+                            "part_index": index + 1,
+                            "part_count": lines.len(),
+                            "lines": [line]
+                        }),
+                    },
+                )
+                .await?;
+        }
+    }
+    if record.kind == "order" && changed {
+        let services = services()?;
+        let lines = record.facts["lines"]
+            .as_array()
+            .ok_or(bilibi_database::Error::Internal)?;
+        let subject = format!("order:{}", record.id);
+        for (index, line) in lines.iter().enumerate() {
+            let key = format!(
+                "order:{}:revision:{}:status:line:{}",
+                record.id,
+                record.revision,
+                index + 1
+            );
+            let payload = json!({
+                "company_id": p.company,
+                "order_id": record.id,
+                "order_number": record.code,
+                "revision": record.revision,
+                "order_status": record.status,
+                "quotation_id": record.facts["quotation_id"],
+                "customer_kind": record.facts["customer_kind"],
+                "customer_id": record.facts["customer_id"],
+                "customer_code": record.facts["customer_code"],
+                "currency_code": record.facts["currency_code"],
+                "incoterm_code": record.facts["incoterm_code"],
+                "payment_term_code": record.facts["payment_term_code"],
+                "payment_term_rule_kind": record.facts["payment_term_rule_kind"],
+                "payment_term_net_days": record.facts["payment_term_net_days"],
+                "shipping": record.shipping,
+                "custom_fields": record.custom_fields,
+                "subtotal": record.facts["subtotal"],
+                "tax_total": record.facts["tax_total"],
+                "total": record.facts["total"],
+                "part_index": index + 1,
+                "part_count": lines.len(),
+                "lines": [line]
+            });
+            services
+                .events
+                .record(
+                    tx,
+                    NewEvent {
+                        name: STATUS_CHANGED,
+                        subject: &subject,
+                        key: &key,
+                        payload: payload.clone(),
+                    },
+                )
+                .await?;
+            if record.status == "confirmed" {
                 services
                     .events
                     .record(
                         tx,
                         NewEvent {
-                            name,
-                            subject: &format!("order:{}", record.id),
-                            key: &format!("order:{}:revision:{}", record.id, record.revision),
-                            payload: json!({
-                                "company_id": p.company,
-                                "order_id": record.id,
-                                "revision": record.revision,
-                                "status": record.status
-                            }),
+                            name: CONFIRMED,
+                            subject: &subject,
+                            key: &format!(
+                                "order:{}:revision:{}:confirmed:line:{}",
+                                record.id,
+                                record.revision,
+                                index + 1
+                            ),
+                            payload,
                         },
                     )
                     .await?;
             }
-            if record.kind == "delivery" && record.status == "delivered" && changed {
-                let services = services()?;
-                let lines = record.facts["lines"]
-                    .as_array()
-                    .ok_or(bilibi_database::Error::Internal)?;
-                for (index, line) in lines.iter().enumerate() {
-                    services
-                        .events
-                        .record(
-                            tx,
-                            NewEvent {
-                                name: DELIVERED,
-                                subject: &format!("delivery:{}", record.id),
-                                key: &format!(
-                                    "delivery:{}:revision:{}:delivered:line:{}",
-                                    record.id,
-                                    record.revision,
-                                    index + 1
-                                ),
-                                payload: json!({
-                                    "company_id": p.company,
-                                    "delivery_id": record.id,
-                                    "delivery_number": record.code,
-                                    "revision": record.revision,
-                                    "status": record.status,
-                                    "order_id": record.facts["order_id"],
-                                    "order_number": record.facts["order_number"],
-                                    "order_revision": record.facts["order_revision"],
-                                    "customer_kind": record.facts["customer_kind"],
-                                    "customer_id": record.facts["customer_id"],
-                                    "customer_code": record.facts["customer_code"],
-                                    "reference": record.facts["reference"],
-                                    "part_index": index + 1,
-                                    "part_count": lines.len(),
-                                    "lines": [line]
-                                }),
-                            },
-                        )
-                        .await?;
-                }
-            }
-            if record.kind == "return" && record.status == "received" && changed {
-                let services = services()?;
-                let lines = record.facts["lines"]
-                    .as_array()
-                    .ok_or(bilibi_database::Error::Internal)?;
-                for (index, line) in lines.iter().enumerate() {
-                    services
-                        .events
-                        .record(
-                            tx,
-                            NewEvent {
-                                name: RETURN_RECEIVED,
-                                subject: &format!("return:{}", record.id),
-                                key: &format!(
-                                    "return:{}:revision:{}:received:line:{}",
-                                    record.id,
-                                    record.revision,
-                                    index + 1
-                                ),
-                                payload: json!({
-                                    "company_id": p.company,
-                                    "return_id": record.id,
-                                    "return_number": record.code,
-                                    "revision": record.revision,
-                                    "status": record.status,
-                                    "order_id": record.facts["order_id"],
-                                    "order_number": record.facts["order_number"],
-                                    "order_revision": record.facts["order_revision"],
-                                    "customer_kind": record.facts["customer_kind"],
-                                    "customer_id": record.facts["customer_id"],
-                                    "customer_code": record.facts["customer_code"],
-                                    "currency_code": record.facts["currency_code"],
-                                    "incoterm_code": record.facts["incoterm_code"],
-                                    "payment_term_code": record.facts["payment_term_code"],
-                                    "reference": record.facts["reference"],
-                                    "reason": record.facts["reason"],
-                                    "subtotal": record.facts["subtotal"],
-                                    "tax_total": record.facts["tax_total"],
-                                    "total": record.facts["total"],
-                                    "part_index": index + 1,
-                                    "part_count": lines.len(),
-                                    "lines": [line]
-                                }),
-                            },
-                        )
-                        .await?;
-                }
-            }
-            if record.kind == "order" && changed {
-                let services = services()?;
-                let lines = record.facts["lines"]
-                    .as_array()
-                    .ok_or(bilibi_database::Error::Internal)?;
-                let subject = format!("order:{}", record.id);
-                for (index, line) in lines.iter().enumerate() {
-                    let key = format!(
-                        "order:{}:revision:{}:status:line:{}",
-                        record.id,
-                        record.revision,
-                        index + 1
-                    );
-                    let payload = json!({
-                        "company_id": p.company,
-                        "order_id": record.id,
-                        "order_number": record.code,
-                        "revision": record.revision,
-                        "order_status": record.status,
-                        "quotation_id": record.facts["quotation_id"],
-                        "customer_kind": record.facts["customer_kind"],
-                        "customer_id": record.facts["customer_id"],
-                        "customer_code": record.facts["customer_code"],
-                        "currency_code": record.facts["currency_code"],
-                        "incoterm_code": record.facts["incoterm_code"],
-                        "payment_term_code": record.facts["payment_term_code"],
-                        "payment_term_rule_kind": record.facts["payment_term_rule_kind"],
-                        "payment_term_net_days": record.facts["payment_term_net_days"],
-                        "shipping": record.shipping,
-                        "custom_fields": record.custom_fields,
-                        "subtotal": record.facts["subtotal"],
-                        "tax_total": record.facts["tax_total"],
-                        "total": record.facts["total"],
-                        "part_index": index + 1,
-                        "part_count": lines.len(),
-                        "lines": [line]
-                    });
-                    services
-                        .events
-                        .record(
-                            tx,
-                            NewEvent {
-                                name: STATUS_CHANGED,
-                                subject: &subject,
-                                key: &key,
-                                payload: payload.clone(),
-                            },
-                        )
-                        .await?;
-                    if record.status == "confirmed" {
-                        services
-                            .events
-                            .record(
-                                tx,
-                                NewEvent {
-                                    name: CONFIRMED,
-                                    subject: &subject,
-                                    key: &format!(
-                                        "order:{}:revision:{}:confirmed:line:{}",
-                                        record.id,
-                                        record.revision,
-                                        index + 1
-                                    ),
-                                    payload,
-                                },
-                            )
-                            .await?;
-                    }
-                }
-            }
-            Ok(json!({
-                "id": record.id,
-                "number": record.code,
-                "record": record.snapshot(),
-            })
-            .into())
-        })
+        }
     }
+    Ok(json!({
+        "id": record.id,
+        "number": record.code,
+        "record": record.snapshot(),
+    }))
+}
+/// Preview one registered write without persisting it.
+pub(crate) async fn preview_write(
+    action: &'static str,
+    c: &dyn OperationClient,
+    s: &Scope,
+    v: &Value,
+) -> bilibi_agent_api::Result<Value> {
+    let write = Write(action);
+    let input = write.input(c, s, v).await?;
+    Ok(write.prepare(c, s, &input, None).await?.review())
 }
 #[derive(Clone, Copy)]
 pub(crate) enum DraftCreate {
@@ -501,7 +522,7 @@ pub(crate) async fn create_draft(
     let output = Write(action).commit(tx, scope, input).await?;
     Ok(output.envelope(&format!("commerce.sales.{action}"))["result"]["record"].take())
 }
-fn schema(action: &str) -> Value {
+pub(crate) fn schema(action: &str) -> Value {
     if action == "delivery.create" {
         return json!({"type":"object","required":["company_id"],"properties":{
             "company_id":{"type":"integer","minimum":1},
@@ -790,4 +811,5 @@ op!(
 ),
 crate::line_patch::ORDER_OPERATION,
 op!("commerce.sales.order.update_shipping","Update order shipping metadata","order.update_shipping"),
-op!("commerce.sales.order.transition","Confirm or cancel a sales order","order.transition")],guides:&[]})}
+op!("commerce.sales.order.transition","Confirm or cancel a sales order","order.transition"),
+    crate::counter_sale::OPERATION],guides:&[]})}

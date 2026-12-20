@@ -19,6 +19,7 @@ use tokio_postgres::Transaction;
 
 mod chaining;
 mod contracts;
+mod counter_sale;
 mod duplicate;
 mod line_patch;
 mod order_port;
@@ -940,6 +941,7 @@ pub async fn run(url: &str) -> Result<()> {
         "an update that omits lines keeps the stored tax code and rate",
     )?;
     order_port::run(db, &services, &checking, &plans, &manager, &outsider).await?;
+    counter_sale::run(db, &plans, &checking, &manager).await?;
     let registry = services.get::<bilibi_agent_api::Registry>("base/agent_api.registry")?;
     check(
         !sales.tax_codes_available() && sales.tax_codes(db, &manager, COMPANY).await?.is_none(),
