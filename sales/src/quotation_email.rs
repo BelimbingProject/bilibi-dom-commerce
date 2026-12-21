@@ -654,9 +654,9 @@ fn input_schema() -> Value {
             "company_id": {"type": "integer", "minimum": 1},
             "id": {"type": "integer", "minimum": 1, "description": "Internal quotation ID."},
             "revision": {"type": "integer", "minimum": 1, "nullable": true, "description": "Optional current revision for concurrency fencing."},
-            "to": {"type": "string", "maxLength": 254, "nullable": true, "description": "Recipient email address (defaults to linked contact email, then customer email)."},
-            "subject": {"type": "string", "maxLength": SUBJECT_LIMIT, "nullable": true, "description": "Optional email subject (defaults to the commerce.sales.quotation_email template)."},
-            "body": {"type": "string", "maxLength": BODY_LIMIT, "nullable": true, "description": "Optional plain-text email body (defaults to the commerce.sales.quotation_email template)."}
+            "to": {"type": "string", "maxLength": 254, "nullable": true, "description": "Recipient email address. Defaults to the quotation's linked contact email, or the customer's email."},
+            "subject": {"type": "string", "maxLength": SUBJECT_LIMIT, "nullable": true, "description": "Optional email subject; defaults to the commerce.sales.quotation_email template."},
+            "body": {"type": "string", "maxLength": BODY_LIMIT, "nullable": true, "description": "Optional plain-text email body; defaults to the commerce.sales.quotation_email template."}
         }
     })
 }
@@ -681,18 +681,8 @@ fn output_schema() -> Value {
 pub(crate) const OPERATION: Operation = Operation {
     key: "commerce.sales.quotation.send_email",
     title: "Email a quotation",
-    summary:
-        "Queue a customer email with the quotation PDF, marking drafts sent and allowing resends.",
-    keywords: &[
-        "sales",
-        "commerce",
-        "quotation",
-        "quote",
-        "email",
-        "send",
-        "mail",
-        "pdf",
-    ],
+    summary: "Queue an email to the customer with the quotation PDF attached. Automatically marks a draft quotation as sent; allows resending an already-sent quotation.",
+    keywords: &["sales", "commerce", "quotation", "quote", "email", "send", "mail", "pdf"],
     capability: MANAGE,
     input: input_schema,
     output: output_schema,

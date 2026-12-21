@@ -353,7 +353,7 @@ inventory::submit! {
                 read_op!(
                     "commerce.sales.quotation.get",
                     "Read a quotation",
-                    "Read a single quotation with facts, lines, custom fields, status history and deep-link URL.",
+                    "Read a single quotation with its facts, lines, custom fields, status history and deep-link URL.",
                     &["sales", "commerce", "quotation", "quote", "get", "read"],
                     get_schema,
                     "quotation",
@@ -371,7 +371,7 @@ inventory::submit! {
                 read_op!(
                     "commerce.sales.order.get",
                     "Read a sales order",
-                    "Read a single sales order with facts, lines, delivery and return progress, shipping metadata, custom fields, history and deep-link URL.",
+                    "Read a single sales order with its facts, lines, delivery and return progress, shipping metadata, custom fields, history and deep-link URL.",
                     &["sales", "commerce", "order", "get", "read"],
                     get_schema,
                     "order",
@@ -389,7 +389,7 @@ inventory::submit! {
                 read_op!(
                     "commerce.sales.delivery.get",
                     "Read a delivery order",
-                    "Read a single delivery order with facts, lines, status history and deep-link URL.",
+                    "Read a single delivery order with its facts, lines, status history and deep-link URL.",
                     &["sales", "commerce", "delivery", "get", "read"],
                     get_schema,
                     "delivery",
@@ -407,7 +407,7 @@ inventory::submit! {
                 read_op!(
                     "commerce.sales.return.get",
                     "Read a sales return",
-                    "Read a single sales return with facts, lines, status history and deep-link URL.",
+                    "Read a single sales return with its facts, lines, status history and deep-link URL.",
                     &["sales", "commerce", "return", "get", "read"],
                     get_schema,
                     "return",
@@ -438,7 +438,7 @@ inventory::submit! {
             guides: &[Guide {
                 key: "commerce.sales.quotation",
                 title: "Quotations and sales document workflow",
-                summary: "Create draft quotations, edit lines with optional tax codes, follow quote to order to invoice, and read saved documents.",
+                summary: "Create draft quotations (including zero-line drafts), edit lines with optional tax codes, follow the quote -> order -> invoice flow (directly from the order or after delivery), and read back saved documents.",
                 keywords: &["commerce", "sales", "quotation", "quote", "order", "delivery", "invoice", "draft", "sent"],
                 capability: VIEW,
                 body: QUOTATION_GUIDE,
