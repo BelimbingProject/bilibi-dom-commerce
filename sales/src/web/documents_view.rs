@@ -371,7 +371,7 @@ pub(super) fn render_view(state: &DocState) -> Result<Html> {
     let status_hint = if state.kind == "quotation"
         && state.record.as_ref().is_some_and(|r| r.status == "draft")
     {
-        "Updates status only — does not email the customer."
+        "Updates status only and does not email the customer."
     } else {
         ""
     };
@@ -399,7 +399,7 @@ pub(super) fn render_view(state: &DocState) -> Result<Html> {
         let (consequence, detail, confirm) = if counter_sale {
             (
                 "Post counter sale?",
-                "This confirms the order and delivers every line. Stock is issued and the invoice is prepared. It cannot be undone.".to_owned(),
+                "Confirms and delivers every line, issues stock and prepares the invoice (cannot be undone).".to_owned(),
                 "Post counter sale",
             )
         } else {
@@ -693,7 +693,9 @@ pub(super) fn render_view(state: &DocState) -> Result<Html> {
         line_description: match state.kind {
             "delivery" => "Choose the quantity for this delivery.",
             "return" => "Choose the quantity to return from delivered lines.",
-            _ => "Choose a product or type a description. Customer price tiers prefill unit prices when available and stay editable.",
+            _ => {
+                "Choose a product or type a description (price tiers prefill editable unit prices)."
+            }
         },
         line_count: state.line_count,
         body,

@@ -609,7 +609,7 @@ impl TermsState {
                 if self.payment_terms.is_empty() {
                     table.empty = Some(TableEmpty::State(EmptyState::missing(
                         "No payment terms yet",
-                        "Add the company's first payment term.",
+                        "Add the first payment term.",
                     )));
                 }
                 (

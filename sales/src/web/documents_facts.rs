@@ -76,7 +76,7 @@ pub(super) fn create_fields(state: &DocState) -> Vec<Field> {
             form_field(state, "reference", "Reference"),
             form_field(state, "ship_to", "Ship-to address")
                 .kind(InputKind::Textarea)
-                .hint("This address is printed on the delivery order."),
+                .hint("Printed on the delivery order."),
         ];
     }
     if state.kind == "return" {
@@ -105,7 +105,7 @@ pub(super) fn create_fields(state: &DocState) -> Vec<Field> {
         company_field(state),
         form_field(state, "price_on", "Pricing date")
             .kind(InputKind::Date)
-            .hint("Use selling prices effective on this date."),
+            .hint("Uses selling prices active on this date."),
         customer_kind,
         customer_code,
         form_field(state, "reference", "Reference"),
@@ -120,7 +120,7 @@ pub(super) fn create_fields(state: &DocState) -> Vec<Field> {
     if state.kind == "order" {
         fields.push(
             form_field(state, "quotation_number", "Accepted quotation number")
-                .hint("Leave blank to enter an order directly. A quotation supplies the customer and lines, so leave them empty below."),
+                .hint("Leave blank to enter an order directly, because a quotation fills customer and lines."),
         );
     }
     fields
@@ -169,7 +169,7 @@ pub(super) fn line_fields(state: &DocState) -> Vec<Vec<Field>> {
                 let label = format!("{} ({})", text(line, "description"), text(line, "unit"));
                 let hint = if state.kind == "delivery" {
                     format!(
-                        "Ordered: {}. Delivered: {}. Remaining: {}. Available: {}. Leave blank or enter 0 to skip this line.",
+                        "Ordered {}, delivered {}, remaining {}, available {} (blank or 0 skips).",
                         text(line, "quantity"),
                         text(line, "delivered"),
                         text(line, "remaining"),
@@ -177,14 +177,19 @@ pub(super) fn line_fields(state: &DocState) -> Vec<Vec<Field>> {
                     )
                 } else {
                     format!(
-                        "Ordered: {}. Delivered: {}. Returned: {}. Returnable: {}. Leave blank or enter 0 to skip this line.",
+                        "Ordered {}, delivered {}, returned {}, returnable {} (blank or 0 skips).",
                         text(line, "quantity"),
                         text(line, "delivered"),
                         text(line, "returned"),
                         text(line, "returnable")
                     )
                 };
-                Some(vec![form_field(state, &format!("line_{i}_quantity"), &label).hint(hint)])
+                Some(vec![form_field(
+                    state,
+                    &format!("line_{i}_quantity"),
+                    &label,
+                )
+                .hint(hint)])
             })
             .collect();
     }
@@ -214,7 +219,7 @@ pub(super) fn line_fields(state: &DocState) -> Vec<Vec<Field>> {
                             .options(tax_code_choices(codes, current));
                     }
                 } else if k == "tax_rate" && state.tax_codes.is_some() {
-                    field = field.hint("Leave blank to use the tax code's rate.");
+                    field = field.hint("Leave blank to use the tax code rate.");
                 }
                 fields.push(if has_product && ["description", "unit"].contains(&k) {
                     field.readonly()
@@ -255,7 +260,7 @@ pub(super) fn draft_line_fields(state: &DocState) -> Vec<Field> {
                     .options(tax_code_choices(codes, current));
             }
         } else if k == "tax_rate" && state.tax_codes.is_some() {
-            f = f.hint("Leave blank to use the tax code's rate.");
+            f = f.hint("Leave blank to use the tax code rate.");
         }
         if has_product && ["description", "unit"].contains(&k) {
             f = f.readonly();
