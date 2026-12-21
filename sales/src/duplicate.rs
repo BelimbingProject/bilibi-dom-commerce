@@ -658,7 +658,7 @@ fn schema() -> Value {
 pub(crate) const OPERATION: Operation = Operation {
     key: "commerce.sales.quotation.duplicate",
     title: "Duplicate a quotation",
-    summary: "Copy an existing quotation (in any status) into a new draft quotation, with optional overrides for customer, contact, target company, pricing date, validity date, reference, trade terms or custom fields.",
+    summary: "Copy a quotation into a new draft with optional overrides for customer, contact, company, dates, reference, terms or custom fields.",
     keywords: &["sales", "commerce", "quotation", "quote", "duplicate", "copy"],
     capability: MANAGE,
     input: schema,

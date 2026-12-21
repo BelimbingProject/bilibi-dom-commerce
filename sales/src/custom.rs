@@ -77,7 +77,7 @@ pub(crate) fn name(key: &str) -> String {
 pub(crate) fn schema() -> Value {
     json!({
         "type": "array",
-        "description": "The tenant's custom fields as {key, value} or {key, values} pairs; find the keys, types, pick-lists and record kinds with base.custom_fields.list. A record field's value is the record's ID. An empty or null value clears a field.",
+        "description": "Custom fields as {key, value} or {key, values} pairs from base.custom_fields.list (record fields take the record ID, empty or null clears).",
         "items": {
             "type": "object",
             "required": ["key"],

@@ -707,7 +707,7 @@ pub(crate) fn schema(action: &str) -> Value {
             schema["properties"]["status"]["enum"] =
                 json!(["sent", "accepted", "rejected", "expired"]);
             schema["properties"]["status"]["description"] = json!(
-                "Target status. Setting 'sent' only updates the quotation status manually and does NOT email the customer; use commerce.sales.quotation.send_email to email the quotation PDF."
+                "Target status (setting sent does NOT email the customer, so use commerce.sales.quotation.send_email)."
             );
         } else {
             schema["properties"]["status"]["enum"] = json!(["confirmed", "cancelled"]);
@@ -715,11 +715,11 @@ pub(crate) fn schema(action: &str) -> Value {
     }
     if action == "quotation.update" {
         schema["properties"]["lines"]["description"] = json!(
-            "Supplying lines replaces the entire line list — omitting an existing line removes it. To add, edit, or remove individual lines without resending all lines, use commerce.sales.quotation.patch_lines."
+            "When supplied, lines replaces the entire line list (use commerce.sales.quotation.patch_lines to edit single lines)."
         );
     } else if action == "order.update" {
         schema["properties"]["lines"]["description"] = json!(
-            "Supplying lines replaces the entire line list — omitting an existing line removes it. To add, edit, or remove individual lines without resending all lines, use commerce.sales.order.patch_lines."
+            "When supplied, lines replaces the entire line list (use commerce.sales.order.patch_lines to edit single lines)."
         );
     }
     schema
@@ -745,7 +745,7 @@ pub(crate) fn output_schema(action: &str) -> Value {
         "required": ["id", "number", "record"],
         "properties": {
             "id": {"type": "integer", "description": "Internal record ID (use for update, transition, get, and $ref links)."},
-            "number": {"type": "string", "description": "User-facing document number for this document kind and company (assigned on commit; distinct from internal id)."},
+            "number": {"type": "string", "description": "User-facing document number assigned on commit (distinct from internal id)."},
             "record": {
                 "type": "object",
                 "required": ["id", "number", "code", "revision", "kind", "status", "facts"],
@@ -791,7 +791,7 @@ crate::duplicate::OPERATION,
 op!(
     "commerce.sales.quotation.update",
     "Edit a draft quotation",
-    "Edit header fields or replace all lines on a draft quotation. Supplying lines replaces the entire line list — omitting an existing line removes it. To add, edit, or remove individual lines without resending all lines, use commerce.sales.quotation.patch_lines.",
+    "Edit header fields or supply lines, which replaces the entire line list (use commerce.sales.quotation.patch_lines to edit single lines).",
     "quotation.update"
 ),
 crate::line_patch::QUOTATION_OPERATION,
@@ -799,14 +799,14 @@ crate::quotation_email::OPERATION,
 op!(
     "commerce.sales.quotation.transition",
     "Change quotation status (manual)",
-    "Update a quotation's status manually (for example mark as sent, accepted, rejected or expired). Setting status to 'sent' only flips the status and does NOT email the customer; use commerce.sales.quotation.send_email to email the quotation PDF.",
+    "Update quotation status manually (setting sent does NOT email the customer, so use commerce.sales.quotation.send_email).",
     "quotation.transition"
 ),
 op!("commerce.sales.order.create","Create a sales order","order.create"),
 op!(
     "commerce.sales.order.update",
     "Edit a draft sales order",
-    "Edit header fields or replace all lines on a draft sales order. Supplying lines replaces the entire line list — omitting an existing line removes it. To add, edit, or remove individual lines without resending all lines, use commerce.sales.order.patch_lines.",
+    "Edit header fields or supply lines, which replaces the entire line list (use commerce.sales.order.patch_lines to edit single lines).",
     "order.update"
 ),
 crate::line_patch::ORDER_OPERATION,

@@ -215,7 +215,7 @@ pub(super) fn render_email_modal(state: &DocState, record: &Record) -> Result<Ht
         actions,
     })?;
     let description = if record.status == "draft" {
-        "The quotation PDF will be attached, and the quotation will be marked as sent."
+        "Attaches the quotation PDF and marks this quotation as sent."
     } else {
         "The quotation PDF will be attached."
     };
@@ -245,7 +245,7 @@ pub(super) fn render_email_modal(state: &DocState, record: &Record) -> Result<Ht
 pub(super) fn quotation_status_label(kind: &str, status: &str) -> &'static str {
     if kind == "quotation" {
         match status {
-            "sent" => "Mark as sent (status only — does not email)",
+            "sent" => "Mark as sent (status only, does not email)",
             "accepted" => "Accepted",
             "rejected" => "Rejected",
             "expired" => "Expired",
@@ -271,19 +271,14 @@ pub(super) fn quotation_confirm_copy(
     if kind == "quotation" && status == "sent" {
         return (
             "Mark quotation as sent?",
-            "This updates the status to sent without emailing the customer. Use Send email if you want to email the quotation PDF.".into(),
+            "Marks the status as sent without emailing the PDF (use Send email instead).".into(),
             "Mark as sent",
         );
     }
-    let detail = format!(
-        "Set status to {status}. {}",
-        match status {
-            "confirmed" => "Finance can use this confirmed order to prepare an invoice.",
-            "received" => {
-                "Receiving this return publishes the return event for stock and credit notes."
-            }
-            _ => "The change stays in the status history.",
-        }
-    );
+    let detail = match status {
+        "confirmed" => "Set status to confirmed so Finance can prepare an invoice.".to_owned(),
+        "received" => "Set status to received for stock and credit notes.".to_owned(),
+        _ => format!("Set status to {status} (kept in status history)."),
+    };
     ("Change this record?", detail, "Confirm")
 }

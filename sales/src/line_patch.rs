@@ -680,11 +680,11 @@ fn schema(kind: &str) -> Value {
                 "type": "string",
                 "maxLength": 10,
                 "nullable": true,
-                "description": "Optional YYYY-MM-DD pricing date used when resolving a product's unit_price on added or re-priced lines. Omit to use the document's existing price_on."
+                "description": "Optional YYYY-MM-DD pricing date for unit_price lookup (defaults to current price_on)."
             },
             "changes": {
                 "type": "array",
-                "description": format!("One or more line edits applied against the draft {doc}'s current 1-based line_number values. Untouched lines stay unchanged."),
+                "description": format!("Line edits applied against current 1-based line_number values on this draft {doc}."),
                 "items": {
                     "type": "object",
                     "required": ["action"],
@@ -692,12 +692,12 @@ fn schema(kind: &str) -> Value {
                         "action": {
                             "type": "string",
                             "enum": ["add", "update", "remove"],
-                            "description": "'add' appends a new line (or inserts at insert_at); 'update' patches only the supplied fields on line_number while preserving all other fields; 'remove' deletes line_number."
+                            "description": "'add' appends or inserts at insert_at, 'update' patches supplied fields on line_number, 'remove' deletes line_number."
                         },
                         "line_number": {
                             "type": "integer",
                             "minimum": 1,
-                            "description": "1-based line number of the existing line to update or remove (required for 'update' and 'remove'; omit for 'add')."
+                            "description": "1-based existing line number for 'update' or 'remove' (omit for 'add')."
                         },
                         "insert_at": {
                             "type": "integer",
@@ -708,7 +708,7 @@ fn schema(kind: &str) -> Value {
                             "type": "integer",
                             "minimum": 1,
                             "nullable": true,
-                            "description": "Core product ID. On 'update', omit to keep the existing product_id, pass an integer to switch products, or pass null to unlink the product."
+                            "description": "Core product ID (omit on 'update' to keep, pass an integer to switch, or null to unlink)."
                         },
                         "description": {"type": "string", "maxLength": 500},
                         "quantity": {"type": "string", "maxLength": 30},
@@ -717,19 +717,19 @@ fn schema(kind: &str) -> Value {
                             "type": "string",
                             "maxLength": 30,
                             "nullable": true,
-                            "description": "Exact decimal unit price. Omit on 'update' to keep the existing unit_price; pass null on a product line to re-resolve from customer price tiers or Core product prices."
+                            "description": "Exact decimal unit price (omit on 'update' to keep, or pass null on a product line to re-price)."
                         },
                         "tax_code": {
                             "type": "string",
                             "maxLength": 50,
                             "nullable": true,
-                            "description": "Company tax code (see commerce.sales.tax_codes.list when a tax catalog is mounted). Omit on 'update' to keep the existing tax_code; pass NONE or null for 0% tax."
+                            "description": "Company tax code from commerce.sales.tax_codes.list (omit on 'update' to keep, or pass NONE or null for 0%)."
                         },
                         "tax_rate": {
                             "type": "string",
                             "maxLength": 30,
                             "nullable": true,
-                            "description": "Tax percentage (0 to 100). Optional when a tax catalog is mounted: omit on 'add' or when changing tax_code to auto-fill from the matched tax_code (or 0 for NONE/blank)."
+                            "description": "Tax percentage from 0 to 100 (auto-fills from tax_code or 0 when a catalog is mounted)."
                         }
                     }
                 }
@@ -741,7 +741,7 @@ fn schema(kind: &str) -> Value {
 pub(crate) const QUOTATION_OPERATION: Operation = Operation {
     key: "commerce.sales.quotation.patch_lines",
     title: "Patch lines on a draft quotation",
-    summary: "Add, update, or remove individual lines on a draft quotation by 1-based line_number without resending untouched lines. Preserves all omitted fields (including product_id) on updated lines and recalculates totals atomically under the document's revision.",
+    summary: "Add, update or remove draft quotation lines by 1-based line_number, keeping omitted fields and recalculating totals.",
     keywords: &[
         "sales",
         "commerce",
@@ -768,7 +768,7 @@ pub(crate) const QUOTATION_OPERATION: Operation = Operation {
 pub(crate) const ORDER_OPERATION: Operation = Operation {
     key: "commerce.sales.order.patch_lines",
     title: "Patch lines on a draft sales order",
-    summary: "Add, update, or remove individual lines on a draft sales order by 1-based line_number without resending untouched lines. Preserves all omitted fields (including product_id) on updated lines and recalculates totals atomically under the document's revision.",
+    summary: "Add, update or remove draft sales order lines by 1-based line_number, keeping omitted fields and recalculating totals.",
     keywords: &[
         "sales",
         "commerce",
