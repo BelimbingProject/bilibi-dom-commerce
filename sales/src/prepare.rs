@@ -394,7 +394,7 @@ pub(crate) async fn prepare(
         } else {
             text(&old.facts, "customer_code").to_owned()
         };
-        let (customer_kind, customer_id, customer_code) = catalog::verify_customer(
+        let customer = catalog::verify_customer(
             c,
             scope,
             co,
@@ -404,6 +404,8 @@ pub(crate) async fn prepare(
             &customer_code,
         )
         .await?;
+        let (customer_kind, customer_id, customer_code, customer_name) =
+            (customer.kind, customer.id, customer.code, customer.name);
 
         let old_curr = text(&old.facts, "currency_code");
         let new_curr = if v.get("currency_code").is_some_and(|x| !x.is_null()) {
@@ -516,6 +518,7 @@ pub(crate) async fn prepare(
         facts["customer_kind"] = json!(customer_kind);
         facts["customer_id"] = json!(customer_id);
         facts["customer_code"] = json!(customer_code);
+        facts["customer_name"] = json!(customer_name);
         facts["currency_code"] = json!(curr.code);
         facts["price_on"] = json!(price_on);
         facts["valid_until"] = json!(valid_until);
@@ -623,7 +626,7 @@ pub(crate) async fn prepare(
             required(v, "customer_code", 255)?,
         ),
     };
-    let (customer_kind, customer_id, customer_code) = catalog::verify_customer(
+    let customer = catalog::verify_customer(
         c,
         scope,
         co,
@@ -633,6 +636,8 @@ pub(crate) async fn prepare(
         &customer_code,
     )
     .await?;
+    let (customer_kind, customer_id, customer_code, customer_name) =
+        (customer.kind, customer.id, customer.code, customer.name);
 
     if let Some((id, quote)) = from_quote {
         if text(v, "reference").chars().count() > 200 {
@@ -644,6 +649,7 @@ pub(crate) async fn prepare(
         let curr = currency(sql, scope, text(&quote.facts, "currency_code"), currencies).await?;
         p.assigns_currency = Some(curr.code);
         let mut facts = quote.facts.clone();
+        facts["customer_name"] = json!(customer_name);
         if !text(v, "reference").is_empty() || v.get("reference").is_some() {
             facts["reference"] = json!(text(v, "reference"));
         }
@@ -730,6 +736,7 @@ pub(crate) async fn prepare(
         "customer_kind": customer_kind,
         "customer_id": customer_id,
         "customer_code": customer_code,
+        "customer_name": customer_name,
         "currency_code": curr.code,
         "price_on": price_on,
         "valid_until": valid_until,

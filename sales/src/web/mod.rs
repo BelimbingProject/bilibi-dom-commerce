@@ -358,6 +358,20 @@ pub(super) fn clear_flash_only(v: &Value) -> bool {
     text(v, "type") == "clear-flash"
 }
 
+#[derive(Template)]
+#[template(
+    source = r#"{% if !name.is_empty() %}{{ name }} <span class="italic text-ink-muted">{{ code }}</span>{% else %}{{ code }}{% endif %}"#,
+    ext = "html"
+)]
+struct CustomerCell<'a> {
+    name: &'a str,
+    code: &'a str,
+}
+
+pub(super) fn customer_cell(name: &str, code: &str) -> Result<Html> {
+    render(&CustomerCell { name, code })
+}
+
 impl Page<Scope, Error> for Pages {
     fn title(&self, op: &str) -> Option<&'static str> {
         match op {

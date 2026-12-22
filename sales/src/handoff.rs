@@ -1,18 +1,61 @@
 //! Draft quotation and sales order write ports. Each runs its reviewed
 //! creation contract on the caller's transaction and scope. The Sales README
 //! documents the requests and answers.
-use crate::{
-    operations::{self, DraftCreate},
-    MANAGE, MODULE,
-};
-use bilibi_agent_api::Error as OperationError;
+use crate::{operations, MANAGE, MODULE};
+use bilibi_agent_api::{Error as OperationError, OperationClient};
 use bilibi_database::{Error, MutationTransaction, Result};
 use bilibi_module_registry::{Contribution, Provenance};
 use bilibi_party_ids::{OrganisationId, PartyId, PersonId};
 use bilibi_ports::{answer, request, PortFuture, PortWriter, Value, WritePort, WRITE_PORTS};
-use bilibi_tenancy::Scope;
+use bilibi_tenancy::{ProofClient, ProofFuture, ReadClient, Scope};
 use serde::{Deserialize, Serialize};
 use serde_json::json;
+
+#[derive(Clone, Copy)]
+enum DraftCreate {
+    Quotation,
+    Order,
+}
+
+impl DraftCreate {
+    fn action(self) -> &'static str {
+        match self {
+            Self::Quotation => "quotation.create",
+            Self::Order => "order.create",
+        }
+    }
+}
+
+/// A caller's open write as the contract's preview client. The preview reads
+/// through the transaction itself, so it sees what the write has done so far
+/// and takes no second connection.
+struct OnWrite<'a, 'b>(&'a tokio_postgres::Transaction<'b>);
+impl ProofClient for OnWrite<'_, '_> {
+    fn query_opt<'a>(
+        &'a self,
+        sql: &'a str,
+        params: &'a [&'a (dyn tokio_postgres::types::ToSql + Sync)],
+    ) -> ProofFuture<'a, Option<tokio_postgres::Row>> {
+        Box::pin(async move { Ok(self.0.query_opt(sql, params).await?) })
+    }
+}
+impl ReadClient for OnWrite<'_, '_> {
+    fn query<'a>(
+        &'a self,
+        sql: &'a str,
+        params: &'a [&'a (dyn tokio_postgres::types::ToSql + Sync)],
+    ) -> ProofFuture<'a, Vec<tokio_postgres::Row>> {
+        Box::pin(async move { Ok(self.0.query(sql, params).await?) })
+    }
+}
+impl OperationClient for OnWrite<'_, '_> {
+    fn sql_client(&self) -> ProofFuture<'_, &tokio_postgres::Client> {
+        Box::pin(async move { Ok(self.0.client()) })
+    }
+    fn transaction(&self) -> Option<&tokio_postgres::Transaction<'_>> {
+        Some(self.0)
+    }
+}
 
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
@@ -197,8 +240,8 @@ async fn create(
     input["lines"] = json!(lines);
 
     // Decide every refusal the person can correct before the first write.
-    match operations::preview_draft(draft, tx, scope, &input).await {
-        Ok(()) => {}
+    match operations::preview_write(draft.action(), &OnWrite(tx.sql()), scope, &input).await {
+        Ok(_) => {}
         Err(OperationError::InvalidInput(fields)) => {
             return refuse(fields.into_iter().flat_map(|(mut field, messages)| {
                 if field == "customer_code" {
@@ -212,9 +255,10 @@ async fn create(
         }
         Err(error) => return Err(failure(error)),
     }
-    let record = operations::create_draft(draft, tx, scope, &input)
+    let mut output = operations::commit_write(draft.action(), tx, scope, &input)
         .await
         .map_err(failure)?;
+    let record = output["record"].take();
     match draft {
         DraftCreate::Quotation => answer(&json!({
             "quotation": {

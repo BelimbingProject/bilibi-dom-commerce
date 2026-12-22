@@ -532,7 +532,11 @@ async fn process_intake(
             continue;
         };
         let ordered = Decimal::from_str(text(orig, "quantity")).map_err(|_| Error::Internal)?;
-        let reserved = used.get(&order_line_number).copied().unwrap_or_default().0;
+        let reserved = used
+            .get(&order_line_number)
+            .copied()
+            .unwrap_or_default()
+            .reserved;
         let available = (ordered - reserved).max(Decimal::ZERO);
         let bounded = packed_qty.min(available).normalize();
         if bounded > Decimal::ZERO {

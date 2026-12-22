@@ -206,9 +206,13 @@ pub(crate) async fn preview_create_price_tier(
         "customer" => {
             let ck = required(v, "customer_kind", 20)?;
             let cc = required(v, "customer_code", 255)?;
-            let (ck, cid, ccode) =
-                verify_customer(c, scope, company, records, parties, &ck, &cc).await?;
-            (Some(ck), Some(cid), Some(ccode), None)
+            let customer = verify_customer(c, scope, company, records, parties, &ck, &cc).await?;
+            (
+                Some(customer.kind),
+                Some(customer.id),
+                Some(customer.code),
+                None,
+            )
         }
         "group" => {
             let gid = integer(v, "group_id")?;

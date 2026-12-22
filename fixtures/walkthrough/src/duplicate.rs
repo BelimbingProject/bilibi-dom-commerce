@@ -1,6 +1,8 @@
-//! End-to-end proof for `commerce.sales.quotation.duplicate` (MCP, `Sales::duplicate_quotation`,
-//! and UI `Duplicate` live action): copying from any status, preserving active products &
-//! unlinking retired products, customer/contact/company/date/reference overrides, and security.
+//! End-to-end proof for `commerce.sales.quotation.duplicate` and
+//! `commerce.sales.order.copy_to_quotation` (MCP, facade methods, `$ref` plan
+//! chaining, and UI live actions): copying from any status, preserving active
+//! products & unlinking retired products, customer/contact/company/date/reference
+//! overrides, `customer_name` storage & search, and security.
 use crate::{check, write, Held, COMPANY, TENANT};
 use bilibi_agent_api::{
     page::PageContracts,
@@ -15,12 +17,14 @@ use bilibi_ui::page::{LiveInput, LiveRequest, PageRequest, PageService};
 use serde_json::json;
 use std::collections::HashMap;
 
-async fn trigger_ui_duplicate(
+async fn trigger_ui_copy(
     pages: &PageService<Scope, Error>,
     contracts: &PageContracts,
     db: &mut Db,
     scope: &Scope,
     credential: &str,
+    operation: &'static str,
+    event_name: &'static str,
     record_id: i64,
 ) -> Result<(String, Option<String>)> {
     let path = HashMap::from([("id".into(), record_id.to_string())]);
@@ -29,7 +33,7 @@ async fn trigger_ui_duplicate(
         .0
         .mount(PageRequest {
             db,
-            operation: "quotation",
+            operation,
             scope: Some(scope),
             path: &path,
             query: &query,
@@ -46,12 +50,12 @@ async fn trigger_ui_duplicate(
             input: LiveInput::Params(&query),
         })
         .await?;
-    let event = json!({ "type": "duplicate_quotation" });
-    let permit = contracts.permit("commerce/sales.pages", "duplicate_quotation");
+    let event = json!({ "type": event_name });
+    let permit = contracts.permit("commerce/sales.pages", event_name);
     let body = page_write::during(
         page_write::Event {
             service: "commerce/sales.pages",
-            name: "duplicate_quotation".into(),
+            name: event_name.into(),
             permit,
         },
         state.update(LiveRequest {
@@ -104,16 +108,27 @@ pub(crate) async fn run(
                 == json!({"kind": "commerce.sales.quotation", "id_pointer": "/id"}),
             "describe commerce.sales.quotation.duplicate reports creates kind with /id pointer",
         )?;
+        let order_copy_described = registry
+            .describe(&**client, manager, "commerce.sales.order.copy_to_quotation")
+            .await
+            .map_err(|error| {
+                eprintln!("FAILED: describe commerce.sales.order.copy_to_quotation: {error:?}");
+                Error::Invalid
+            })?;
+        check(
+            order_copy_described["creates"]
+                == json!({"kind": "commerce.sales.quotation", "id_pointer": "/id"}),
+            "describe commerce.sales.order.copy_to_quotation reports creates kind with /id pointer",
+        )?;
         let guide = registry
             .guide(&**client, manager, "commerce.sales.quotation")
             .await
             .map_err(|_| Error::Invalid)?;
+        let guide_body = guide["body"].as_str().unwrap_or("");
         check(
-            guide["body"]
-                .as_str()
-                .unwrap_or("")
-                .contains("commerce.sales.quotation.duplicate"),
-            "quotation guide documents commerce.sales.quotation.duplicate",
+            guide_body.contains("commerce.sales.quotation.duplicate")
+                && guide_body.contains("commerce.sales.order.copy_to_quotation"),
+            "quotation guide documents quotation.duplicate and order.copy_to_quotation",
         )?;
     }
     db.release();
@@ -360,6 +375,9 @@ pub(crate) async fn run(
     check(
         dup_rec.facts["customer_kind"] == "company"
             && dup_rec.facts["customer_id"].as_i64() == Some(customer_a_id)
+            && dup_rec.facts["customer_name"]
+                .as_str()
+                .is_some_and(|s| !s.is_empty())
             && dup_rec.facts["contact_id"].as_i64() == Some(contact_a_id)
             && dup_rec.facts["currency_code"] == "MYR"
             && dup_rec.facts["price_on"] == today_str
@@ -598,8 +616,17 @@ pub(crate) async fn run(
         "sent quotation detail page renders Duplicate button for manager",
     )?;
 
-    let (_html, redirect) =
-        trigger_ui_duplicate(&pages, &contracts, db, manager, &credential, src_id).await?;
+    let (_html, redirect) = trigger_ui_copy(
+        &pages,
+        &contracts,
+        db,
+        manager,
+        &credential,
+        "quotation",
+        "duplicate_quotation",
+        src_id,
+    )
+    .await?;
     let ui_dup_id = redirect
         .as_deref()
         .and_then(|url| url.strip_prefix("/commerce/quotations/"))
@@ -745,6 +772,349 @@ pub(crate) async fn run(
                 .as_array()
                 .is_some_and(|a| !a.is_empty()),
         "overriding customer_id to the issuing company itself is refused",
+    )?;
+
+    // 11. Copy sales order to draft quotation (draft, confirmed, cancelled, facade, $ref, UI, search).
+    let src_order = write(
+        db,
+        plans,
+        manager,
+        "commerce.sales.order.create",
+        json!({
+            "company_id": COMPANY,
+            "customer_kind": "company",
+            "customer_code": "DUP-CUST-B",
+            "currency_code": "MYR",
+            "reference": "ORD-COPY-001",
+            "incoterm_code": "FOB",
+            "payment_term_code": "DUPNET30",
+            "lines": [
+                {
+                    "product_id": active_prod_id,
+                    "description": "Duplicate Active Valve",
+                    "quantity": "2",
+                    "unit": "pcs",
+                    "unit_price": "40.00",
+                    "tax_code": "ZERO",
+                    "tax_rate": "0"
+                },
+                {
+                    "description": "Commissioning fee",
+                    "quantity": "1",
+                    "unit": "job",
+                    "unit_price": "100.00",
+                    "tax_code": "SST",
+                    "tax_rate": "8"
+                }
+            ]
+        }),
+    )
+    .await?;
+    let src_order_id = src_order["id"].as_i64().ok_or(Error::Invalid)?;
+    let src_order_code = src_order["record"]["code"]
+        .as_str()
+        .ok_or(Error::Invalid)?
+        .to_owned();
+    check(
+        src_order["record"]["facts"]["customer_name"] == "Duplicate Target Customer B",
+        "created sales order records customer_name in facts",
+    )?;
+    let order_search_hits = sales
+        .list(
+            db,
+            manager,
+            &[COMPANY],
+            "order",
+            "Duplicate Target Customer B",
+            "",
+            25,
+            0,
+        )
+        .await?;
+    check(
+        order_search_hits.iter().any(|r| r.id == src_order_id),
+        "sales order list search matches stored customer_name",
+    )?;
+
+    // 11a. Copy draft sales order via MCP -> draft quotation with lines, tax, terms, history.
+    let copy_plan = plans
+        .commit(
+            db,
+            manager,
+            &Held(manager),
+            &[PlannedOperation {
+                key: "commerce.sales.order.copy_to_quotation".into(),
+                input: json!({
+                    "company_id": COMPANY,
+                    "id": src_order_id
+                }),
+            }],
+        )
+        .await
+        .map_err(|error| {
+            eprintln!("FAILED: order.copy_to_quotation commit: {error:?}");
+            Error::Invalid
+        })?;
+    let copy_entry = &copy_plan["results"][0];
+    let copy_result = &copy_entry["result"]["result"];
+    let copy_quote_id = copy_result["id"].as_i64().ok_or(Error::Invalid)?;
+    let copy_quote = sales
+        .get(db, manager, COMPANY, "quotation", copy_quote_id)
+        .await?;
+    let copy_lines = copy_quote.facts["lines"].as_array().ok_or(Error::Invalid)?;
+    let copy_history = sales.history(db, manager, COMPANY, copy_quote_id).await?;
+    check(
+        copy_entry["created"] == json!({"kind": "commerce.sales.quotation", "id_pointer": "/id"})
+            && copy_quote.kind == "quotation"
+            && copy_quote.status == "draft"
+            && copy_quote.revision == 1
+            && copy_quote.facts["customer_kind"] == "company"
+            && copy_quote.facts["customer_id"].as_i64() == Some(customer_b_id)
+            && copy_quote.facts["customer_code"] == "DUP-CUST-B"
+            && copy_quote.facts["customer_name"] == "Duplicate Target Customer B"
+            && copy_quote.facts["currency_code"] == "MYR"
+            && copy_quote.facts["price_on"] == today_str
+            && copy_quote.facts["valid_until"]
+                .as_str()
+                .is_some_and(|d| d > today_str.as_str())
+            && copy_quote.facts["reference"] == "ORD-COPY-001"
+            && copy_quote.facts["incoterm_code"] == "FOB"
+            && copy_quote.facts["payment_term_code"] == "DUPNET30"
+            && copy_quote.facts["subtotal"] == "180.00"
+            && copy_quote.facts["tax_total"] == "8.00"
+            && copy_quote.facts["total"] == "188.00"
+            && copy_lines.len() == 2
+            && copy_lines[0]["product_id"].as_i64() == Some(active_prod_id)
+            && copy_lines[1]["tax_code"] == "SST"
+            && copy_lines[1]["tax_rate"] == "8",
+        "copying a draft sales order creates a draft quotation preserving customer, terms, lines, tax and totals",
+    )?;
+    check(
+        copy_history.len() == 1
+            && copy_history[0]["to"] == "draft"
+            && copy_history[0]["reason"] == format!("Copied from sales order #{src_order_code}"),
+        "copied quotation history records source sales order number",
+    )?;
+    let quote_search_hits = sales
+        .list(
+            db,
+            manager,
+            &[COMPANY],
+            "quotation",
+            "Duplicate Target Customer B",
+            "",
+            25,
+            0,
+        )
+        .await?;
+    check(
+        quote_search_hits.iter().any(|r| r.id == copy_quote_id),
+        "quotation list search matches stored customer_name",
+    )?;
+
+    // 11b. Confirm order, then copy confirmed order via `Sales::copy_order_to_quotation` facade.
+    write(
+        db,
+        plans,
+        manager,
+        "commerce.sales.order.transition",
+        json!({
+            "company_id": COMPANY,
+            "id": src_order_id,
+            "revision": 1,
+            "status": "confirmed"
+        }),
+    )
+    .await?;
+    let facade_ord_copy = {
+        let client = db.get_mut().await?;
+        let mut tx = boundary
+            .begin(
+                client,
+                manager.mutation_context("walkthrough.copy_order_to_quotation"),
+            )
+            .await?;
+        let rec = sales
+            .copy_order_to_quotation(
+                &mut tx,
+                manager,
+                &json!({
+                    "company_id": COMPANY,
+                    "id": src_order_id,
+                    "reference": "FACADE-ORD-COPY"
+                }),
+            )
+            .await
+            .map_err(|_| Error::Invalid)?;
+        tx.commit().await?;
+        rec
+    };
+    db.release();
+    check(
+        facade_ord_copy.kind == "quotation"
+            && facade_ord_copy.status == "draft"
+            && facade_ord_copy.revision == 1
+            && facade_ord_copy.facts["reference"] == "FACADE-ORD-COPY"
+            && facade_ord_copy.facts["total"] == "188.00",
+        "Sales::copy_order_to_quotation copies confirmed order into draft quotation via MutationBoundary",
+    )?;
+
+    // 11c. Cancel order, then copy cancelled order via MCP.
+    write(
+        db,
+        plans,
+        manager,
+        "commerce.sales.order.transition",
+        json!({
+            "company_id": COMPANY,
+            "id": src_order_id,
+            "revision": 2,
+            "status": "cancelled",
+            "reason": "Re-quoting revised scope"
+        }),
+    )
+    .await?;
+    let cancelled_copy = write(
+        db,
+        plans,
+        manager,
+        "commerce.sales.order.copy_to_quotation",
+        json!({
+            "company_id": COMPANY,
+            "id": src_order_id
+        }),
+    )
+    .await?;
+    check(
+        cancelled_copy["record"]["kind"] == "quotation"
+            && cancelled_copy["record"]["status"] == "draft"
+            && cancelled_copy["record"]["facts"]["total"] == "188.00",
+        "copying a cancelled sales order creates a draft quotation",
+    )?;
+
+    // 11d. Single-plan `$ref` chaining: order.create -> order.copy_to_quotation.
+    let ref_plan = plans
+        .commit(
+            db,
+            manager,
+            &Held(manager),
+            &[
+                PlannedOperation {
+                    key: "commerce.sales.order.create".into(),
+                    input: json!({
+                        "company_id": COMPANY,
+                        "customer_kind": "company",
+                        "customer_code": "DUP-CUST-B",
+                        "currency_code": "MYR",
+                        "reference": "ORD-REF-CHAIN",
+                        "lines": [{
+                            "description": "Chained order item",
+                            "quantity": "1",
+                            "unit": "pcs",
+                            "unit_price": "75.00",
+                            "tax_code": "ZERO",
+                            "tax_rate": "0"
+                        }]
+                    }),
+                },
+                PlannedOperation {
+                    key: "commerce.sales.order.copy_to_quotation".into(),
+                    input: json!({
+                        "company_id": COMPANY,
+                        "id": {"$ref": "1.id"}
+                    }),
+                },
+            ],
+        )
+        .await
+        .map_err(|error| {
+            eprintln!("FAILED: $ref order.copy_to_quotation chain: {error:?}");
+            Error::Invalid
+        })?;
+    let chained_quote_id = ref_plan["results"][1]["result"]["result"]["id"]
+        .as_i64()
+        .ok_or(Error::Invalid)?;
+    let chained_quote = sales
+        .get(db, manager, COMPANY, "quotation", chained_quote_id)
+        .await?;
+    check(
+        chained_quote.status == "draft"
+            && chained_quote.facts["reference"] == "ORD-REF-CHAIN"
+            && chained_quote.facts["total"] == "75.00",
+        "single-plan $ref chaining from order.create to order.copy_to_quotation commits cleanly",
+    )?;
+
+    // 11e. UI "Copy to quotation" button renders on sales order detail page and redirects to /commerce/quotations/{id}.
+    let order_path = HashMap::from([("id".into(), src_order_id.to_string())]);
+    let order_rendered = pages
+        .0
+        .render(PageRequest {
+            db,
+            operation: "order",
+            scope: Some(manager),
+            path: &order_path,
+            query: &query,
+            body: &[],
+            framed: false,
+        })
+        .await?
+        .html;
+    check(
+        order_rendered.contains("id=\"commerce-copy-to-quotation\"")
+            && order_rendered.contains("data-event=\"copy_order_to_quotation\"")
+            && order_rendered.contains(">Copy to quotation<"),
+        "sales order detail page renders Copy to quotation button for manager",
+    )?;
+
+    let (_ord_html, ord_redirect) = trigger_ui_copy(
+        &pages,
+        &contracts,
+        db,
+        manager,
+        &credential,
+        "order",
+        "copy_order_to_quotation",
+        src_order_id,
+    )
+    .await?;
+    let ui_ord_quote_id = ord_redirect
+        .as_deref()
+        .and_then(|url| url.strip_prefix("/commerce/quotations/"))
+        .and_then(|id| id.parse::<i64>().ok())
+        .ok_or(Error::Invalid)?;
+    let ui_ord_quote = sales
+        .get(db, manager, COMPANY, "quotation", ui_ord_quote_id)
+        .await?;
+    check(
+        ui_ord_quote.kind == "quotation"
+            && ui_ord_quote.status == "draft"
+            && ui_ord_quote.revision == 1
+            && ui_ord_quote.facts["reference"] == "ORD-COPY-001"
+            && ui_ord_quote.facts["total"] == "188.00",
+        "UI copy_order_to_quotation action creates draft quotation and redirects to /commerce/quotations/<new_id>",
+    )?;
+
+    // 11f. Outsider lacking `commerce.sales.manage` is refused for order.copy_to_quotation.
+    let unauth_ord = plans
+        .preview(
+            db,
+            &Held(outsider),
+            &[PlannedOperation {
+                key: "commerce.sales.order.copy_to_quotation".into(),
+                input: json!({
+                    "company_id": COMPANY,
+                    "id": src_order_id
+                }),
+            }],
+        )
+        .await;
+    let unauth_ord_refused = match unauth_ord {
+        Err(_) => true,
+        Ok(ref val) => val["valid"] == false,
+    };
+    check(
+        unauth_ord_refused,
+        "unauthorized caller lacking commerce.sales.manage cannot copy an order to a quotation",
     )?;
 
     Ok(())

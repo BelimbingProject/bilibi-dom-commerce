@@ -160,7 +160,7 @@ pub(crate) async fn is_fully_delivered(
         };
         let ordered = Decimal::from_str(text(line, "quantity"))
             .map_err(|_| bilibi_database::Error::Internal)?;
-        let (_, delivered) = used.get(&number).copied().unwrap_or_default();
+        let delivered = used.get(&number).copied().unwrap_or_default().delivered;
         if delivered < ordered {
             return Ok(false);
         }

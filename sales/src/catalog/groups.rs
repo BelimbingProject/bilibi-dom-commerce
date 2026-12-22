@@ -122,6 +122,14 @@ pub(crate) async fn list_group_members(
         .collect())
 }
 
+#[derive(Clone, Debug)]
+pub(crate) struct VerifiedCustomer {
+    pub kind: String,
+    pub id: i64,
+    pub code: String,
+    pub name: String,
+}
+
 pub(crate) async fn verify_customer(
     c: &dyn OperationClient,
     scope: &Scope,
@@ -130,7 +138,7 @@ pub(crate) async fn verify_customer(
     parties: &PartyProofs,
     customer_kind: &str,
     customer_code: &str,
-) -> Result<(String, i64, String)> {
+) -> Result<VerifiedCustomer> {
     if !["company", "person"].contains(&customer_kind) {
         return Err(bilibi_agent_api::invalid(
             "customer_kind",
@@ -165,11 +173,12 @@ pub(crate) async fn verify_customer(
             "Choose an active customer other than the current company.",
         ));
     }
-    Ok((
-        customer_kind.to_owned(),
-        identity.record_id(),
-        identity.code,
-    ))
+    Ok(VerifiedCustomer {
+        kind: customer_kind.to_owned(),
+        id: identity.record_id(),
+        code: identity.code,
+        name: identity.name,
+    })
 }
 
 pub(crate) async fn affiliated_person_ids(
@@ -449,9 +458,8 @@ pub(crate) async fn preview_assign_member(
     }
     let kind = required(v, "customer_kind", 20)?;
     let code = required(v, "customer_code", 255)?;
-    let (customer_kind, customer_id, customer_code) =
-        verify_customer(c, scope, company, records, parties, &kind, &code).await?;
-    Ok((group, customer_kind, customer_id, customer_code))
+    let customer = verify_customer(c, scope, company, records, parties, &kind, &code).await?;
+    Ok((group, customer.kind, customer.id, customer.code))
 }
 
 pub(crate) async fn commit_assign_member(

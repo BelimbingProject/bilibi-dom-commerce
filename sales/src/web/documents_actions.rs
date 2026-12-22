@@ -436,37 +436,8 @@ impl DocState {
             "save_quotation_field" | "save_order_field" => {
                 self.save_inline_header(db, scope, credential, v).await?;
             }
-            "duplicate_quotation" => {
-                if self.kind == "quotation" {
-                    if let Some(record) = self.record.clone().filter(|r| r.company_id > 0) {
-                        let call = Call {
-                            scope,
-                            credential,
-                            service: PAGES,
-                            event: "duplicate_quotation",
-                            contract: "commerce.sales.quotation.duplicate",
-                        };
-                        let input = json!({
-                            "company_id": record.company_id,
-                            "id": record.id,
-                        });
-                        match self.contracts.submit(db, &call, input).await {
-                            Ok(out) => {
-                                if let Some(id) =
-                                    out["id"].as_i64().or_else(|| out["result"]["id"].as_i64())
-                                {
-                                    self.redirect =
-                                        Some(format!("{}/{id}", path_for_kind(self.kind)));
-                                }
-                                self.flash =
-                                    Some((StatusKind::Success, "Quotation duplicated.".into()));
-                            }
-                            Err(e) => {
-                                self.flash = Some((StatusKind::Error, contract_error_message(&e)));
-                            }
-                        }
-                    }
-                }
+            "duplicate_quotation" | "copy_order_to_quotation" => {
+                self.copy_to_quotation(db, scope, credential, event).await?;
             }
             "save_shipping_field" => {
                 self.save_inline_shipping(db, scope, credential, v).await?;

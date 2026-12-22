@@ -452,76 +452,6 @@ pub(crate) async fn preview_write(
     let input = write.input(c, s, v).await?;
     Ok(write.prepare(c, s, &input, None).await?.review())
 }
-#[derive(Clone, Copy)]
-pub(crate) enum DraftCreate {
-    Quotation,
-    Order,
-}
-
-impl DraftCreate {
-    fn action(self) -> &'static str {
-        match self {
-            Self::Quotation => "quotation.create",
-            Self::Order => "order.create",
-        }
-    }
-}
-
-/// The create contract's checks on a caller's own write, with no write: the
-/// write port decides its refusals with this before it commits.
-pub(crate) async fn preview_draft(
-    draft: DraftCreate,
-    tx: &MutationTransaction<'_>,
-    scope: &Scope,
-    input: &Value,
-) -> bilibi_agent_api::Result<()> {
-    Write(draft.action())
-        .preview(&OnWrite(tx.sql()), scope, input)
-        .await
-        .map(|_| ())
-}
-/// A caller's open write as the contract's preview client. The preview reads
-/// through the transaction itself, so it sees what the write has done so far
-/// and takes no second connection.
-struct OnWrite<'a, 'b>(&'a tokio_postgres::Transaction<'b>);
-impl bilibi_tenancy::ProofClient for OnWrite<'_, '_> {
-    fn query_opt<'a>(
-        &'a self,
-        sql: &'a str,
-        params: &'a [&'a (dyn tokio_postgres::types::ToSql + Sync)],
-    ) -> bilibi_tenancy::ProofFuture<'a, Option<tokio_postgres::Row>> {
-        Box::pin(async move { Ok(self.0.query_opt(sql, params).await?) })
-    }
-}
-impl bilibi_tenancy::ReadClient for OnWrite<'_, '_> {
-    fn query<'a>(
-        &'a self,
-        sql: &'a str,
-        params: &'a [&'a (dyn tokio_postgres::types::ToSql + Sync)],
-    ) -> bilibi_tenancy::ProofFuture<'a, Vec<tokio_postgres::Row>> {
-        Box::pin(async move { Ok(self.0.query(sql, params).await?) })
-    }
-}
-impl OperationClient for OnWrite<'_, '_> {
-    fn sql_client(&self) -> bilibi_tenancy::ProofFuture<'_, &tokio_postgres::Client> {
-        Box::pin(async move { Ok(self.0.client()) })
-    }
-    fn transaction(&self) -> Option<&tokio_postgres::Transaction<'_>> {
-        Some(self.0)
-    }
-}
-/// The create contract's commit on a caller's own write, answering the
-/// document's snapshot (`Record::snapshot`).
-pub(crate) async fn create_draft(
-    draft: DraftCreate,
-    tx: &mut MutationTransaction<'_>,
-    scope: &Scope,
-    input: &Value,
-) -> bilibi_agent_api::Result<Value> {
-    let action = draft.action();
-    let output = Write(action).commit(tx, scope, input).await?;
-    Ok(output.envelope(&format!("commerce.sales.{action}"))["result"]["record"].take())
-}
 pub(crate) fn schema(action: &str) -> Value {
     if action == "delivery.create" {
         return json!({"type":"object","required":["company_id"],"properties":{
@@ -803,6 +733,7 @@ op!(
     "quotation.transition"
 ),
 op!("commerce.sales.order.create","Create a sales order","order.create"),
+crate::duplicate::COPY_ORDER_TO_QUOTATION,
 op!(
     "commerce.sales.order.update",
     "Edit a draft sales order",

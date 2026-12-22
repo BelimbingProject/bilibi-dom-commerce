@@ -650,15 +650,16 @@ pub(crate) async fn preview_dependent_patch_lines(
     }))
 }
 
-/// Deterministic preview for `quotation.duplicate` targeting an earlier step's
-/// new quotation via `{"$ref": "N.id"}`.
+/// Deterministic preview for `quotation.duplicate` or `order.copy_to_quotation`
+/// targeting an earlier step's new quotation or order via `{"$ref": "N.id"}`.
 pub(crate) async fn preview_dependent_duplicate(
     c: &dyn OperationClient,
     s: &Scope,
+    source_record_kind: &'static str,
     v: &Value,
     references: &PlanReferences,
 ) -> Result<Value> {
-    references.require(&[("id", records::QUOTATION_KIND)])?;
+    references.require(&[("id", source_record_kind)])?;
     let _ = ref_step(v, "id")?;
     let (source_company, dest_company, has_target) = duplicate::parse_companies(v)?;
     let dest_field = if has_target {

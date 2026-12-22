@@ -599,5 +599,120 @@ pub(crate) async fn run(
     )
     .await?;
 
+    // 4. Order delivery progress reports shipped quantities separately from delivered quantities.
+    let ship_chain = plans
+        .commit(
+            db,
+            manager,
+            &Held(manager),
+            &[
+                PlannedOperation {
+                    key: "commerce.sales.order.create".into(),
+                    input: json!({
+                        "company_id": COMPANY,
+                        "customer_kind": "company",
+                        "customer_code": "company_002",
+                        "currency_code": "MYR",
+                        "reference": "SHIP-PROGRESS-O",
+                        "lines": [{
+                            "description": "Shipped Progress Item",
+                            "quantity": "3",
+                            "unit": "pcs",
+                            "unit_price": "10.00",
+                            "tax_code": "ZERO",
+                            "tax_rate": "0"
+                        }]
+                    }),
+                },
+                PlannedOperation {
+                    key: "commerce.sales.order.transition".into(),
+                    input: json!({
+                        "company_id": COMPANY,
+                        "id": {"$ref": "1.id"},
+                        "revision": 1,
+                        "status": "confirmed"
+                    }),
+                },
+                PlannedOperation {
+                    key: "commerce.sales.delivery.create".into(),
+                    input: json!({
+                        "company_id": COMPANY,
+                        "order_id": {"$ref": "1.id"}
+                    }),
+                },
+                PlannedOperation {
+                    key: "commerce.sales.delivery.transition".into(),
+                    input: json!({
+                        "company_id": COMPANY,
+                        "id": {"$ref": "3.id"},
+                        "revision": 1,
+                        "status": "shipped"
+                    }),
+                },
+            ],
+        )
+        .await
+        .map_err(|error| {
+            eprintln!("FAILED: shipped progress chain: {error:?}");
+            Error::Invalid
+        })?;
+    let ship_order_id = ship_chain["results"][0]["result"]["result"]["id"]
+        .as_i64()
+        .ok_or(Error::Invalid)?;
+    let ship_delivery_id = ship_chain["results"][2]["result"]["result"]["id"]
+        .as_i64()
+        .ok_or(Error::Invalid)?;
+    let shipped_order = registry
+        .read(
+            db,
+            manager,
+            "commerce.sales.order.get",
+            &json!({"company_id": COMPANY, "id": ship_order_id}),
+        )
+        .await
+        .map_err(|_| Error::Invalid)?;
+    let shipped_line = &shipped_order["result"]["facts"]["lines"][0];
+    check(
+        shipped_line["shipped"] == "3"
+            && shipped_line["delivered"] == "0"
+            && shipped_line["remaining"] == "3"
+            && shipped_line["available"] == "0",
+        "sales order line reports shipped=3, delivered=0, remaining=3, available=0 while in transit",
+    )?;
+    plans
+        .commit(
+            db,
+            manager,
+            &Held(manager),
+            &[PlannedOperation {
+                key: "commerce.sales.delivery.transition".into(),
+                input: json!({
+                    "company_id": COMPANY,
+                    "id": ship_delivery_id,
+                    "revision": 2,
+                    "status": "delivered"
+                }),
+            }],
+        )
+        .await
+        .map_err(|_| Error::Invalid)?;
+    let delivered_order = registry
+        .read(
+            db,
+            manager,
+            "commerce.sales.order.get",
+            &json!({"company_id": COMPANY, "id": ship_order_id}),
+        )
+        .await
+        .map_err(|_| Error::Invalid)?;
+    let delivered_line = &delivered_order["result"]["facts"]["lines"][0];
+    check(
+        delivered_line["shipped"] == "0"
+            && delivered_line["delivered"] == "3"
+            && delivered_line["remaining"] == "0"
+            && delivered_line["available"] == "0",
+        "sales order line moves quantity from shipped to delivered once delivery completes",
+    )?;
+
     Ok(())
 }

@@ -164,18 +164,22 @@ pub(super) fn render_view(state: &PricingState) -> Result<Html> {
             .tiers
             .iter()
             .map(|t| {
-                let target_text = if t.target_kind == "customer" {
-                    format!(
-                        "{} · {}",
-                        t.customer_code.as_deref().unwrap_or(""),
-                        title_case(t.customer_kind.as_deref().unwrap_or(""))
-                    )
+                let target_cell = if t.target_kind == "customer" {
+                    let code = t.customer_code.as_deref().unwrap_or("");
+                    let name =
+                        state.customer_name(t.customer_kind.as_deref(), t.customer_code.as_deref());
+                    let mut html = super::customer_cell(name, code)?;
+                    let kind_label = title_case(t.customer_kind.as_deref().unwrap_or(""));
+                    if !kind_label.is_empty() {
+                        html.push(&Html::text(&format!(" · {kind_label}")));
+                    }
+                    html
                 } else {
-                    format!(
+                    Html::text(&format!(
                         "Group · {} ({})",
                         t.group_name.as_deref().unwrap_or(""),
                         t.group_code.as_deref().unwrap_or("")
-                    )
+                    ))
                 };
                 let product_cell = state
                     .product_pills
@@ -183,7 +187,7 @@ pub(super) fn render_view(state: &PricingState) -> Result<Html> {
                     .cloned()
                     .unwrap_or_else(|| Html::text(&format!("Product {}", t.product_id)));
                 let mut row = FlexRow::new(t.id.to_string())
-                    .slot("target", Html::text(&target_text))
+                    .slot("target", target_cell)
                     .slot("product", product_cell)
                     .slot("currency", Html::text(&t.currency_code))
                     .slot(
@@ -327,7 +331,7 @@ pub(super) fn render_view(state: &PricingState) -> Result<Html> {
     let (members_title, members_table, member_fields) = if let Some(group) = selected_group {
         let mut cols = vec![
             FlexColumn::new("kind", "kind", "Type"),
-            FlexColumn::new("code", "code", "Customer code"),
+            FlexColumn::new("code", "code", "Customer"),
         ];
         if state.manage {
             cols.push(FlexColumn::new("remove", "remove", "Remove"));
@@ -336,9 +340,10 @@ pub(super) fn render_view(state: &PricingState) -> Result<Html> {
             .group_members
             .iter()
             .map(|m| {
+                let name = state.customer_name(Some(&m.customer_kind), Some(&m.customer_code));
                 let mut row = FlexRow::new(m.id.to_string())
                     .slot("kind", Html::text(&title_case(&m.customer_kind)))
-                    .slot("code", Html::text(&m.customer_code));
+                    .slot("code", super::customer_cell(name, &m.customer_code)?);
                 if state.manage {
                     let val = format!("{}:{}", m.customer_kind, m.customer_id);
                     let del_id = format!("member-remove-{}", m.id);

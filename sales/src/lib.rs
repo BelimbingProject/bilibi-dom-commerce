@@ -201,7 +201,19 @@ impl Sales {
         scope: &Scope,
         input: &Value,
     ) -> bilibi_agent_api::Result<Record> {
-        duplicate::commit(tx, scope, input).await
+        duplicate::commit_copy(tx, scope, "quotation", input).await
+    }
+
+    /// Copy an existing sales order (in any status) into a new draft quotation,
+    /// optionally overriding customer, contact, target company, pricing date,
+    /// validity date, reference, trade terms or custom fields.
+    pub async fn copy_order_to_quotation(
+        &self,
+        tx: &mut bilibi_database::MutationTransaction<'_>,
+        scope: &Scope,
+        input: &Value,
+    ) -> bilibi_agent_api::Result<Record> {
+        duplicate::commit_copy(tx, scope, "order", input).await
     }
 
     /// Add, update, or remove individual lines on a draft quotation without

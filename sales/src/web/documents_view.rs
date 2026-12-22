@@ -43,16 +43,6 @@ pub(super) fn document_fields() -> &'static [RecordField] {
     doc_fields::ALL
 }
 
-#[derive(Template)]
-#[template(
-    source = r#"{% if !name.is_empty() %}{{ name }} <span class="italic text-ink-muted">{{ code }}</span>{% else %}{{ code }}{% endif %}"#,
-    ext = "html"
-)]
-struct CustomerCell<'a> {
-    name: &'a str,
-    code: &'a str,
-}
-
 pub(super) fn render_view(state: &DocState) -> Result<Html> {
     let mut flash = NO_FLASH;
     if let Some((kind, msg)) = &state.flash {
@@ -67,6 +57,7 @@ pub(super) fn render_view(state: &DocState) -> Result<Html> {
     let mut shipping_html = Html::EMPTY;
     let mut custom_html = Html::EMPTY;
     let mut history = Html::EMPTY;
+    let mut delivery_link = String::new();
     let mut return_link = String::new();
 
     if let Some(record) = &state.record {
@@ -91,6 +82,14 @@ pub(super) fn render_view(state: &DocState) -> Result<Html> {
             state.manage && record.status == "draft" && matches!(state.kind, "quotation" | "order");
 
         if record.kind == "order" && record.status == "confirmed" {
+            let has_available = record.facts["lines"].as_array().is_some_and(|lines| {
+                lines.iter().any(|l| {
+                    Decimal::from_str(text(l, "available")).is_ok_and(|q| q > Decimal::ZERO)
+                })
+            });
+            if has_available {
+                delivery_link = format!("/commerce/delivery-orders?order_number={}", record.code);
+            }
             let has_returnable = record.facts["lines"].as_array().is_some_and(|lines| {
                 lines.iter().any(|l| {
                     Decimal::from_str(text(l, "returnable")).is_ok_and(|q| q > Decimal::ZERO)
@@ -147,7 +146,8 @@ pub(super) fn render_view(state: &DocState) -> Result<Html> {
                     .customer_names
                     .get(customer_code)
                     .map(String::as_str)
-                    .unwrap_or("");
+                    .filter(|s| !s.is_empty())
+                    .unwrap_or_else(|| text(&r.facts, "customer_name"));
                 let href = format!("{}/{}", path_for_kind(state.kind), r.id);
                 let mut row = FlexRow::new(r.id.to_string())
                     .slot(
@@ -158,10 +158,7 @@ pub(super) fn render_view(state: &DocState) -> Result<Html> {
                             record_id: &r.id.to_string(),
                             href: &href,
                             class: "",
-                            body: render(&CustomerCell {
-                                name: customer_name,
-                                code: customer_code,
-                            })?,
+                            body: super::customer_cell(customer_name, customer_code)?,
                         })?,
                     )
                     .slot("company", Html::text(company_name))
@@ -463,8 +460,9 @@ pub(super) fn render_view(state: &DocState) -> Result<Html> {
             let customer_name = state
                 .customer_names
                 .get(&customer_code)
+                .filter(|s| !s.is_empty())
                 .cloned()
-                .unwrap_or_default();
+                .unwrap_or_else(|| text(&record.facts, "customer_name").to_owned());
             let lines = record.facts["lines"]
                 .as_array()
                 .map(|arr| {
@@ -516,6 +514,16 @@ pub(super) fn render_view(state: &DocState) -> Result<Html> {
                     event: "duplicate_quotation",
                     working: "Duplicating…",
                     body: Html::text("Duplicate"),
+                    ..Button::default()
+                })?);
+            }
+            if state.kind == "order" && state.manage {
+                header_actions.push(&render(&Button {
+                    id: "commerce-copy-to-quotation",
+                    button_type: "button",
+                    event: "copy_order_to_quotation",
+                    working: "Creating…",
+                    body: Html::text("Copy to quotation"),
                     ..Button::default()
                 })?);
             }
@@ -598,12 +606,7 @@ pub(super) fn render_view(state: &DocState) -> Result<Html> {
         preview_html,
         kind: state.kind,
         counter_sale,
-        delivery_link: state
-            .record
-            .as_ref()
-            .filter(|r| r.kind == "order" && r.status == "confirmed")
-            .map(|r| format!("/commerce/delivery-orders?order_number={}", r.code))
-            .unwrap_or_default(),
+        delivery_link,
         return_link,
         invoice_notice: state.invoice_notice.clone(),
         invoice_pending: state.invoice_receiver_mounted

@@ -40,6 +40,7 @@ pub(super) struct PricingState {
     contracts: Arc<PageContracts>,
     currencies: Arc<bilibi_currency::Currencies>,
     records: Arc<Records>,
+    parties: Arc<bilibi_tenancy::PartyProofs>,
     display_policy: Arc<DisplayPolicy>,
     locales: Arc<bilibi_locale::Locales>,
     pub(super) display: DisplayContext,
@@ -53,6 +54,7 @@ pub(super) struct PricingState {
     pub(super) currency_choices: Vec<Choice>,
     pub(super) tiers: Vec<PriceTier>,
     pub(super) product_pills: HashMap<i64, Html>,
+    pub(super) customer_names: HashMap<(String, String), String>,
     pub(super) groups: Vec<CustomerGroup>,
     pub(super) selected_group_id: Option<i64>,
     pub(super) group_members: Vec<GroupMember>,
@@ -79,6 +81,7 @@ impl PricingState {
             contracts: p.contracts.clone(),
             currencies: p.currencies.clone(),
             records: p.records.clone(),
+            parties: p.parties.clone(),
             display_policy: p.display.clone(),
             locales: p.locales.clone(),
             display: DisplayContext::anonymous(),
@@ -92,6 +95,7 @@ impl PricingState {
             currency_choices: Vec::new(),
             tiers: Vec::new(),
             product_pills: HashMap::new(),
+            customer_names: HashMap::new(),
             groups: Vec::new(),
             selected_group_id: None,
             group_members: Vec::new(),
@@ -106,6 +110,17 @@ impl PricingState {
             statuses: CommitStates::default(),
             flash: None,
         })
+    }
+
+    pub(super) fn customer_name(&self, kind: Option<&str>, code: Option<&str>) -> &str {
+        match (kind, code) {
+            (Some(k), Some(c)) => self
+                .customer_names
+                .get(&(k.to_owned(), c.to_owned()))
+                .map(String::as_str)
+                .unwrap_or(""),
+            _ => "",
+        }
     }
 
     pub(super) async fn load(&mut self, db: &mut Db, scope: &Scope) -> Result<()> {
@@ -145,34 +160,13 @@ impl PricingState {
         };
         let include_inactive = self.list.filters.get("status").map(String::as_str) == Some("all");
         let query = self.list.search.trim().to_ascii_lowercase();
+        self.customer_names.clear();
         if let Some(co) = picked {
             self.groups =
                 catalog::list_customer_groups(&**c, scope.tenant(), co, include_inactive).await?;
             let all_tiers =
                 catalog::list_price_tiers(&**c, scope.tenant(), co, None, "", include_inactive)
                     .await?;
-            self.tiers = all_tiers
-                .into_iter()
-                .filter(|t| {
-                    query.is_empty()
-                        || t.customer_code
-                            .as_deref()
-                            .unwrap_or("")
-                            .to_ascii_lowercase()
-                            .contains(&query)
-                        || t.group_code
-                            .as_deref()
-                            .unwrap_or("")
-                            .to_ascii_lowercase()
-                            .contains(&query)
-                        || t.group_name
-                            .as_deref()
-                            .unwrap_or("")
-                            .to_ascii_lowercase()
-                            .contains(&query)
-                        || t.currency_code.to_ascii_lowercase().contains(&query)
-                })
-                .collect();
             if let Some(gid) = self.selected_group_id {
                 if self.groups.iter().any(|g| g.id == gid) {
                     self.group_members =
@@ -186,6 +180,43 @@ impl PricingState {
                 self.adding_member = false;
                 self.group_members.clear();
             }
+            let mut codes: Vec<String> = all_tiers
+                .iter()
+                .filter_map(|t| t.customer_code.as_deref())
+                .chain(self.group_members.iter().map(|m| m.customer_code.as_str()))
+                .filter(|code| !code.is_empty())
+                .map(str::to_owned)
+                .collect();
+            codes.sort_unstable();
+            codes.dedup();
+            if !codes.is_empty() {
+                if let Ok(found) = self.parties.parties_by_codes(&**c, scope, &codes).await {
+                    for party in found {
+                        self.customer_names
+                            .entry((party.record_kind().to_owned(), party.code))
+                            .or_insert(party.name);
+                    }
+                }
+            }
+            self.tiers = all_tiers
+                .into_iter()
+                .filter(|t| {
+                    query.is_empty()
+                        || [
+                            t.customer_code.as_deref(),
+                            Some(self.customer_name(
+                                t.customer_kind.as_deref(),
+                                t.customer_code.as_deref(),
+                            )),
+                            t.group_code.as_deref(),
+                            t.group_name.as_deref(),
+                            Some(t.currency_code.as_str()),
+                        ]
+                        .into_iter()
+                        .flatten()
+                        .any(|s| s.to_ascii_lowercase().contains(&query))
+                })
+                .collect();
         } else {
             self.groups.clear();
             self.tiers.clear();

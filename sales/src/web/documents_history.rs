@@ -26,12 +26,15 @@ impl DocState {
                 }
             }
         }
-        let client = db.get().await?;
-        let ranked = self
-            .directory
-            .rank(&**client, scope, &refs, &Query::default())
-            .await
-            .ok();
+        let ranked = if refs.is_empty() {
+            None
+        } else {
+            let client = db.get().await?;
+            self.directory
+                .rank(&**client, scope, &refs, &Query::default())
+                .await
+                .ok()
+        };
         for row in &mut self.history {
             let user = actor_label(row["user_id"].as_i64().unwrap_or(0), ranked.as_ref());
             row["user_label"] = json!(user);
@@ -109,10 +112,10 @@ pub(super) fn render_history(state: &DocState) -> Result<Html> {
 
 fn actor_label(id: i64, ranked: Option<&Ranked>) -> String {
     if id <= 0 {
-        return format!("Account {id}");
+        return "System".into();
     }
     let Ok(principal) = PrincipalRef::new(PrincipalKind::User, id) else {
-        return format!("Account {id}");
+        return "System".into();
     };
     ranked
         .map(|ranked| ranked.label(principal))
