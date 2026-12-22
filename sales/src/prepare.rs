@@ -165,7 +165,7 @@ pub(crate) async fn resolve_lines(
             None | Some(Value::Null) => None,
             Some(_) => Some(integer(line, "product_id")?),
         };
-        let quantity = decimal(&source, "quantity", true).map_err(|e| line::refused(i, e))?;
+        let quantity = decimal(&source, "quantity", true)?;
         if let Some(id) = product_id {
             let reference = records
                 .check(c, scope, "product", &id.to_string())
@@ -207,7 +207,7 @@ pub(crate) async fn resolve_lines(
             }
             product_code = json!(product.code);
         }
-        let price = line::unit_price(&source, places).map_err(|e| line::refused(i, e))?;
+        let price = line::unit_price(&source, places)?;
         let raw_code = optional_text(&source, "tax_code", 50)?;
         let supplied_rate = crate::tax::parse_optional_rate(&source)?;
         let preserve = preserved.take(i, raw_code.as_deref(), supplied_rate);

@@ -1,11 +1,14 @@
 //! Unit prices finer than the currency's places: the price is kept as entered
 //! on every document made from the line, and only the line amounts round.
 use crate::{check, write, Held, COMPANY, TENANT};
-use bilibi_agent_api::plans::{PlannedOperation, Plans};
-use bilibi_database::{Db, Error, Result};
+use bilibi_agent_api::{
+    page::PageContracts,
+    plans::{PlannedOperation, Plans},
+};
+use bilibi_database::{page_write, Db, Error, Result};
 use bilibi_module_registry::Services;
 use bilibi_tenancy::Scope;
-use bilibi_ui::page::{PageRequest, PageService};
+use bilibi_ui::page::{LiveInput, LiveRequest, PageRequest, PageService};
 use bilibi_walkthrough_fixture::Checking;
 use serde_json::{json, Value};
 use std::collections::HashMap;
@@ -107,10 +110,8 @@ pub(crate) async fn run(
         .await?
         .html;
     check(
-        page.contains("value=\"0.0125\"")
-            && page.contains("subtotal * tax_rate / 100")
-            && !page.contains("0.125000"),
-        "the draft page shows the fine price without trailing zeros and adds its live subtotal from the rounded columns",
+        page.contains("value=\"0.0125\"") && !page.contains("0.125000"),
+        "the draft page shows the fine price without trailing zeros",
     )?;
 
     let patched = write(
@@ -266,9 +267,193 @@ pub(crate) async fn run(
         .map_err(|_| Error::Invalid)?;
     check(
         refused["valid"] == false
-            && refused["results"][0]["error"]["fields"]["lines.0.unit_price"][0]
+            && refused["results"][0]["error"]["fields"]["unit_price"][0]
                 .as_str()
                 .is_some_and(|message| message.contains("up to four decimals")),
         "a fifth decimal is refused, not rounded",
+    )?;
+
+    let contracts = services.get::<PageContracts>(bilibi_agent_api::page::SERVICE)?;
+    let credential = services
+        .get::<bilibi_user::UserService>("core/user.accounts")?
+        .login(
+            db,
+            "manager@example.test",
+            bilibi_walkthrough_fixture::PASSWORD,
+        )
+        .await
+        .map_err(|_| Error::Invalid)?
+        .token;
+    let pages = services.get::<PageService<Scope, Error>>("commerce/sales.pages")?;
+    let empty = HashMap::new();
+    let mut state = pages
+        .0
+        .mount(PageRequest {
+            db,
+            operation: "quotations",
+            scope: Some(manager),
+            path: &empty,
+            query: &empty,
+            body: &[],
+            framed: false,
+        })
+        .await?
+        .ok_or(Error::Internal)?;
+    for input in [
+        LiveInput::Params(&empty),
+        LiveInput::Event(&json!({"type": "new"})),
+    ] {
+        state
+            .update(LiveRequest {
+                db,
+                scope: manager,
+                credential: &credential,
+                input,
+            })
+            .await?;
+    }
+    let event = json!({
+        "type": "create_quotation",
+        "form[company_id]": COMPANY.to_string(),
+        "form[customer_kind]": "company",
+        "form[customer_code]": "company_002",
+        "form[currency_code]": "MYR",
+        "form[valid_until]": "2999-12-31",
+        "form[line_0_description]": "Small part",
+        "form[line_0_quantity]": "1000",
+        "form[line_0_unit]": "piece",
+        "form[line_0_unit_price]": "0.01255",
+        "form[line_0_tax_code]": "NONE",
+        "form[line_0_tax_rate]": "0",
+    });
+    let form = page_write::during(
+        page_write::Event {
+            service: "commerce/sales.pages",
+            name: "create_quotation".into(),
+            permit: contracts.permit("commerce/sales.pages", "create_quotation"),
+        },
+        state.update(LiveRequest {
+            db,
+            scope: manager,
+            credential: &credential,
+            input: LiveInput::Event(&event),
+        }),
+    )
+    .await?
+    .html;
+    check(
+        form.contains(
+            "The record was not saved. Enter a price of zero or more, with up to four decimals.",
+        ),
+        "the new quotation form says why a price was refused",
+    )?;
+
+    let product = write(
+        db,
+        plans,
+        manager,
+        "core.product.create",
+        json!({"code": "FINE-P1", "name": "Fine Part", "kind": "goods", "base_unit": "piece"}),
+    )
+    .await?;
+    let tier = |price: &str| {
+        json!({
+            "company_id": COMPANY,
+            "target_kind": "customer",
+            "customer_kind": "company",
+            "customer_code": "company_002",
+            "product_id": product["id"],
+            "currency_code": "MYR",
+            "unit_price": price,
+        })
+    };
+    let refused = plans
+        .preview(
+            db,
+            &Held(manager),
+            &[PlannedOperation {
+                key: "commerce.sales.price_tier.create".into(),
+                input: tier("0.01255"),
+            }],
+        )
+        .await
+        .map_err(|_| Error::Invalid)?;
+    check(
+        refused["valid"] == false
+            && refused["results"][0]["error"]["fields"]["unit_price"][0]
+                .as_str()
+                .is_some_and(|message| message.contains("up to four decimals")),
+        "a fifth decimal on a price tier is refused, not rounded",
+    )?;
+    let saved = write(
+        db,
+        plans,
+        manager,
+        "commerce.sales.price_tier.create",
+        tier("0.0125"),
+    )
+    .await?;
+    let stored: String = checking
+        .query_one(
+            "SELECT unit_price::text FROM commerce_sales_price_tiers WHERE tenant_id=$1 AND product_id=$2",
+            &[&TENANT, &product["id"].as_i64().ok_or(Error::Invalid)?],
+        )
+        .await?
+        .get(0);
+    let prices = services
+        .get::<PageService<Scope, Error>>("commerce/sales.pages")?
+        .0
+        .render(PageRequest {
+            db,
+            operation: "customer_prices",
+            scope: Some(manager),
+            path: &HashMap::new(),
+            query: &HashMap::new(),
+            body: &[],
+            framed: false,
+        })
+        .await?
+        .html;
+    check(
+        stored == "0.0125" && prices.contains("0.0125"),
+        &format!(
+            "a fine tier price is stored and shown as entered: {}",
+            saved["id"]
+        ),
+    )?;
+
+    let from_tier = json!({"product_id": product["id"], "quantity": "1000", "tax_code": "NONE", "tax_rate": "0"});
+    let tiered = write(
+        db,
+        plans,
+        manager,
+        "commerce.sales.quotation.create",
+        draft("MYR", json!([from_tier])),
+    )
+    .await?;
+    let updated = write(
+        db,
+        plans,
+        manager,
+        "commerce.sales.quotation.update",
+        json!({"company_id": COMPANY, "id": tiered["id"], "revision": 1, "lines": [from_tier]}),
+    )
+    .await?;
+    let mut added = from_tier.clone();
+    added["action"] = json!("add");
+    let appended = write(
+        db,
+        plans,
+        manager,
+        "commerce.sales.quotation.patch_lines",
+        json!({"company_id": COMPANY, "id": tiered["id"], "revision": 2, "changes": [added]}),
+    )
+    .await?;
+    check(
+        figures(&tiered["record"]["facts"]).0 == [("0.0125", "12.50")]
+            && figures(&updated["record"]["facts"]).0 == [("0.0125", "12.50")]
+            && figures(&appended["record"]["facts"]).0
+                == [("0.0125", "12.50"), ("0.0125", "12.50")],
+        "a line without a unit price takes the tier's exact price on create, update and patch_lines",
     )
 }

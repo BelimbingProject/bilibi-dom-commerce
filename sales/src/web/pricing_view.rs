@@ -1,5 +1,5 @@
 //! Rendering for the customer price tiers and customer groups page.
-use super::{format_money, format_quantity, pricing::PricingState, render, title_case};
+use super::{format_price, format_quantity, pricing::PricingState, render, title_case};
 use askama::Template;
 use bilibi_database::Result;
 use bilibi_ui::*;
@@ -197,7 +197,7 @@ pub(super) fn render_view(state: &PricingState) -> Result<Html> {
                             None => "Any".into(),
                         }),
                     )
-                    .slot("unit_price", Html::text(&format_money(&t.unit_price)))
+                    .slot("unit_price", Html::text(&format_price(&t.unit_price)))
                     .slot(
                         "valid_from",
                         Html::text(&format_date(state, t.valid_from.as_deref())),

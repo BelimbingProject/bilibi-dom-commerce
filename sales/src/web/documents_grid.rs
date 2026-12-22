@@ -14,7 +14,7 @@ use bilibi_ui::{
 };
 use rust_decimal::Decimal;
 use serde_json::{json, Value};
-use std::{collections::BTreeMap, str::FromStr};
+use std::str::FromStr;
 
 const META_PRODUCT_ID: &str = "product_id";
 const META_PRODUCT_DESCRIPTION: &str = "product_description";
@@ -301,24 +301,6 @@ fn parse_grid_lines(raw_rows: &str, has_catalog: bool) -> Result<Vec<Value>> {
         .collect())
 }
 
-/// Says which line each refused value is on.
-fn refused_message(fields: &BTreeMap<String, Vec<String>>) -> String {
-    fields
-        .iter()
-        .flat_map(|(key, messages)| {
-            let line = key
-                .strip_prefix("lines.")
-                .and_then(|rest| rest.split_once('.'))
-                .and_then(|(index, _)| index.parse::<usize>().ok());
-            messages.iter().map(move |message| match line {
-                Some(index) => format!("Line {}: {message}", index + 1),
-                None => message.clone(),
-            })
-        })
-        .collect::<Vec<_>>()
-        .join(" ")
-}
-
 impl DocState {
     /// The refused lines stay in the grid as typed, so the wrong value can be
     /// corrected. Any later save of the document replaces them.
@@ -368,7 +350,12 @@ impl DocState {
                 self.refused_lines = None;
             }
             Err(bilibi_agent_api::Error::InvalidInput(fields)) => {
-                let details = refused_message(&fields);
+                let details = fields
+                    .values()
+                    .flatten()
+                    .cloned()
+                    .collect::<Vec<_>>()
+                    .join(" ");
                 self.line_errors = fields;
                 self.refused_lines = Some((record.revision, lines));
                 let msg = if details.is_empty() {

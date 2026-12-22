@@ -257,7 +257,7 @@ pub(crate) async fn run(
         "save_grid_lines preserves product_id and product_code across qty, price, and multiline note edits",
     )?;
 
-    // 4b. A refused price stays in the grid as typed, with a message naming the line.
+    // 4b. A refused price stays in the grid as typed, with its message.
     let refused_rows = edit_rows.replace("30.00", "30.12555");
     let html = send_grid_lines(
         &pages,
@@ -275,13 +275,13 @@ pub(crate) async fn run(
         .await?;
     check(
         has_flash_error(&html)
-            && html.contains("Line 1: Enter a price of zero or more, with up to four decimals.")
+            && html.contains("Enter a price of zero or more, with up to four decimals.")
             && html.contains("value=\"30.12555\"")
             && extract_first_row_meta(&html)
                 .is_some_and(|meta| meta["product_id"].as_str() == Some(prod_id_str.as_str()))
             && kept.revision == q.revision
             && kept.facts["lines"][0]["unit_price"].as_str() == Some("30.00"),
-        "a refused grid price stays as typed, names its line and saves nothing",
+        "a refused grid price stays as typed, says why and saves nothing",
     )?;
 
     // 5. Duplicated row preserves `product_id`; newly added row without `_meta` has `product_id: null`.

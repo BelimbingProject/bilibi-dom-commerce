@@ -3,12 +3,15 @@ use super::{
     groups::{get_customer_group, verify_customer},
     optional_date,
 };
-use crate::prepare::{decimal, integer, required, text};
+use crate::{
+    line,
+    prepare::{decimal, integer, required, text},
+};
 use bilibi_agent_api::{Error, OperationClient, Result};
 use bilibi_database::{Change, MutationTransaction};
 use bilibi_records::Records;
 use bilibi_tenancy::{PartyProofs, Scope};
-use rust_decimal::{Decimal, RoundingStrategy};
+use rust_decimal::Decimal;
 use serde_json::{json, Value};
 use std::str::FromStr;
 
@@ -169,9 +172,7 @@ fn validate_tier_numbers_and_dates(v: &Value, minor_units: u32) -> Result<TierTe
         Some(raw) if raw.as_str().is_some_and(|s| s.trim().is_empty()) => None,
         Some(_) => Some(decimal(v, "min_quantity", true)?.to_string()),
     };
-    let mut price = decimal(v, "unit_price", false)?;
-    price = price.round_dp_with_strategy(minor_units, RoundingStrategy::MidpointAwayFromZero);
-    price.rescale(minor_units);
+    let price = line::unit_price(v, minor_units)?;
     let valid_from = optional_date(v, "valid_from")?;
     let valid_to = optional_date(v, "valid_to")?;
     if let (Some(from), Some(to)) = (&valid_from, &valid_to) {
