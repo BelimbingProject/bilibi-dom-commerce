@@ -288,9 +288,15 @@ impl DocState {
                 self.editing = false;
                 self.editing_line = None;
                 self.pending = None;
-                self.flash = None;
                 self.errors.clear();
-                self.line_errors.clear();
+                if self
+                    .record
+                    .as_ref()
+                    .is_none_or(|record| self.grid_lines(record).is_none())
+                {
+                    self.flash = None;
+                    self.line_errors.clear();
+                }
             }
             "draft" | "customer_lookup" => {
                 if self.editing {
