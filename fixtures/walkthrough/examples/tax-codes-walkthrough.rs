@@ -1210,8 +1210,10 @@ async fn main() -> Result<()> {
         })
         .await?;
     check(
-        new_body.html.contains("SST6 — Sales Tax 6% (6%)")
-            && new_body.html.contains("SST8 — Service Tax 8% (8%)")
+        new_body.html.contains("SST6 — Sales Tax 6%")
+            && !new_body.html.contains("Sales Tax 6% (6%)")
+            && new_body.html.contains("SST8 — Service Tax 8%")
+            && !new_body.html.contains("Service Tax 8% (8%)")
             && new_body.html.contains("NONE (0%)")
             && new_body.html.contains("form[line_0_tax_code]"),
         "New quotation form renders active tax codes in line_0_tax_code select",

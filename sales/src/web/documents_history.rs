@@ -71,12 +71,12 @@ pub(super) fn render_history(state: &DocState) -> Result<Html> {
         event.circle = if from.is_empty() {
             Circle::Created
         } else if same_status {
-            Circle::Neutral
+            Circle::Edit
         } else {
             match to {
                 "accepted" | "confirmed" | "delivered" | "received" => Circle::Done,
                 "rejected" | "cancelled" | "expired" => Circle::Rejected,
-                _ => Circle::Neutral,
+                _ => Circle::Edit,
             }
         };
         let user = text(h, "user_label");

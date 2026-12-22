@@ -30,7 +30,24 @@ pub(crate) const OPERATION: &str = "commerce.sales.document.invoice";
 pub(crate) const INVOICE_REQUESTED: &str = "commerce/sales.invoice_requested";
 pub(crate) const INVOICE_DRAFT_CREATED: &str = "finance/receivables.invoice_draft_created";
 pub(crate) const INVOICE_DRAFT_FAILED: &str = "finance/receivables.invoice_draft_failed";
+pub(crate) const FINANCE_RECEIVER: &str = "finance/receivables.invoice_requests";
+pub(crate) const NOTIFY_CHANNEL: &str = "commerce_sales_invoice";
 const HISTORY_NOTE: &str = "Draft invoice requested";
+
+pub(crate) fn receiver_mounted() -> bool {
+    services().is_ok_and(|svc| {
+        svc.events.event_version(INVOICE_DRAFT_CREATED) == Some(1)
+            && svc.events.subscribers().any(|key| key == FINANCE_RECEIVER)
+    })
+}
+
+pub(crate) fn matches_notification(payload: &str, tenant: i64, doc_id: i64) -> bool {
+    let mut parts = payload.split(':');
+    let parsed_tenant = parts.next().and_then(|s| s.parse::<i64>().ok());
+    let _company = parts.next();
+    let parsed_id = parts.next().and_then(|s| s.parse::<i64>().ok());
+    parsed_tenant == Some(tenant) && parsed_id == Some(doc_id)
+}
 
 fn default_allowed() -> Value {
     Value::Bool(true)
@@ -159,6 +176,9 @@ async fn link_draft(
     let id: i64 = row
         .try_get(0)
         .map_err(|_| bilibi_database::Error::Internal)?;
+    let notice = format!("{tenant}:{company}:{source}");
+    tx.execute("SELECT pg_notify($1, $2)", &[&NOTIFY_CHANNEL, &notice])
+        .await?;
     Ok(vec![Change {
         kind: format!("commerce.sales.{kind}"),
         id,
@@ -212,6 +232,9 @@ async fn note_failure(
     let id: i64 = row
         .try_get(0)
         .map_err(|_| bilibi_database::Error::Internal)?;
+    let notice = format!("{tenant}:{company}:{source}");
+    tx.execute("SELECT pg_notify($1, $2)", &[&NOTIFY_CHANNEL, &notice])
+        .await?;
     Ok(vec![Change {
         kind: format!("commerce.sales.{kind}"),
         id,
@@ -422,6 +445,12 @@ async fn prepare(c: &dyn OperationClient, s: &Scope, v: &Value, lock: bool) -> R
             bilibi_company::WriteError::Access(error) => error.into(),
             _ => bilibi_database::Error::Internal.into(),
         })?;
+    if !receiver_mounted() {
+        return Err(bilibi_agent_api::invalid(
+            "company_id",
+            "Finance Receivables is not installed, so a draft invoice cannot be created.",
+        ));
+    }
     if !allowed(c, s, company).await? {
         return Err(bilibi_agent_api::invalid(
             "company_id",

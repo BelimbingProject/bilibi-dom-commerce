@@ -11,7 +11,10 @@ use bilibi_module_registry::{
 };
 use bilibi_tenancy::Scope;
 use bilibi_ui::{
-    page::{LiveState, MountFuture, Page, PageBody, PageFuture, PageRequest},
+    page::{
+        Change as LiveChange, LiveState, MountFuture, Page, PageBody, PageFuture, PageRequest,
+        Subscription as LiveSubscription,
+    },
     Html,
 };
 use rust_decimal::Decimal;
@@ -91,6 +94,67 @@ pub(crate) fn record_panels() -> bilibi_module_registry::Result<Vec<RecordPanel>
     Ok(panels)
 }
 
+#[derive(Default)]
+pub(super) struct InvoiceWatch {
+    tenant: i64,
+    doc_id: i64,
+    pending: Option<bilibi_database::Subscription>,
+    bridge: Option<tokio::task::JoinHandle<()>>,
+}
+
+impl InvoiceWatch {
+    pub(super) async fn subscribe(
+        notifications: Option<&bilibi_database::Notifications>,
+        tenant: i64,
+        doc_id: i64,
+    ) -> Self {
+        let pending = match notifications {
+            Some(notifications) => notifications
+                .subscribe(crate::invoice::NOTIFY_CHANNEL)
+                .await
+                .ok(),
+            None => None,
+        };
+        Self {
+            tenant,
+            doc_id,
+            pending,
+            bridge: None,
+        }
+    }
+
+    pub(super) fn subscriptions(&mut self) -> Vec<LiveSubscription> {
+        let Some(mut rx) = self.pending.take() else {
+            return Vec::new();
+        };
+        let (sender, receiver) = tokio::sync::broadcast::channel(4);
+        let tenant = self.tenant;
+        let doc_id = self.doc_id;
+        self.bridge = Some(tokio::spawn(async move {
+            while let Some(notice) = rx.next().await {
+                let matched = match notice {
+                    bilibi_database::Notice::Payload(payload) => {
+                        crate::invoice::matches_notification(&payload, tenant, doc_id)
+                    }
+                    bilibi_database::Notice::Refresh => true,
+                };
+                if matched && sender.send(LiveChange { tenant, user: None }).is_err() {
+                    break;
+                }
+            }
+        }));
+        vec![LiveSubscription { receiver }]
+    }
+}
+
+impl Drop for InvoiceWatch {
+    fn drop(&mut self) {
+        if let Some(task) = self.bridge.take() {
+            task.abort();
+        }
+    }
+}
+
 pub(crate) struct Pages {
     pub(super) sales: Arc<Sales>,
     pub(super) currencies: Arc<bilibi_currency::Currencies>,
@@ -104,6 +168,7 @@ pub(crate) struct Pages {
     pub(super) locales: Arc<bilibi_locale::Locales>,
     pub(super) panels: Vec<RecordPanel>,
     pub(super) directory: Arc<bilibi_principal_directory::PrincipalDirectory>,
+    pub(super) notifications: Option<Arc<bilibi_database::Notifications>>,
 }
 
 impl Pages {
@@ -134,11 +199,20 @@ impl Pages {
             locales,
             panels: Vec::new(),
             directory,
+            notifications: None,
         }
     }
 
     pub(crate) fn with_panels(mut self, panels: Vec<RecordPanel>) -> Self {
         self.panels = panels;
+        self
+    }
+
+    pub(crate) fn with_notifications(
+        mut self,
+        notifications: Option<Arc<bilibi_database::Notifications>>,
+    ) -> Self {
+        self.notifications = notifications;
         self
     }
 }
@@ -353,13 +427,21 @@ impl Page<Scope, Error> for Pages {
                     r.query,
                 )?),
                 "customer_prices" => Box::new(pricing::PricingState::new(self, r.query, r.framed)?),
-                _ => Box::new(documents::DocState::new(
-                    self,
-                    r.operation,
-                    r.path,
-                    r.query,
-                    r.framed,
-                )?),
+                _ => {
+                    let mut state =
+                        documents::DocState::new(self, r.operation, r.path, r.query, r.framed)?;
+                    if let (Some(scope), Some(id)) = (r.scope, state.id) {
+                        if matches!(state.kind, "quotation" | "order") {
+                            state.invoice_watch = InvoiceWatch::subscribe(
+                                self.notifications.as_deref(),
+                                scope.tenant(),
+                                id,
+                            )
+                            .await;
+                        }
+                    }
+                    Box::new(state)
+                }
             };
             Ok(Some(boxed))
         })

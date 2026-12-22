@@ -11,10 +11,8 @@
 {% if is_detail && previewing %}
 {{ preview_html }}
 {% elif is_detail %}
-{% if kind == "quotation" %}{% let pdf_url = "/commerce/quotations/{}/pdf"|format(record_id) %}{% call ui::action_link(id="quotation-print",icon="",title="Print or download PDF",href=pdf_url) %}Print / PDF{% endcall %}{% endif %}
-{% if kind == "delivery" %}{% let pdf_url = "/commerce/delivery-orders/{}/pdf"|format(record_id) %}{% call ui::action_link(id="delivery-print",icon="",title="Download PDF",href=pdf_url) %}Download PDF{% endcall %}{% endif %}
 {% if !email_status_html.is_empty() %}{{ email_status_html }}{% endif %}
-{% if !invoice_notice.is_empty() %}{% call feedback::alert(kind=bilibi_ui::StatusKind::Error) %}{{ invoice_notice }}{% endcall %}{% elif invoice_pending %}{% call feedback::alert(kind=bilibi_ui::StatusKind::Info) %}Draft invoice requested. Reload in a moment to open it.{% endcall %}{% endif %}
+{% if !invoice_notice.is_empty() %}{% call feedback::alert(kind=bilibi_ui::StatusKind::Error) %}{{ invoice_notice }}{% endcall %}{% elif invoice_pending %}{% call feedback::alert(kind=bilibi_ui::StatusKind::Info) %}Creating draft invoice…{% endcall %}{% endif %}
 {% if manage && !delivery_link.is_empty() %}{% call ui::action_link(id="order-delivery",icon="",title="Create a delivery order",href=delivery_link) %}+ Delivery order{% endcall %}{% endif %}
 {% if manage && !return_link.is_empty() %}{% call ui::action_link(id="order-return",icon="",title="Create a sales return",href=return_link) %}+ Sales return{% endcall %}{% endif %}
 {{ header_panels }}

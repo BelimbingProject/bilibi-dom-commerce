@@ -12,10 +12,14 @@ fn tax_code_choices(codes: &[bilibi_ports::TaxCode], current: &str) -> Vec<Choic
         options.push(Choice::new("NONE (0%)", "NONE"));
     }
     for tc in codes {
-        options.push(Choice::new(
-            format!("{} — {} ({}%)", tc.code, tc.name, tc.rate.normalize()),
-            &tc.code,
-        ));
+        let rate = tc.rate.normalize();
+        let pct = format!("{rate}%");
+        let label = if tc.name.contains(&pct) {
+            format!("{} — {}", tc.code, tc.name)
+        } else {
+            format!("{} — {} ({pct})", tc.code, tc.name)
+        };
+        options.push(Choice::new(label, &tc.code));
     }
     let trimmed = current.trim();
     if !trimmed.is_empty()
@@ -666,6 +670,9 @@ pub(super) fn render_shipping_facts(state: &DocState, record: &Record) -> Result
 }
 
 pub(super) fn render_invoice_header_action(state: &DocState, record: &Record) -> Result<Html> {
+    if !state.invoice_receiver_mounted {
+        return Ok(Html::EMPTY);
+    }
     if let Some(invoice_id) = state.invoice_document_id {
         let href = format!("/finance/receivables/invoices/{invoice_id}");
         return render(&Button {
@@ -691,4 +698,28 @@ pub(super) fn render_invoice_header_action(state: &DocState, record: &Record) ->
         });
     }
     Ok(Html::EMPTY)
+}
+
+pub(super) fn render_pdf_header_action(state: &DocState, record: &Record) -> Result<Html> {
+    match state.kind {
+        "quotation" => {
+            let href = format!("/commerce/quotations/{}/pdf", record.id);
+            render(&Button {
+                id: "quotation-print",
+                href: &href,
+                body: Html::text("Print / PDF"),
+                ..Button::default()
+            })
+        }
+        "delivery" => {
+            let href = format!("/commerce/delivery-orders/{}/pdf", record.id);
+            render(&Button {
+                id: "delivery-print",
+                href: &href,
+                body: Html::text("Download PDF"),
+                ..Button::default()
+            })
+        }
+        _ => Ok(Html::EMPTY),
+    }
 }

@@ -522,6 +522,9 @@ pub(super) fn render_view(state: &DocState) -> Result<Html> {
             header_actions.push(&super::documents_facts::render_invoice_header_action(
                 state, record,
             )?);
+            header_actions.push(&super::documents_facts::render_pdf_header_action(
+                state, record,
+            )?);
             header_actions.push(&render(&Button {
                 id: "commerce-preview",
                 event: "open_preview",
@@ -603,7 +606,9 @@ pub(super) fn render_view(state: &DocState) -> Result<Html> {
             .unwrap_or_default(),
         return_link,
         invoice_notice: state.invoice_notice.clone(),
-        invoice_pending: state.invoice_draft && state.invoice_document_id.is_none(),
+        invoice_pending: state.invoice_receiver_mounted
+            && state.invoice_draft
+            && state.invoice_document_id.is_none(),
         source_loaded: state.source.is_some(),
         record_id: state.id.map(|id| id.to_string()).unwrap_or_default(),
         is_detail: state.id.is_some(),
@@ -683,9 +688,7 @@ pub(super) fn render_view(state: &DocState) -> Result<Html> {
         line_description: match state.kind {
             "delivery" => "Choose the quantity for this delivery.",
             "return" => "Choose the quantity to return from delivered lines.",
-            _ => {
-                "Choose a product or type a description (price tiers prefill editable unit prices)."
-            }
+            _ => "Choose a product to fill in its details and price, or type a description.",
         },
         line_count: state.line_count,
         body,

@@ -170,7 +170,14 @@ inventory::submit! {
                                 services.get(bilibi_custom_fields::SERVICE)?,
                                 services.get("base/principal_directory.directory")?,
                             )
-                            .with_panels(crate::web::record_panels()?),
+                            .with_panels(crate::web::record_panels()?)
+                            .with_notifications(
+                                services
+                                    .get::<bilibi_database::Notifications>(
+                                        bilibi_database::NOTIFICATIONS,
+                                    )
+                                    .ok(),
+                            ),
                         ),
                     )))
                 },

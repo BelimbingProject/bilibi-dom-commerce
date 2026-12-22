@@ -710,6 +710,8 @@ impl DocState {
             }
             "create_invoice" => {
                 if let Some(record) = self.record.clone().filter(|record| record.company_id > 0) {
+                    self.flash = None;
+                    self.statuses.clear_saved();
                     let input = json!({
                         "company_id": record.company_id,
                         "id": record.id,
@@ -724,11 +726,9 @@ impl DocState {
                         contract: crate::invoice::OPERATION,
                     };
                     match self.contracts.submit(db, &call, input).await {
-                        Ok(_) => {
-                            self.flash =
-                                Some((StatusKind::Success, "Draft invoice requested.".into()));
-                        }
+                        Ok(_) => self.invoice_just_requested = true,
                         Err(e) => {
+                            self.invoice_just_requested = false;
                             self.flash = Some((StatusKind::Error, contract_error_message(&e)));
                         }
                     }
