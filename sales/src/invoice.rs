@@ -7,7 +7,7 @@
 //! `finance/receivables.invoice_draft_failed` v1 link the created Finance draft
 //! or record a refusal so the action can be tried again. Boot allows those
 //! subscriptions when Finance is not mounted (ADR 46).
-use crate::{operations::services, prepare::integer, store, tax, MANAGE, MODULE};
+use crate::{operations::services, prepare::integer, store, tax, MANAGE, MODULE, SETTINGS_MANAGE};
 use bilibi_agent_api::{
     Channels, Definitions, Error, Handler, Operation, OperationClient, OperationFuture, Result,
     WriteHandler, DEFINITIONS,
@@ -49,11 +49,11 @@ static INVOICE_FROM_DOCUMENT: Setting = Definition {
         group: "Commerce",
         label: "Create invoice drafts from quotations and sales orders",
         help: "Show the Create draft invoice action on quotations and sales orders.",
-        capability: Some(MANAGE),
+        capability: Some(SETTINGS_MANAGE),
         reveal_duration_ms: 5_000,
     }),
 }
-.manage_capability(MANAGE);
+.manage_capability(SETTINGS_MANAGE);
 
 inventory::submit! {
     Contribution::new(

@@ -199,10 +199,20 @@ impl DocState {
             .check(&**client, scope, kind, id_str)
             .await?
             .map_err(|_| Error::Forbidden)?;
-        drop(client);
-        self.form
-            .insert("customer".into(), format!("{kind}:{id_str}"));
+        let prev_customer = self.form.get("customer").cloned();
+        let next_customer = format!("{kind}:{id_str}");
+        self.form.insert("customer".into(), next_customer.clone());
         self.form.remove("customer_search");
+        self.errors.remove("customer");
+        self.errors.remove("customer_code");
+        self.errors.remove("customer_kind");
+        if self.editing {
+            self.flash = None;
+            if prev_customer.as_deref() != Some(next_customer.as_str()) {
+                self.form.remove("contact");
+                self.form.remove("contact_search");
+            }
+        }
         self.apply_customer_choice(db, scope).await?;
         self.save_customer(db, scope, credential).await
     }
@@ -259,13 +269,18 @@ impl DocState {
             event: "pick_customer",
             contract,
         };
-        let input = json!({
+        let mut input = json!({
             "company_id": record.company_id,
             "id": record.id,
             "revision": record.revision,
             "customer_kind": kind,
             "customer_code": code,
         });
+        let changed = kind != text(&record.facts, "customer_kind")
+            || code != text(&record.facts, "customer_code");
+        if self.kind == "quotation" && changed && record.facts["contact_id"].as_i64().is_some() {
+            input["contact_id"] = Value::Null;
+        }
         let status = match self.contracts.submit(db, &call, input).await {
             Ok(_) => {
                 self.form.remove("customer");
@@ -651,14 +666,15 @@ pub(super) fn place_line_errors(
     let mut placed = BTreeMap::new();
     for (key, messages) in fields {
         let field = key.rsplit('.').next().unwrap_or(key.as_str());
+        let label = line_label(field);
         let slot = if field == "product_id" {
             "product".to_owned()
-        } else if line_label(field).is_some() {
+        } else if label.is_some() {
             field.to_owned()
         } else {
             key
         };
-        let label = line_label(field).or_else(|| header_label(&slot));
+        let label = label.or_else(|| header_label(&slot));
         let sentences: Vec<String> = messages
             .iter()
             .map(|message| {
@@ -667,10 +683,12 @@ pub(super) fn place_line_errors(
                     .unwrap_or_else(|| message.clone())
             })
             .collect();
-        placed
-            .entry(slot)
-            .or_insert_with(Vec::new)
-            .extend(sentences);
+        let entry = placed.entry(slot).or_insert_with(Vec::new);
+        for sentence in sentences {
+            if !entry.contains(&sentence) {
+                entry.push(sentence);
+            }
+        }
     }
     placed
 }
@@ -687,10 +705,12 @@ pub(super) fn place_errors(fields: BTreeMap<String, Vec<String>>) -> BTreeMap<St
                     .unwrap_or_else(|| message.clone())
             })
             .collect();
-        placed
-            .entry(slot)
-            .or_insert_with(Vec::new)
-            .extend(sentences);
+        let entry = placed.entry(slot).or_insert_with(Vec::new);
+        for sentence in sentences {
+            if !entry.contains(&sentence) {
+                entry.push(sentence);
+            }
+        }
     }
     placed
 }
@@ -750,7 +770,7 @@ fn line_label(key: &str) -> Option<&'static str> {
         "unit_price" => "Unit price",
         "tax_code" => "Tax code",
         "tax_rate" => "Tax rate (%)",
-        "product_id" | "product" => "Product (optional)",
+        "product_id" | "product" => "Product",
         _ => return None,
     })
 }

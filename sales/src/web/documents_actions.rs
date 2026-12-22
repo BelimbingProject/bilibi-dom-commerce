@@ -217,6 +217,9 @@ impl DocState {
             return Ok(());
         }
         if event.starts_with("pick_product_") || event.starts_with("clear_product_") {
+            if self.editing {
+                self.flash = None;
+            }
             self.handle_product_picker_event(db, scope, event, v)
                 .await?;
             return Ok(());
@@ -273,10 +276,14 @@ impl DocState {
                 self.editing = false;
                 self.editing_line = None;
                 self.pending = None;
+                self.flash = None;
                 self.errors.clear();
                 self.line_errors.clear();
             }
             "draft" | "customer_lookup" => {
+                if self.editing {
+                    self.flash = None;
+                }
                 let prev_codes: Vec<Option<String>> = (0..self.line_count)
                     .map(|i| self.form.get(&format!("line_{i}_tax_code")).cloned())
                     .collect();
@@ -305,8 +312,16 @@ impl DocState {
                 self.form.insert("customer_search".into(), String::new());
                 self.form.remove("customer_kind");
                 self.form.remove("customer_code");
+                if self.editing {
+                    self.flash = None;
+                    self.form.remove("contact");
+                    self.form.remove("contact_search");
+                }
             }
             "pick_contact" => {
+                if self.editing {
+                    self.flash = None;
+                }
                 let id_str = text(v, "record")
                     .strip_prefix("person:")
                     .ok_or(Error::Invalid)?;
@@ -323,6 +338,9 @@ impl DocState {
                 self.form.remove("contact");
                 self.form.remove("contact_search");
                 self.errors.remove("contact_id");
+                if self.editing {
+                    self.flash = None;
+                }
             }
             "contact_search" => {
                 let form = params::form_values_checked(v, "contact_ref", params::FIELD_LIMIT)

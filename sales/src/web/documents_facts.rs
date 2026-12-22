@@ -668,13 +668,11 @@ pub(super) fn render_shipping_facts(state: &DocState, record: &Record) -> Result
 pub(super) fn render_invoice_header_action(state: &DocState, record: &Record) -> Result<Html> {
     if let Some(invoice_id) = state.invoice_document_id {
         let href = format!("/finance/receivables/invoices/{invoice_id}");
-        return render(&ActionLink {
+        return render(&Button {
             id: "source-invoice",
-            icon: "",
-            title: "Open draft invoice in Finance",
             href: &href,
-            method: "",
             body: Html::text("Open invoice"),
+            ..Button::default()
         });
     }
     if state.manage

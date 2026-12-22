@@ -7,7 +7,7 @@ use bilibi_principal_directory::{PrincipalKind, PrincipalRef, Query, Ranked};
 use bilibi_tenancy::Scope;
 use bilibi_ui::{
     history::{Circle, Event, History, Person},
-    Card, Html, SectionHeading,
+    Card, Html,
 };
 use serde_json::json;
 
@@ -92,22 +92,16 @@ pub(super) fn render_history(state: &DocState) -> Result<Html> {
         }
         events.push(event);
     }
-    let mut body = render(&SectionHeading {
-        id: "commerce-history-heading",
-        title: "Status history",
-        ..SectionHeading::default()
-    })?;
-    body.push(&render(&History::new(
+    let body = render(&History::new(
         "commerce-history-list",
         "Status history",
         events,
         &state.display.timezone,
         state.display.mode.as_str(),
-    ))?);
+    ))?;
     render(&Card {
         id: "commerce-history",
-        role: "region",
-        labelledby: "commerce-history-heading",
+        title: "Status history",
         body,
         ..Card::default()
     })
