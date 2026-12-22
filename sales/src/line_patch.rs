@@ -717,7 +717,7 @@ fn schema(kind: &str) -> Value {
                             "type": "string",
                             "maxLength": 30,
                             "nullable": true,
-                            "description": "Exact decimal unit price. Omit on 'update' to keep the existing unit_price; pass null on a product line to re-resolve from customer price tiers or Core product prices."
+                            "description": "Unit price with up to 4 decimals, finer than the currency when needed (12.50 per 1000 is \"0.0125\"); it is kept as entered and only line amounts round. Omit on 'update' to keep the existing unit_price; pass null on a product line to re-resolve from customer price tiers or Core product prices."
                         },
                         "tax_code": {
                             "type": "string",

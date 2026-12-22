@@ -515,7 +515,7 @@ pub(crate) fn schema(action: &str) -> Value {
         "description":{"type":"string","maxLength":500},
         "quantity":{"type":"string","maxLength":30},
         "unit":{"type":"string","maxLength":80},
-        "unit_price":{"type":"string","maxLength":30},
+        "unit_price":{"type":"string","maxLength":30,"description":"Up to 4 decimals, kept as entered; line amounts round to the currency's places."},
         "tax_code":{"type":"string","maxLength":50,"nullable":true,"description":"Company tax code (see commerce.sales.tax_codes.list when a tax catalog is mounted). Omit, pass null, or pass NONE for 0% tax."},
         "tax_rate":{"type":"string","maxLength":30,"nullable":true,"description":"Tax percentage (0 to 100). Optional when a tax catalog is mounted: omit to auto-fill from tax_code (or 0 for NONE/blank)."}
     }});

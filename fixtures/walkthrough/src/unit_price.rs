@@ -1,0 +1,274 @@
+//! Unit prices finer than the currency's places: the price is kept as entered
+//! on every document made from the line, and only the line amounts round.
+use crate::{check, write, Held, COMPANY, TENANT};
+use bilibi_agent_api::plans::{PlannedOperation, Plans};
+use bilibi_database::{Db, Error, Result};
+use bilibi_module_registry::Services;
+use bilibi_tenancy::Scope;
+use bilibi_ui::page::{PageRequest, PageService};
+use bilibi_walkthrough_fixture::Checking;
+use serde_json::{json, Value};
+use std::collections::HashMap;
+
+/// `(unit_price, subtotal)` of each line, then subtotal, tax and total.
+fn figures(facts: &Value) -> (Vec<(&str, &str)>, [&str; 3]) {
+    (
+        facts["lines"]
+            .as_array()
+            .into_iter()
+            .flatten()
+            .map(|line| {
+                (
+                    line["unit_price"].as_str().unwrap_or(""),
+                    line["subtotal"].as_str().unwrap_or(""),
+                )
+            })
+            .collect(),
+        ["subtotal", "tax_total", "total"].map(|key| facts[key].as_str().unwrap_or("")),
+    )
+}
+
+pub(crate) async fn run(
+    db: &mut Db,
+    services: &Services,
+    plans: &Plans,
+    checking: &Checking,
+    manager: &Scope,
+) -> Result<()> {
+    let line = |price: &str, quantity: &str, rate: &str| {
+        json!({
+            "description": "Small part",
+            "quantity": quantity,
+            "unit": "piece",
+            "unit_price": price,
+            "tax_code": if rate == "0" { "NONE" } else { "SERVICE" },
+            "tax_rate": rate,
+        })
+    };
+    let draft = |currency: &str, lines: Value| {
+        json!({
+            "company_id": COMPANY,
+            "customer_kind": "company",
+            "customer_code": "company_002",
+            "currency_code": currency,
+            "valid_until": "2999-12-31",
+            "lines": lines,
+        })
+    };
+
+    let quote = write(
+        db,
+        plans,
+        manager,
+        "commerce.sales.quotation.create",
+        draft(
+            "MYR",
+            json!([
+                line("0.0125", "1000", "0"),
+                line("0.125", "3", "8"),
+                line("0.125000", "3", "0"),
+                line("0.015", "67", "0"),
+                line("10", "1", "0"),
+            ]),
+        ),
+    )
+    .await?;
+    // 3 x 0.125 is 0.375 and 67 x 0.015 is 1.005: each line rounds up before
+    // it is added, so the subtotal is 24.27 and not 24.26.
+    let expected = (
+        vec![
+            ("0.0125", "12.50"),
+            ("0.125", "0.38"),
+            ("0.125", "0.38"),
+            ("0.015", "1.01"),
+            ("10.00", "10.00"),
+        ],
+        ["24.27", "0.03", "24.30"],
+    );
+    check(
+        figures(&quote["record"]["facts"]) == expected,
+        "a fine unit price is kept as entered, each line rounds half away from zero and totals add the rounded lines",
+    )?;
+    let quote_id = quote["id"].as_i64().ok_or(Error::Invalid)?;
+
+    let path = HashMap::from([("id".into(), quote_id.to_string())]);
+    let page = services
+        .get::<PageService<Scope, Error>>("commerce/sales.pages")?
+        .0
+        .render(PageRequest {
+            db,
+            operation: "quotation",
+            scope: Some(manager),
+            path: &path,
+            query: &HashMap::new(),
+            body: &[],
+            framed: false,
+        })
+        .await?
+        .html;
+    check(
+        page.contains("value=\"0.0125\"")
+            && page.contains("subtotal * tax_rate / 100")
+            && !page.contains("0.125000"),
+        "the draft page shows the fine price without trailing zeros and adds its live subtotal from the rounded columns",
+    )?;
+
+    let patched = write(
+        db,
+        plans,
+        manager,
+        "commerce.sales.quotation.patch_lines",
+        json!({
+            "company_id": COMPANY, "id": quote_id, "revision": 1,
+            "changes": [{"action": "update", "line_number": 1, "description": "Small part, packed"}],
+        }),
+    )
+    .await?;
+    check(
+        figures(&patched["record"]["facts"]) == expected,
+        "editing another field of a line leaves its fine price alone",
+    )?;
+
+    let copy = write(
+        db,
+        plans,
+        manager,
+        "commerce.sales.quotation.duplicate",
+        json!({"company_id": COMPANY, "id": quote_id}),
+    )
+    .await?;
+    check(
+        figures(&copy["record"]["facts"]) == expected,
+        "a duplicated quotation has the same prices and amounts",
+    )?;
+
+    write(
+        db,
+        plans,
+        manager,
+        "commerce.sales.quotation.transition",
+        json!({"company_id": COMPANY, "id": quote_id, "revision": 2, "status": "accepted"}),
+    )
+    .await?;
+    let order = write(
+        db,
+        plans,
+        manager,
+        "commerce.sales.order.create",
+        json!({"company_id": COMPANY, "quotation_id": quote_id}),
+    )
+    .await?;
+    let order_id = order["id"].as_i64().ok_or(Error::Invalid)?;
+    write(
+        db,
+        plans,
+        manager,
+        "commerce.sales.order.transition",
+        json!({"company_id": COMPANY, "id": order_id, "revision": 1, "status": "confirmed"}),
+    )
+    .await?;
+    check(
+        figures(&order["record"]["facts"]) == expected,
+        "the sales order takes the quotation's prices and amounts",
+    )?;
+    let event: Value = checking
+        .query_one(
+            "SELECT payload FROM base_events WHERE tenant_id=$1 AND name='commerce/sales.order_confirmed' AND subject=$2 AND (payload->>'part_index')='1'",
+            &[&TENANT, &format!("order:{order_id}")],
+        )
+        .await?
+        .get(0);
+    check(
+        event["lines"][0]["unit_price"] == "0.0125" && event["lines"][0]["subtotal"] == "12.50",
+        "the confirmed order event gives invoice consumers the fine price and the rounded amount",
+    )?;
+    let requoted = write(
+        db,
+        plans,
+        manager,
+        "commerce.sales.order.copy_to_quotation",
+        json!({"company_id": COMPANY, "id": order_id}),
+    )
+    .await?;
+    check(
+        figures(&requoted["record"]["facts"]) == expected,
+        "copying the order to a quotation keeps the prices and amounts",
+    )?;
+
+    let delivery = write(
+        db,
+        plans,
+        manager,
+        "commerce.sales.delivery.create",
+        json!({"company_id": COMPANY, "order_id": order_id}),
+    )
+    .await?;
+    write(
+        db,
+        plans,
+        manager,
+        "commerce.sales.delivery.transition",
+        json!({"company_id": COMPANY, "id": delivery["id"], "revision": 1, "status": "delivered"}),
+    )
+    .await?;
+    let returned = write(
+        db,
+        plans,
+        manager,
+        "commerce.sales.return.create",
+        json!({
+            "company_id": COMPANY, "order_id": order_id,
+            "lines": [
+                {"order_line_number": 1, "quantity": "500"},
+                {"order_line_number": 2, "quantity": "1"},
+            ],
+        }),
+    )
+    .await?;
+    check(
+        figures(&returned["record"]["facts"])
+            == (
+                vec![("0.0125", "6.25"), ("0.125", "0.13")],
+                ["6.38", "0.01", "6.39"],
+            ),
+        "a partial return credits the fine price for the returned quantity",
+    )?;
+
+    for (currency, price, quantity, kept, subtotal) in [
+        ("JPY", "12.5", "3", "12.5", "38"),
+        ("KWD", "1.5", "1", "1.500", "1.500"),
+        ("MYR", "0.0001", "1250", "0.0001", "0.13"),
+    ] {
+        let made = write(
+            db,
+            plans,
+            manager,
+            "commerce.sales.quotation.create",
+            draft(currency, json!([line(price, quantity, "0")])),
+        )
+        .await?;
+        check(
+            figures(&made["record"]["facts"]).0 == [(kept, subtotal)],
+            &format!("{quantity} x {price} {currency} keeps {kept} and amounts to {subtotal}"),
+        )?;
+    }
+
+    let refused = plans
+        .preview(
+            db,
+            &Held(manager),
+            &[PlannedOperation {
+                key: "commerce.sales.quotation.create".into(),
+                input: draft("MYR", json!([line("0.01255", "1000", "0")])),
+            }],
+        )
+        .await
+        .map_err(|_| Error::Invalid)?;
+    check(
+        refused["valid"] == false
+            && refused["results"][0]["error"]["fields"]["lines.0.unit_price"][0]
+                .as_str()
+                .is_some_and(|message| message.contains("up to four decimals")),
+        "a fifth decimal is refused, not rounded",
+    )
+}

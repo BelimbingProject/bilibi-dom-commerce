@@ -13,6 +13,7 @@ mod follow_up;
 mod handoff;
 mod invoice;
 mod issuing;
+mod line;
 mod line_patch;
 mod operations;
 mod operations_catalog;

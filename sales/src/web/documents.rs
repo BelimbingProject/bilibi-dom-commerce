@@ -133,6 +133,8 @@ pub(super) struct DocState {
     pub(super) editing_line: Option<usize>,
     pub(super) line_form: HashMap<String, String>,
     pub(super) line_errors: BTreeMap<String, Vec<String>>,
+    /// Grid lines the last save refused, and the revision they were typed on.
+    pub(super) refused_lines: Option<(i64, Vec<Value>)>,
     pub(super) form: HashMap<String, String>,
     pub(super) line_count: usize,
     pub(super) flash: Option<(StatusKind, String)>,
@@ -257,6 +259,7 @@ impl DocState {
             editing_line: None,
             line_form: HashMap::new(),
             line_errors: BTreeMap::new(),
+            refused_lines: None,
             form: q
                 .get("order_number")
                 .map(|n| HashMap::from([("order_number".into(), n.clone())]))

@@ -1,6 +1,6 @@
 //! All business validation and exact arithmetic live here, shared by preview
 //! and commit. Product references and trade terms resolve under the company lock.
-use crate::{catalog, custom, shipping, store, Record};
+use crate::{catalog, custom, line, shipping, store, Record};
 use bilibi_agent_api::{Error, OperationClient, Result};
 use bilibi_custom_fields::CustomFields;
 use bilibi_database::MutationTransaction;
@@ -46,8 +46,11 @@ pub(crate) fn required(v: &Value, k: &str, max: usize) -> Result<String> {
 }
 pub(crate) fn decimal(v: &Value, k: &str, positive: bool) -> Result<Decimal> {
     let s = required(v, k, 30)?;
-    let d = Decimal::from_str(&s)
+    let mut d = Decimal::from_str(&s)
         .map_err(|_| bilibi_agent_api::invalid(k, "Enter a decimal number."))?;
+    if d.scale() > 4 {
+        d = d.normalize();
+    }
     if d.scale() > 4
         || d < Decimal::ZERO
         || (positive && d == Decimal::ZERO)
@@ -55,7 +58,11 @@ pub(crate) fn decimal(v: &Value, k: &str, positive: bool) -> Result<Decimal> {
     {
         return Err(bilibi_agent_api::invalid(
             k,
-            "Enter a positive quantity or a nonnegative price, with up to four decimals.",
+            if positive {
+                "Enter a quantity above zero, with up to four decimals."
+            } else {
+                "Enter a price of zero or more, with up to four decimals."
+            },
         ));
     }
     Ok(d)
@@ -158,7 +165,7 @@ pub(crate) async fn resolve_lines(
             None | Some(Value::Null) => None,
             Some(_) => Some(integer(line, "product_id")?),
         };
-        let quantity = decimal(&source, "quantity", true)?;
+        let quantity = decimal(&source, "quantity", true).map_err(|e| line::refused(i, e))?;
         if let Some(id) = product_id {
             let reference = records
                 .check(c, scope, "product", &id.to_string())
@@ -200,7 +207,7 @@ pub(crate) async fn resolve_lines(
             }
             product_code = json!(product.code);
         }
-        let price = money(decimal(&source, "unit_price", false)?, places);
+        let price = line::unit_price(&source, places).map_err(|e| line::refused(i, e))?;
         let raw_code = optional_text(&source, "tax_code", 50)?;
         let supplied_rate = crate::tax::parse_optional_rate(&source)?;
         let preserve = preserved.take(i, raw_code.as_deref(), supplied_rate);

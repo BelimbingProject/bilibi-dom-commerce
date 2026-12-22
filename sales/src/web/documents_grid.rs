@@ -1,5 +1,8 @@
 //! Worksheet rendering and `save_grid_lines` handling for draft quotations and sales orders.
-use super::{contract_error_message, documents::DocState, format_money, format_quantity, render};
+use super::{
+    contract_error_message, documents::DocState, format_money, format_price, format_quantity,
+    render,
+};
 use crate::{contributions::PAGES, prepare::text, Record};
 use bilibi_agent_api::page::Call;
 use bilibi_database::{Db, Error, Result};
@@ -9,7 +12,9 @@ use bilibi_ui::{
     Badge, BadgeKind, Cluster, FlexColumn, FlexRow, FlexTable, Html, StatusKind, Worksheet,
     WorksheetColumn, WorksheetRow, WorksheetSummaryRow,
 };
+use rust_decimal::Decimal;
 use serde_json::{json, Value};
+use std::{collections::BTreeMap, str::FromStr};
 
 const META_PRODUCT_ID: &str = "product_id";
 const META_PRODUCT_DESCRIPTION: &str = "product_description";
@@ -51,36 +56,45 @@ pub(super) fn render_lines_worksheet(
         .and_then(|codes| codes.first())
         .map(|tc| tc.code.as_str())
         .unwrap_or("NONE");
+    // Saved amounts carry the currency's places.
+    let places = Decimal::from_str(text(&record.facts, "subtotal"))
+        .ok()
+        .and_then(|subtotal| u8::try_from(subtotal.scale()).ok())
+        .unwrap_or(2);
     let columns = vec![
         WorksheetColumn::text("description", "Description")
             .width("min-w-56")
             .placeholder("Type item or paste rows from Excel…")
             .multiline(),
+        // Minimum widths, so a phone scrolls the grid instead of cutting cells off.
         WorksheetColumn::number("quantity", "Qty")
-            .width("w-24")
+            .width("w-24 min-w-24")
             .default_value("1"),
         WorksheetColumn::text("unit", "Unit")
-            .width("w-24")
+            .width("w-24 min-w-24")
             .placeholder("unit")
             .default_value("unit"),
         WorksheetColumn::number("unit_price", "Unit price")
-            .width("w-28")
-            .default_value("0.00"),
+            .width("w-28 min-w-28")
+            .default_value("0.00")
+            .decimals(4),
         WorksheetColumn::text("tax_code", "Tax code")
-            .width("w-24")
+            .width("w-24 min-w-24")
             .placeholder(tax_placeholder)
             .default_value("NONE"),
         WorksheetColumn::number("tax_rate", "Tax %")
-            .width("w-20")
+            .width("w-24 min-w-24")
             .default_value("0"),
-        WorksheetColumn::computed("tax_total", "Tax", "quantity * unit_price * tax_rate / 100")
-            .width("w-24"),
-        WorksheetColumn::computed(
-            "total",
-            "Total",
-            "quantity * unit_price * (1 + tax_rate / 100)",
-        )
-        .width("w-28"),
+        // Tax is worked out from the rounded amount, as the save does.
+        WorksheetColumn::computed("subtotal", "Amount", "quantity * unit_price")
+            .width("w-24")
+            .decimals(places),
+        WorksheetColumn::computed("tax_total", "Tax", "subtotal * tax_rate / 100")
+            .width("w-24")
+            .decimals(places),
+        WorksheetColumn::computed("total", "Total", "subtotal + tax_total")
+            .width("w-28")
+            .decimals(places),
     ];
     let rows = lines
         .iter()
@@ -93,6 +107,7 @@ pub(super) fn render_lines_worksheet(
                 .cell("unit_price", text(l, "unit_price"))
                 .cell("tax_code", text(l, "tax_code"))
                 .cell("tax_rate", text(l, "tax_rate"))
+                .cell("subtotal", text(l, "subtotal"))
                 .cell("tax_total", text(l, "tax_total"))
                 .cell("total", text(l, "total"));
             if let Some(pid) = l["product_id"].as_i64().filter(|id| *id > 0) {
@@ -108,7 +123,7 @@ pub(super) fn render_lines_worksheet(
             "subtotal",
             "Subtotal",
             text(&record.facts, "subtotal"),
-            "quantity * unit_price",
+            "subtotal",
         ),
         WorksheetSummaryRow::new(
             "tax_total",
@@ -171,7 +186,11 @@ pub(super) fn render_lines_table(kind: &str, lines: &[Value]) -> Result<Html> {
                     let raw = text(l, k);
                     let formatted;
                     let shown = match *k {
-                        "unit_price" | "total" | "tax_total" => {
+                        "unit_price" => {
+                            formatted = format_price(raw);
+                            formatted.as_str()
+                        }
+                        "total" | "tax_total" => {
                             formatted = format_money(raw);
                             formatted.as_str()
                         }
@@ -282,7 +301,34 @@ fn parse_grid_lines(raw_rows: &str, has_catalog: bool) -> Result<Vec<Value>> {
         .collect())
 }
 
+/// Says which line each refused value is on.
+fn refused_message(fields: &BTreeMap<String, Vec<String>>) -> String {
+    fields
+        .iter()
+        .flat_map(|(key, messages)| {
+            let line = key
+                .strip_prefix("lines.")
+                .and_then(|rest| rest.split_once('.'))
+                .and_then(|(index, _)| index.parse::<usize>().ok());
+            messages.iter().map(move |message| match line {
+                Some(index) => format!("Line {}: {message}", index + 1),
+                None => message.clone(),
+            })
+        })
+        .collect::<Vec<_>>()
+        .join(" ")
+}
+
 impl DocState {
+    /// The refused lines stay in the grid as typed, so the wrong value can be
+    /// corrected. Any later save of the document replaces them.
+    pub(super) fn grid_lines(&self, record: &Record) -> Option<&Vec<Value>> {
+        self.refused_lines
+            .as_ref()
+            .filter(|(revision, _)| *revision == record.revision && record.status == "draft")
+            .map(|(_, lines)| lines)
+    }
+
     pub(super) async fn save_grid_lines(
         &mut self,
         db: &mut Db,
@@ -313,21 +359,18 @@ impl DocState {
             "company_id": record.company_id,
             "id": record.id,
             "revision": record.revision,
-            "lines": lines,
+            "lines": &lines,
         });
         match self.contracts.submit(db, &call, input).await {
             Ok(_) => {
                 self.flash = None;
                 self.line_errors.clear();
+                self.refused_lines = None;
             }
             Err(bilibi_agent_api::Error::InvalidInput(fields)) => {
-                let details = fields
-                    .values()
-                    .flatten()
-                    .cloned()
-                    .collect::<Vec<_>>()
-                    .join(" ");
+                let details = refused_message(&fields);
                 self.line_errors = fields;
+                self.refused_lines = Some((record.revision, lines));
                 let msg = if details.is_empty() {
                     "Some line values could not be saved. Check the grid values.".into()
                 } else {

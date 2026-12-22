@@ -27,6 +27,7 @@ mod quotation_mail_security;
 mod quotation_port;
 mod quotation_print_email;
 mod reads;
+mod unit_price;
 mod worksheet_grid;
 
 bilibi_walkthrough_fixture::walkthrough_vocabulary!();
@@ -980,6 +981,7 @@ pub async fn run(url: &str) -> Result<()> {
         &admin, &manager, &outsider,
     )
     .await?;
+    unit_price::run(db, &services, &plans, &checking, &manager).await?;
     chaining::run(db, &registry, &plans, &checking, &manager, &outsider).await?;
 
     println!("ALL WALKTHROUGH CHECKS PASSED");
