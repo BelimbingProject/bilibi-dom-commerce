@@ -99,6 +99,10 @@ pub(super) struct DocState {
     pub(super) customer_picker: Html,
     pub(super) customer_display: Html,
     pub(super) directory: Arc<bilibi_principal_directory::PrincipalDirectory>,
+    pub(super) invoice_allowed: bool,
+    pub(super) invoice_draft: bool,
+    pub(super) invoice_document_id: Option<i64>,
+    pub(super) invoice_notice: String,
     pub(super) contact_picker: Html,
     pub(super) contact_detail_html: Html,
     pub(super) contact_query: String,
@@ -196,6 +200,10 @@ impl DocState {
             customer_picker: Html::EMPTY,
             customer_display: Html::EMPTY,
             directory: p.directory.clone(),
+            invoice_allowed: false,
+            invoice_draft: false,
+            invoice_document_id: None,
+            invoice_notice: String::new(),
             contact_picker: Html::EMPTY,
             contact_detail_html: Html::EMPTY,
             contact_query: String::new(),
@@ -484,6 +492,28 @@ impl DocState {
                         self.customer_names.entry(party.code).or_insert(party.name);
                     }
                 }
+            }
+            if matches!(record.kind.as_str(), "quotation" | "order") {
+                let c = db.get().await?;
+                self.invoice_allowed = crate::invoice::allowed(&**c, s, record.company_id)
+                    .await
+                    .map_err(|_| Error::Internal)?;
+                let (draft, document, failure) =
+                    crate::invoice::link(&**c, s.tenant(), record.company_id, record.id)
+                        .await
+                        .map_err(|_| Error::Internal)?;
+                self.invoice_draft = draft;
+                self.invoice_document_id = document;
+                self.invoice_notice = if document.is_none() && !failure.is_empty() {
+                    crate::invoice::failure_message(&failure).to_owned()
+                } else {
+                    String::new()
+                };
+            } else {
+                self.invoice_allowed = false;
+                self.invoice_draft = false;
+                self.invoice_document_id = None;
+                self.invoice_notice.clear();
             }
             self.record = Some(record);
             self.history = self.sales.history(db, s, company, id).await?;

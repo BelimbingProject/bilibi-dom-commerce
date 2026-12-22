@@ -519,6 +519,9 @@ pub(super) fn render_view(state: &DocState) -> Result<Html> {
                     ..Button::default()
                 })?);
             }
+            header_actions.push(&super::documents_facts::render_invoice_header_action(
+                state, record,
+            )?);
             header_actions.push(&render(&Button {
                 id: "commerce-preview",
                 event: "open_preview",
@@ -599,6 +602,8 @@ pub(super) fn render_view(state: &DocState) -> Result<Html> {
             .map(|r| format!("/commerce/delivery-orders?order_number={}", r.code))
             .unwrap_or_default(),
         return_link,
+        invoice_notice: state.invoice_notice.clone(),
+        invoice_pending: state.invoice_draft && state.invoice_document_id.is_none(),
         source_loaded: state.source.is_some(),
         record_id: state.id.map(|id| id.to_string()).unwrap_or_default(),
         is_detail: state.id.is_some(),
@@ -725,6 +730,8 @@ struct View<'a> {
     record_id: String,
     delivery_link: String,
     return_link: String,
+    invoice_notice: String,
+    invoice_pending: bool,
     source_loaded: bool,
     is_detail: bool,
     manage: bool,

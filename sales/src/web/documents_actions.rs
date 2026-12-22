@@ -560,45 +560,8 @@ impl DocState {
                 self.line_errors.clear();
             }
             "pick_draft_line_product" => {
-                let Some(record) = &self.record else {
-                    return Ok(());
-                };
-                let id_str = text(v, "record")
-                    .strip_prefix("product:")
-                    .ok_or(Error::Invalid)?;
-                let c = db.get().await?;
-                self.records
-                    .check(&**c, scope, "product", id_str)
-                    .await?
-                    .map_err(|_| Error::Forbidden)?;
-                let id = id_str.parse::<i64>().map_err(|_| Error::Invalid)?;
-                self.line_form
-                    .insert("product".into(), format!("product:{id}"));
-                let qty = self
-                    .line_form
-                    .get("quantity")
-                    .and_then(|s| Decimal::from_str(s.trim()).ok())
-                    .filter(|d| *d > Decimal::ZERO)
-                    .unwrap_or(Decimal::ONE);
-                let (name, unit, price) = self
-                    .resolve_product_defaults(
-                        db,
-                        scope,
-                        record.company_id,
-                        id,
-                        text(&record.facts, "customer_kind"),
-                        text(&record.facts, "customer_code"),
-                        text(&record.facts, "currency_code"),
-                        text(&record.facts, "price_on"),
-                        qty,
-                    )
+                self.pick_draft_line_product(db, scope, text(v, "record"))
                     .await?;
-                self.line_form.insert("description".into(), name);
-                self.line_form.insert("unit".into(), unit);
-                if let Some(p) = price {
-                    self.line_form.insert("unit_price".into(), p);
-                    self.line_errors.remove("unit_price");
-                }
             }
             "clear_draft_line_product" => {
                 self.line_form.remove("product");
@@ -725,6 +688,32 @@ impl DocState {
                         self.editing_line = None;
                     }
                     Err(e) => self.flash = Some((StatusKind::Error, contract_error_message(&e))),
+                }
+            }
+            "create_invoice" => {
+                if let Some(record) = self.record.clone().filter(|record| record.company_id > 0) {
+                    let input = json!({
+                        "company_id": record.company_id,
+                        "id": record.id,
+                        "revision": record.revision,
+                        "kind": self.kind,
+                    });
+                    let call = Call {
+                        scope,
+                        credential,
+                        service: PAGES,
+                        event: "create_invoice",
+                        contract: crate::invoice::OPERATION,
+                    };
+                    match self.contracts.submit(db, &call, input).await {
+                        Ok(_) => {
+                            self.flash =
+                                Some((StatusKind::Success, "Draft invoice requested.".into()));
+                        }
+                        Err(e) => {
+                            self.flash = Some((StatusKind::Error, contract_error_message(&e)));
+                        }
+                    }
                 }
             }
             "quotation_transition"

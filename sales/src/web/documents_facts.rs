@@ -664,3 +664,33 @@ pub(super) fn render_shipping_facts(state: &DocState, record: &Record) -> Result
         items,
     })
 }
+
+pub(super) fn render_invoice_header_action(state: &DocState, record: &Record) -> Result<Html> {
+    if let Some(invoice_id) = state.invoice_document_id {
+        let href = format!("/finance/receivables/invoices/{invoice_id}");
+        return render(&ActionLink {
+            id: "source-invoice",
+            icon: "",
+            title: "Open draft invoice in Finance",
+            href: &href,
+            method: "",
+            body: Html::text("Open invoice"),
+        });
+    }
+    if state.manage
+        && state.invoice_allowed
+        && !state.invoice_draft
+        && matches!(state.kind, "quotation" | "order")
+        && !matches!(record.status.as_str(), "rejected" | "expired" | "cancelled")
+    {
+        return render(&Button {
+            id: "create-invoice",
+            button_type: "button",
+            event: "create_invoice",
+            working: "Creating…",
+            body: Html::text("Create draft invoice"),
+            ..Button::default()
+        });
+    }
+    Ok(Html::EMPTY)
+}

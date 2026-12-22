@@ -355,6 +355,52 @@ impl DocState {
         Ok(())
     }
 
+    pub(super) async fn pick_draft_line_product(
+        &mut self,
+        db: &mut Db,
+        scope: &Scope,
+        raw: &str,
+    ) -> Result<()> {
+        let Some(record) = &self.record else {
+            return Ok(());
+        };
+        let id_str = raw.strip_prefix("product:").ok_or(Error::Invalid)?;
+        let c = db.get().await?;
+        self.records
+            .check(&**c, scope, "product", id_str)
+            .await?
+            .map_err(|_| Error::Forbidden)?;
+        let id = id_str.parse::<i64>().map_err(|_| Error::Invalid)?;
+        self.line_form
+            .insert("product".into(), format!("product:{id}"));
+        let qty = self
+            .line_form
+            .get("quantity")
+            .and_then(|s| Decimal::from_str(s.trim()).ok())
+            .filter(|d| *d > Decimal::ZERO)
+            .unwrap_or(Decimal::ONE);
+        let (name, unit, price) = self
+            .resolve_product_defaults(
+                db,
+                scope,
+                record.company_id,
+                id,
+                text(&record.facts, "customer_kind"),
+                text(&record.facts, "customer_code"),
+                text(&record.facts, "currency_code"),
+                text(&record.facts, "price_on"),
+                qty,
+            )
+            .await?;
+        self.line_form.insert("description".into(), name);
+        self.line_form.insert("unit".into(), unit);
+        if let Some(p) = price {
+            self.line_form.insert("unit_price".into(), p);
+            self.line_errors.remove("unit_price");
+        }
+        Ok(())
+    }
+
     pub(super) async fn fill_product_lines(&mut self, db: &mut Db, scope: &Scope) -> Result<()> {
         if self.editing && matches!(self.kind, "quotation" | "order") {
             let Some(company) = self.writing_company(scope) else {

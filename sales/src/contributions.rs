@@ -63,6 +63,8 @@ inventory::submit! {
             ("commerce-sales-004-com-exp-1", include_str!("../migrations/004-com-exp-1.sql")),
             ("commerce-sales-005-packing-deliveries", include_str!("../migrations/005-packing-deliveries.sql")),
             ("commerce-sales-006-quotation-mail", include_str!("../migrations/006-quotation-mail.sql")),
+            ("commerce-sales-007-invoice-link", include_str!("../migrations/007-invoice-link.sql")),
+            ("commerce-sales-008-invoice-failure", include_str!("../migrations/008-invoice-failure.sql")),
         ],
         services: &[
             Service {
@@ -277,6 +279,7 @@ inventory::submit! {
                 ("create_order", "commerce.sales.counter_sale.post"),
                 ("confirm_action", "commerce.sales.counter_sale.post"),
                 ("confirm_action", "commerce.sales.order.transition"),
+                ("create_invoice", "commerce.sales.document.invoice"),
                 ("save_incoterm", "commerce.sales.incoterm.save"),
                 ("save_incoterm_field", "commerce.sales.incoterm.save"),
                 ("toggle_incoterm", "commerce.sales.incoterm.set_active"),
