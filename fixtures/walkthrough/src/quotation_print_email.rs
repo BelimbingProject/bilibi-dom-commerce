@@ -175,7 +175,7 @@ pub(crate) async fn run(
                     "description": "Precision Valve Assembly",
                     "quantity": "3",
                     "unit": "pcs",
-                    "unit_price": "120.00",
+                    "unit_price": "1200.00",
                     "tax_code": "SV",
                     "tax_rate": "6"
                 }
@@ -198,6 +198,32 @@ pub(crate) async fn run(
             pdf.filename,
             pdf.bytes.len()
         ),
+    )?;
+
+    // Amounts carry thousands groups and the currency's decimals.
+    let printed = std::process::Command::new("pdftotext")
+        .args(["-", "-"])
+        .stdin(std::process::Stdio::piped())
+        .stdout(std::process::Stdio::piped())
+        .spawn()
+        .and_then(|mut child| {
+            std::io::Write::write_all(
+                &mut child.stdin.take().expect("pdftotext reads stdin"),
+                &pdf.bytes,
+            )?;
+            child.wait_with_output()
+        })
+        .map_err(|_| Error::Internal)?;
+    // A narrow column wraps, so the text is read as words.
+    let printed = String::from_utf8_lossy(&printed.stdout)
+        .split_whitespace()
+        .collect::<Vec<_>>()
+        .join(" ");
+    check(
+        ["1,200.00", "MYR 3,600.00", "MYR 216.00", "MYR 3,816.00"]
+            .iter()
+            .all(|amount| printed.contains(amount)),
+        "quotation PDF prints its amounts with thousands groups and two decimals",
     )?;
 
     // Unauthorized caller is refused on the PDF download route.
@@ -372,7 +398,7 @@ pub(crate) async fn run(
             && parsed
                 .text
                 .as_deref()
-                .is_some_and(|t| t.contains("Buyer Contact") && t.contains("381.60"))
+                .is_some_and(|t| t.contains("Buyer Contact") && t.contains("3816.00"))
             && pdf_part.is_some_and(|p| p.bytes.starts_with(b"%PDF-")),
         "delivered quotation .eml has expected recipient, subject, body, and PDF attachment",
     )?;

@@ -107,6 +107,7 @@ pub(super) fn render_view(state: &DocState) -> Result<Html> {
                     record,
                     state.grid_lines(record).unwrap_or(lines),
                     tc,
+                    state.places,
                 )?;
                 lines_card_actions = super::documents_grid::render_tax_codes_strip(tc)?;
             } else {

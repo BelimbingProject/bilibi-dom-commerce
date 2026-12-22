@@ -55,6 +55,7 @@ const fn money(
         PrintValue::Money {
             amount,
             currency: CURRENCY,
+            places: 2,
         },
     )
 }

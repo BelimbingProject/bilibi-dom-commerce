@@ -86,6 +86,8 @@ pub(super) struct DocState {
     pub(super) dropped: Option<String>,
     pub(super) contracts: Arc<PageContracts>,
     pub(super) currency_choices: Vec<Choice>,
+    /// Decimal places of the open document's currency.
+    pub(super) places: u32,
     pub(super) incoterm_choices: Vec<Choice>,
     pub(super) payment_term_choices: Vec<Choice>,
     pub(super) incoterms: Vec<Incoterm>,
@@ -216,6 +218,7 @@ impl DocState {
             contact_detail_html: Html::EMPTY,
             contact_query: String::new(),
             currency_choices: Vec::new(),
+            places: 0,
             incoterm_choices: Vec::new(),
             payment_term_choices: Vec::new(),
             incoterms: Vec::new(),
@@ -437,6 +440,12 @@ impl DocState {
         if let Some(id) = self.id {
             let company = company.ok_or(Error::NotFound)?;
             let record = self.sales.get(db, s, company, self.kind, id).await?;
+            let c = db.get().await?;
+            self.places = self
+                .currencies
+                .get(&**c, s, text(&record.facts, "currency_code"))
+                .await?
+                .map_or(0, |currency| currency.minor_units);
             self.fully_delivered = self.kind == "order"
                 && record.status == "confirmed"
                 && record.facts["lines"].as_array().is_some_and(|lines| {
