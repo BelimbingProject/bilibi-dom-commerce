@@ -278,56 +278,6 @@ impl DocState {
         Ok(())
     }
 
-    pub(super) async fn draft_line_picker(&mut self, db: &mut Db, scope: &Scope) -> Result<()> {
-        self.line_picker = Html::EMPTY;
-        if self.editing_line.is_none() || self.record.is_none() {
-            return Ok(());
-        }
-        let query = self
-            .line_form
-            .get("product_search")
-            .cloned()
-            .unwrap_or_default();
-        let chosen = self.line_form.get("product").cloned();
-        let mut selected = None;
-        if let Some(value) = chosen.as_deref() {
-            if let Some(id) = value
-                .strip_prefix("product:")
-                .and_then(|id| id.parse::<i64>().ok())
-                .filter(|id| *id > 0)
-            {
-                let resolved = self
-                    .records
-                    .resolve(
-                        db,
-                        scope,
-                        &[bilibi_records::Reference::new("product", id.to_string())],
-                    )
-                    .await?;
-                if let Some(record) = resolved.first() {
-                    selected = Some((value, record.pill("draft-line-product-chosen", self.framed)));
-                }
-            }
-        }
-        let hits = if selected.is_none() && !query.is_empty() {
-            self.records.search(db, scope, &["product"], &query).await?
-        } else {
-            vec![]
-        };
-        self.line_picker = render(&RecordPicker::new(
-            "draft-line-product",
-            "line",
-            "product",
-            "Product (optional)",
-            &query,
-            &self.records.picker_hits(&hits),
-            selected,
-            ("pick_draft_line_product", "clear_draft_line_product"),
-            vec![],
-        ))?;
-        Ok(())
-    }
-
     pub(super) async fn contact_picker_load(&mut self, db: &mut Db, scope: &Scope) -> Result<()> {
         self.contact_picker = Html::EMPTY;
         if !self.editing || self.kind != "quotation" || self.writing_company(scope).is_none() {

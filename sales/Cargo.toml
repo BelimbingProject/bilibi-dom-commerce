@@ -19,6 +19,7 @@ bilibi-person.workspace = true
 bilibi-settings.workspace = true
 bilibi-templates.workspace = true
 bilibi-party-ids.workspace = true
+bilibi-principal-directory.workspace = true
 bilibi-ports.workspace = true
 bilibi-authz.workspace = true
 bilibi-company.workspace = true

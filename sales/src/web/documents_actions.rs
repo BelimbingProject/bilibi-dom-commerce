@@ -2,7 +2,7 @@
 use super::{
     contract_error_message, custom_ui, documents::DocState, path_for_kind, posted, review_refusal,
 };
-use crate::{contributions::PAGES, custom, prepare::text, MANAGE};
+use crate::{contributions::PAGES, custom, prepare::text};
 use bilibi_agent_api::page::Call;
 use bilibi_custom_fields::Kind;
 use bilibi_database::{Db, Error, Result};
@@ -22,8 +22,9 @@ impl DocState {
         let mut shipping_patch = serde_json::Map::new();
         for (k, val) in &self.form {
             if k == "company_id"
+                || k == "customer"
                 || k == "contact"
-                || k == "contact_search"
+                || k.ends_with("_search")
                 || k.starts_with("line_")
                 || k.starts_with("cf_")
                 || val.is_empty()
@@ -134,7 +135,8 @@ impl DocState {
             .form
             .iter()
             .filter(|(k, _)| {
-                *k == "contact"
+                *k == "customer"
+                    || *k == "contact"
                     || (k.starts_with("line_") && k.ends_with("_product"))
                     || self
                         .custom_defs
@@ -183,7 +185,7 @@ impl DocState {
                 Ok(true)
             }
             Err(bilibi_agent_api::Error::InvalidInput(fields)) => {
-                self.errors = fields;
+                self.errors = super::documents_pickers::place_errors(fields);
                 self.flash = Some((
                     StatusKind::Error,
                     "The record was not saved. Check the fields below.".into(),
@@ -215,68 +217,8 @@ impl DocState {
             return Ok(());
         }
         if event.starts_with("pick_product_") || event.starts_with("clear_product_") {
-            let Some(company) = self.writing_company(scope) else {
-                return Ok(());
-            };
-            let c = db.get().await?;
-            crate::companies::holds(&**c, scope, company, MANAGE).await?;
-            let index = event
-                .rsplit('_')
-                .next()
-                .and_then(|s| s.parse::<usize>().ok())
-                .filter(|i| *i < self.line_count)
-                .ok_or(Error::Invalid)?;
-            let key = format!("line_{index}_product");
-            if event.starts_with("pick_") {
-                let id_str = text(v, "record")
-                    .strip_prefix("product:")
-                    .ok_or(Error::Invalid)?;
-                let c = db.get().await?;
-                self.records
-                    .check(&**c, scope, "product", id_str)
-                    .await?
-                    .map_err(|_| Error::Forbidden)?;
-                let id = id_str.parse::<i64>().map_err(|_| Error::Invalid)?;
-                self.form.insert(key, format!("product:{id}"));
-                let qty = self
-                    .form
-                    .get(&format!("line_{index}_quantity"))
-                    .and_then(|s| Decimal::from_str(s.trim()).ok())
-                    .filter(|d| *d > Decimal::ZERO)
-                    .unwrap_or(Decimal::ONE);
-                let (name, unit, price) = self
-                    .resolve_product_defaults(
-                        db,
-                        scope,
-                        company,
-                        id,
-                        self.form.get("customer_kind").map_or("", String::as_str),
-                        self.form.get("customer_code").map_or("", String::as_str),
-                        self.form.get("currency_code").map_or("", String::as_str),
-                        self.form.get("price_on").map_or("", String::as_str),
-                        qty,
-                    )
-                    .await?;
-                self.form.insert(format!("line_{index}_description"), name);
-                self.form.insert(format!("line_{index}_unit"), unit);
-                if let Some(p) = price {
-                    self.form.insert(format!("line_{index}_unit_price"), p);
-                    self.errors.remove(&format!("line_{index}_unit_price"));
-                } else {
-                    self.form.remove(&format!("line_{index}_unit_price"));
-                    self.errors.insert(
-                        format!("line_{index}_unit_price"),
-                        vec!["No default price found. Choose currency and pricing date or enter a unit price.".into()],
-                    );
-                }
-            } else {
-                self.form.remove(&key);
-                self.form.remove(&format!("{key}_search"));
-                for fact in ["description", "unit", "unit_price"] {
-                    self.form.remove(&format!("line_{index}_{fact}"));
-                }
-                self.errors.remove(&format!("line_{index}_unit_price"));
-            }
+            self.handle_product_picker_event(db, scope, event, v)
+                .await?;
             return Ok(());
         }
 
@@ -334,11 +276,12 @@ impl DocState {
                 self.errors.clear();
                 self.line_errors.clear();
             }
-            "draft" => {
+            "draft" | "customer_lookup" => {
                 let prev_codes: Vec<Option<String>> = (0..self.line_count)
                     .map(|i| self.form.get(&format!("line_{i}_tax_code")).cloned())
                     .collect();
                 self.apply_posted_form(v);
+                self.apply_customer_choice(db, scope).await?;
                 if let Some(codes) = self.tax_codes.as_deref() {
                     for (i, prev) in prev_codes.iter().enumerate() {
                         let next = self.form.get(&format!("line_{i}_tax_code")).cloned();
@@ -352,6 +295,16 @@ impl DocState {
                     }
                 }
                 self.errors.clear();
+            }
+            "pick_customer" => {
+                self.pick_customer_event(db, scope, credential, text(v, "record"))
+                    .await?;
+            }
+            "clear_customer" => {
+                self.form.remove("customer");
+                self.form.insert("customer_search".into(), String::new());
+                self.form.remove("customer_kind");
+                self.form.remove("customer_code");
             }
             "pick_contact" => {
                 let id_str = text(v, "record")
@@ -404,6 +357,8 @@ impl DocState {
             }
             "create_quotation" | "create_order" | "create_delivery" | "create_return" => {
                 self.apply_posted_form(v);
+                self.apply_customer_choice(db, scope).await?;
+                self.fill_product_lines(db, scope).await?;
                 if matches!(self.kind, "delivery" | "return") && text(v, "intent") == "load_order" {
                     self.source = None;
                     self.source_requested = true;
@@ -560,6 +515,8 @@ impl DocState {
             "draft_line_change" => {
                 let prev_code = self.line_form.get("tax_code").cloned();
                 let keep_product = self.line_form.get("product").cloned();
+                let keep_unit = self.line_form.get("unit").cloned();
+                let keep_description = self.line_form.get("description").cloned();
                 self.line_form = v
                     .as_object()
                     .into_iter()
@@ -571,6 +528,24 @@ impl DocState {
                     .collect();
                 if let Some(p) = keep_product {
                     self.line_form.entry("product".into()).or_insert(p);
+                    if self
+                        .line_form
+                        .get("unit")
+                        .is_none_or(|value| value.is_empty())
+                    {
+                        if let Some(unit) = keep_unit {
+                            self.line_form.insert("unit".into(), unit);
+                        }
+                    }
+                    if self
+                        .line_form
+                        .get("description")
+                        .is_none_or(|value| value.is_empty())
+                    {
+                        if let Some(description) = keep_description {
+                            self.line_form.insert("description".into(), description);
+                        }
+                    }
                 }
                 if let Some(codes) = self.tax_codes.as_deref() {
                     let next_code = self.line_form.get("tax_code").cloned();
@@ -703,7 +678,7 @@ impl DocState {
                         self.line_errors.clear();
                     }
                     Err(bilibi_agent_api::Error::InvalidInput(fields)) => {
-                        self.line_errors = fields;
+                        self.line_errors = super::documents_pickers::place_line_errors(fields);
                         self.flash = Some((
                             StatusKind::Error,
                             "The line was not saved. Check the fields below.".into(),

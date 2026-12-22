@@ -1,6 +1,0 @@
-{% import "components.html" as ui %}
-{% call ui::card(id="commerce-history",title="Status history") %}
-{% call ui::facts() %}{% for row in rows %}
-{% call ui::fact(title="Status change") %}{{ row.at }} · {% if !row.from.is_empty() %}{{ row.from }} → {% endif %}{{ row.to }} · Account {{ row.user }}{% if !row.impersonator.is_empty() %} · Impersonated by {{ row.impersonator }}{% endif %}{% if !row.reason.is_empty() %} · {{ row.reason }}{% endif %}{% endcall %}
-{% endfor %}{% endcall %}
-{% endcall %}

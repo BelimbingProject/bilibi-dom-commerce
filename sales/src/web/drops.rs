@@ -105,6 +105,8 @@ impl State {
         self.open_new();
         self.form.insert("customer_kind".into(), "company".into());
         self.form.insert("customer_code".into(), identity.code);
+        self.form
+            .insert("customer".into(), format!("company:{}", company.get()));
         Ok(())
     }
 }

@@ -24,7 +24,9 @@ mod documents_actions;
 mod documents_email;
 mod documents_facts;
 mod documents_grid;
+mod documents_history;
 mod documents_inline;
+mod documents_pickers;
 mod documents_view;
 mod drops;
 mod pricing;
@@ -101,6 +103,7 @@ pub(crate) struct Pages {
     pub(super) display: Arc<DisplayPolicy>,
     pub(super) locales: Arc<bilibi_locale::Locales>,
     pub(super) panels: Vec<RecordPanel>,
+    pub(super) directory: Arc<bilibi_principal_directory::PrincipalDirectory>,
 }
 
 impl Pages {
@@ -116,6 +119,7 @@ impl Pages {
         records: Arc<bilibi_records::Records>,
         parties: Arc<bilibi_tenancy::PartyProofs>,
         custom_fields: Arc<CustomFields>,
+        directory: Arc<bilibi_principal_directory::PrincipalDirectory>,
     ) -> Self {
         Self {
             sales,
@@ -129,6 +133,7 @@ impl Pages {
             display,
             locales,
             panels: Vec::new(),
+            directory,
         }
     }
 
