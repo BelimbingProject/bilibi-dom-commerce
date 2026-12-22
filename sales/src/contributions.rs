@@ -46,6 +46,7 @@ inventory::submit! {
             "base/queue",
             "base/records",
             "base/party_ids",
+            "base/principal_directory",
             "base/ports",
             "base/tenancy",
             "base/ui",
@@ -62,6 +63,8 @@ inventory::submit! {
             ("commerce-sales-004-com-exp-1", include_str!("../migrations/004-com-exp-1.sql")),
             ("commerce-sales-005-packing-deliveries", include_str!("../migrations/005-packing-deliveries.sql")),
             ("commerce-sales-006-quotation-mail", include_str!("../migrations/006-quotation-mail.sql")),
+            ("commerce-sales-007-invoice-link", include_str!("../migrations/007-invoice-link.sql")),
+            ("commerce-sales-008-invoice-failure", include_str!("../migrations/008-invoice-failure.sql")),
         ],
         services: &[
             Service {
@@ -165,8 +168,16 @@ inventory::submit! {
                                 services.get(bilibi_records::SERVICE)?,
                                 services.get("base/tenancy.parties")?,
                                 services.get(bilibi_custom_fields::SERVICE)?,
+                                services.get("base/principal_directory.directory")?,
                             )
-                            .with_panels(crate::web::record_panels()?),
+                            .with_panels(crate::web::record_panels()?)
+                            .with_notifications(
+                                services
+                                    .get::<bilibi_database::Notifications>(
+                                        bilibi_database::NOTIFICATIONS,
+                                    )
+                                    .ok(),
+                            ),
                         ),
                     )))
                 },
@@ -198,6 +209,7 @@ inventory::submit! {
                 C::tenant(VIEW),
                 C::tenant(MANAGE),
                 C::tenant(CONFIRM),
+                C::tenant(crate::SETTINGS_MANAGE),
                 C::tenant(crate::follow_up::MANAGE),
                 C::tenant(crate::quotation_mail_worker::MAIL_FAIL),
             ],
@@ -207,7 +219,13 @@ inventory::submit! {
                     name: "Tenant Owner",
                     description: "Contributed system role; reconciled explicitly",
                     grant_all: false,
-                    capabilities: &[VIEW, MANAGE, CONFIRM, crate::follow_up::MANAGE],
+                    capabilities: &[
+                        VIEW,
+                        MANAGE,
+                        CONFIRM,
+                        crate::SETTINGS_MANAGE,
+                        crate::follow_up::MANAGE,
+                    ],
                 },
                 RoleDefinition::staff(&[VIEW, MANAGE, CONFIRM, crate::follow_up::MANAGE]),
             ],
@@ -253,6 +271,7 @@ inventory::submit! {
                 ("save_draft_line", "commerce.sales.quotation.update"),
                 ("remove_line", "commerce.sales.quotation.update"),
                 ("save_quotation_field", "commerce.sales.quotation.update"),
+                ("pick_customer", "commerce.sales.quotation.update"),
                 ("pick_quotation_contact", "commerce.sales.quotation.update"),
                 ("clear_quotation_contact", "commerce.sales.quotation.update"),
                 ("save_quotation_custom", "commerce.sales.quotation.update"),
@@ -265,6 +284,7 @@ inventory::submit! {
                 ("save_draft_line", "commerce.sales.order.update"),
                 ("remove_line", "commerce.sales.order.update"),
                 ("save_order_field", "commerce.sales.order.update"),
+                ("pick_customer", "commerce.sales.order.update"),
                 ("save_order_custom", "commerce.sales.order.update"),
                 ("pick_order_custom_ref", "commerce.sales.order.update"),
                 ("clear_order_custom_ref", "commerce.sales.order.update"),
@@ -273,6 +293,7 @@ inventory::submit! {
                 ("create_order", "commerce.sales.counter_sale.post"),
                 ("confirm_action", "commerce.sales.counter_sale.post"),
                 ("confirm_action", "commerce.sales.order.transition"),
+                ("create_invoice", "commerce.sales.document.invoice"),
                 ("save_incoterm", "commerce.sales.incoterm.save"),
                 ("save_incoterm_field", "commerce.sales.incoterm.save"),
                 ("toggle_incoterm", "commerce.sales.incoterm.set_active"),

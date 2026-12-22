@@ -11,6 +11,7 @@ mod delivery_layout;
 mod duplicate;
 mod follow_up;
 mod handoff;
+mod invoice;
 mod issuing;
 mod line_patch;
 mod operations;
@@ -44,6 +45,7 @@ pub const SERVICE: &str = "commerce/sales.sales";
 pub const VIEW: &str = "commerce.sales.view";
 pub const MANAGE: &str = "commerce.sales.manage";
 pub const CONFIRM: &str = "commerce.sales.confirm";
+pub const SETTINGS_MANAGE: &str = "commerce.sales.settings.manage";
 
 /// A stored document. Facts contain exact decimal strings. Confirmed document
 /// facts and lines are immutable; revision fences every update and status transition.

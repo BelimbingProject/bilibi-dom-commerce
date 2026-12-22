@@ -19,6 +19,7 @@ bilibi-person.workspace = true
 bilibi-settings.workspace = true
 bilibi-templates.workspace = true
 bilibi-party-ids.workspace = true
+bilibi-principal-directory.workspace = true
 bilibi-ports.workspace = true
 bilibi-authz.workspace = true
 bilibi-company.workspace = true
@@ -41,6 +42,7 @@ jiff = "0.2.38"
 rust_decimal.workspace = true
 serde.workspace = true
 serde_json.workspace = true
+tokio.workspace = true
 tokio-postgres.workspace = true
 
 [dev-dependencies]

@@ -12,10 +12,14 @@ fn tax_code_choices(codes: &[bilibi_ports::TaxCode], current: &str) -> Vec<Choic
         options.push(Choice::new("NONE (0%)", "NONE"));
     }
     for tc in codes {
-        options.push(Choice::new(
-            format!("{} — {} ({}%)", tc.code, tc.name, tc.rate.normalize()),
-            &tc.code,
-        ));
+        let rate = tc.rate.normalize();
+        let pct = format!("{rate}%");
+        let label = if tc.name.contains(&pct) {
+            format!("{} — {}", tc.code, tc.name)
+        } else {
+            format!("{} — {} ({pct})", tc.code, tc.name)
+        };
+        options.push(Choice::new(label, &tc.code));
     }
     let trimmed = current.trim();
     if !trimmed.is_empty()
@@ -89,25 +93,11 @@ pub(super) fn create_fields(state: &DocState) -> Vec<Field> {
             form_field(state, "reason", "Return reason"),
         ];
     }
-    let mut customer_kind = form_field(state, "customer_kind", "Customer type")
-        .kind(InputKind::Select)
-        .options(vec![
-            Choice::new("Company", "company"),
-            Choice::new("Person", "person"),
-        ]);
-    let mut customer_code = form_field(state, "customer_code", "Customer code")
-        .hint("Use the code from Companies or Contacts.");
-    if state.kind == "quotation" {
-        customer_kind = customer_kind.required();
-        customer_code = customer_code.required();
-    }
     let mut fields = vec![
         company_field(state),
         form_field(state, "price_on", "Pricing date")
             .kind(InputKind::Date)
             .hint("Uses selling prices active on this date."),
-        customer_kind,
-        customer_code,
         form_field(state, "reference", "Reference"),
     ];
     if state.kind == "quotation" {
@@ -358,8 +348,8 @@ pub(super) fn render_detail_facts(state: &DocState, record: &Record) -> Result<H
             },
             Fact {
                 title: "Customer",
-                id: "customer_code",
-                value: Html::text(text(&record.facts, "customer_code")),
+                id: "customer",
+                value: state.customer_display.clone(),
             },
             Fact {
                 title: "Sales order number",
@@ -415,40 +405,6 @@ pub(super) fn render_detail_facts(state: &DocState, record: &Record) -> Result<H
             items: facts,
         });
     }
-
-    let ck_val = text(&record.facts, "customer_kind").to_owned();
-    let ck_field = {
-        let mut f = InlineField::new(
-            "doc-customer-kind",
-            "customer_kind",
-            "Edit customer type",
-            ck_val.clone(),
-        )
-        .version(record.revision)
-        .status(state.statuses.get("customer_kind"));
-        f.id_value = record.id.to_string();
-        f.save_event = save_event.into();
-        f.editable = editable_draft;
-        let editor = Field::named("customer_kind")
-            .id("doc-customer-kind-input")
-            .label("Customer type")
-            .kind(InputKind::Select)
-            .value(&ck_val)
-            .options(vec![
-                Choice::new("Company", "company"),
-                Choice::new("Person", "person"),
-            ])
-            .wrapper_class("mb-0");
-        render(&InlineChoice {
-            field: f,
-            display: Html::text(if ck_val == "person" {
-                "Person"
-            } else {
-                "Company"
-            }),
-            editor: render(&editor)?,
-        })?
-    };
 
     let curr_val = text(&record.facts, "currency_code").to_owned();
     let curr_field = {
@@ -564,22 +520,9 @@ pub(super) fn render_detail_facts(state: &DocState, record: &Record) -> Result<H
             value: Html::text(&format!("#{}", record.code)),
         },
         Fact {
-            title: "Customer type",
-            id: "customer_kind",
-            value: ck_field,
-        },
-        Fact {
-            title: "Customer code",
-            id: "customer_code",
-            value: render_inline_fact(
-                state,
-                record,
-                "customer_code",
-                "Customer code",
-                editable_draft,
-                false,
-                false,
-            )?,
+            title: "Customer",
+            id: "customer",
+            value: state.customer_display.clone(),
         },
         Fact {
             title: "Currency",
@@ -625,7 +568,7 @@ pub(super) fn render_detail_facts(state: &DocState, record: &Record) -> Result<H
     ];
     if state.kind == "quotation" {
         facts.insert(
-            4,
+            3,
             Fact {
                 title: "Contact",
                 id: "contact",
@@ -724,4 +667,59 @@ pub(super) fn render_shipping_facts(state: &DocState, record: &Record) -> Result
         id: "shipping-facts",
         items,
     })
+}
+
+pub(super) fn render_invoice_header_action(state: &DocState, record: &Record) -> Result<Html> {
+    if !state.invoice_receiver_mounted {
+        return Ok(Html::EMPTY);
+    }
+    if let Some(invoice_id) = state.invoice_document_id {
+        let href = format!("/finance/receivables/invoices/{invoice_id}");
+        return render(&Button {
+            id: "source-invoice",
+            href: &href,
+            body: Html::text("Open invoice"),
+            ..Button::default()
+        });
+    }
+    if state.manage
+        && state.invoice_allowed
+        && !state.invoice_draft
+        && matches!(state.kind, "quotation" | "order")
+        && !matches!(record.status.as_str(), "rejected" | "expired" | "cancelled")
+    {
+        return render(&Button {
+            id: "create-invoice",
+            button_type: "button",
+            event: "create_invoice",
+            working: "Creating…",
+            body: Html::text("Create draft invoice"),
+            ..Button::default()
+        });
+    }
+    Ok(Html::EMPTY)
+}
+
+pub(super) fn render_pdf_header_action(state: &DocState, record: &Record) -> Result<Html> {
+    match state.kind {
+        "quotation" => {
+            let href = format!("/commerce/quotations/{}/pdf", record.id);
+            render(&Button {
+                id: "quotation-print",
+                href: &href,
+                body: Html::text("Print / PDF"),
+                ..Button::default()
+            })
+        }
+        "delivery" => {
+            let href = format!("/commerce/delivery-orders/{}/pdf", record.id);
+            render(&Button {
+                id: "delivery-print",
+                href: &href,
+                body: Html::text("Download PDF"),
+                ..Button::default()
+            })
+        }
+        _ => Ok(Html::EMPTY),
+    }
 }

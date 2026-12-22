@@ -14,7 +14,6 @@ use super::{
 use crate::{prepare::text, MODULE};
 use askama::Template;
 use bilibi_database::Result;
-use bilibi_datetime::{Format, Precision};
 use bilibi_ui::*;
 use rust_decimal::Decimal;
 use std::str::FromStr;
@@ -131,36 +130,7 @@ pub(super) fn render_view(state: &DocState) -> Result<Html> {
                 ..Button::default()
             })?);
         }
-        if !state.history.is_empty() {
-            history = render(&History {
-                rows: state
-                    .history
-                    .iter()
-                    .map(|h| {
-                        let at = text(h, "at")
-                            .parse::<jiff::Timestamp>()
-                            .map(|at| {
-                                state
-                                    .display
-                                    .render(at, Format::DateTime, Precision::Second)
-                                    .text
-                            })
-                            .unwrap_or_default();
-                        HistoryRow {
-                            at,
-                            from: title_case(text(h, "from")),
-                            to: title_case(text(h, "to")),
-                            user: h["user_id"].to_string(),
-                            impersonator: h["impersonator_id"]
-                                .as_i64()
-                                .map(|i| i.to_string())
-                                .unwrap_or_default(),
-                            reason: text(h, "reason").into(),
-                        }
-                    })
-                    .collect(),
-            })?;
-        }
+        history = super::documents_history::render_history(state)?;
     } else {
         let rows = state
             .rows
@@ -549,6 +519,12 @@ pub(super) fn render_view(state: &DocState) -> Result<Html> {
                     ..Button::default()
                 })?);
             }
+            header_actions.push(&super::documents_facts::render_invoice_header_action(
+                state, record,
+            )?);
+            header_actions.push(&super::documents_facts::render_pdf_header_action(
+                state, record,
+            )?);
             header_actions.push(&render(&Button {
                 id: "commerce-preview",
                 event: "open_preview",
@@ -629,6 +605,10 @@ pub(super) fn render_view(state: &DocState) -> Result<Html> {
             .map(|r| format!("/commerce/delivery-orders?order_number={}", r.code))
             .unwrap_or_default(),
         return_link,
+        invoice_notice: state.invoice_notice.clone(),
+        invoice_pending: state.invoice_receiver_mounted
+            && state.invoice_draft
+            && state.invoice_document_id.is_none(),
         source_loaded: state.source.is_some(),
         record_id: state.id.map(|id| id.to_string()).unwrap_or_default(),
         is_detail: state.id.is_some(),
@@ -642,21 +622,36 @@ pub(super) fn render_view(state: &DocState) -> Result<Html> {
         },
         line_picker: state.line_picker.clone(),
         draft_line_fields: draft_line_fields(state),
-        line_errors: state.line_errors.values().flatten().cloned().collect(),
+        line_errors: state
+            .line_errors
+            .iter()
+            .filter(|(key, _)| !super::documents_pickers::shows_beside_field(key))
+            .flat_map(|(_, messages)| messages.clone())
+            .collect(),
         flash,
         fields: create_fields(state),
+        customer_picker: state.customer_picker.clone(),
         contact_picker: state.contact_picker.clone(),
-        currency: Combobox::new("form-currency_code", "form[currency_code]")
-            .label("Currency")
-            .options(state.currency_choices.clone())
-            .value(state.form.get("currency_code").cloned().unwrap_or_default())
-            .errors(
-                state
-                    .errors
-                    .get("currency_code")
-                    .cloned()
-                    .unwrap_or_default(),
-            ),
+        currency: {
+            let mut currency = Combobox::new("form-currency_code", "form[currency_code]")
+                .label("Currency")
+                .options(state.currency_choices.clone())
+                .value(state.form.get("currency_code").cloned().unwrap_or_default())
+                .errors(
+                    state
+                        .errors
+                        .get("currency_code")
+                        .cloned()
+                        .unwrap_or_default(),
+                );
+            if state.kind == "quotation" {
+                currency = currency.attrs(Attrs {
+                    required: true,
+                    ..Attrs::default()
+                });
+            }
+            currency
+        },
         incoterm: Combobox::new("form-incoterm_code", "form[incoterm_code]")
             .label("Incoterm (optional)")
             .options(state.incoterm_choices.clone())
@@ -693,9 +688,7 @@ pub(super) fn render_view(state: &DocState) -> Result<Html> {
         line_description: match state.kind {
             "delivery" => "Choose the quantity for this delivery.",
             "return" => "Choose the quantity to return from delivered lines.",
-            _ => {
-                "Choose a product or type a description (price tiers prefill editable unit prices)."
-            }
+            _ => "Choose a product to fill in its details and price, or type a description.",
         },
         line_count: state.line_count,
         body,
@@ -714,7 +707,12 @@ pub(super) fn render_view(state: &DocState) -> Result<Html> {
         email_modal,
         header_panels,
         bottom_panels,
-        errors: state.errors.values().flatten().cloned().collect(),
+        errors: state
+            .errors
+            .iter()
+            .filter(|(key, _)| !super::documents_pickers::shows_beside_field(key))
+            .flat_map(|(_, messages)| messages.clone())
+            .collect(),
     })
     .map(|html| state.drop_zone(html))
 }
@@ -735,6 +733,8 @@ struct View<'a> {
     record_id: String,
     delivery_link: String,
     return_link: String,
+    invoice_notice: String,
+    invoice_pending: bool,
     source_loaded: bool,
     is_detail: bool,
     manage: bool,
@@ -746,6 +746,7 @@ struct View<'a> {
     line_errors: Vec<String>,
     flash: FlashMap<'a>,
     fields: Vec<Field>,
+    customer_picker: Html,
     contact_picker: Html,
     currency: Combobox,
     incoterm: Combobox,
@@ -774,20 +775,6 @@ struct View<'a> {
     header_panels: Html,
     bottom_panels: Html,
     errors: Vec<String>,
-}
-
-#[derive(Template)]
-#[template(path = "history.html")]
-struct History {
-    rows: Vec<HistoryRow>,
-}
-struct HistoryRow {
-    at: String,
-    from: String,
-    to: String,
-    user: String,
-    impersonator: String,
-    reason: String,
 }
 
 #[derive(Template)]

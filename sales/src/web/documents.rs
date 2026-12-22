@@ -1,7 +1,7 @@
 //! List, create and detail live state for quotations, sales orders, delivery orders and sales returns.
 use super::{
-    current_company, custom_ui, documents_view, kind_from_op, record_kind_for, render,
-    title_for_kind, Pages, RecordPanel,
+    current_company, custom_ui, documents_view, kind_from_op, record_kind_for, title_for_kind,
+    Pages, RecordPanel,
 };
 use crate::{
     catalog::{self, Incoterm, PaymentTerm},
@@ -96,6 +96,16 @@ pub(super) struct DocState {
     pub(super) detail_custom_facts: Vec<(String, String, Html)>,
     pub(super) pickers: Vec<Html>,
     pub(super) line_picker: Html,
+    pub(super) customer_picker: Html,
+    pub(super) customer_display: Html,
+    pub(super) directory: Arc<bilibi_principal_directory::PrincipalDirectory>,
+    pub(super) invoice_receiver_mounted: bool,
+    pub(super) invoice_allowed: bool,
+    pub(super) invoice_draft: bool,
+    pub(super) invoice_just_requested: bool,
+    pub(super) invoice_document_id: Option<i64>,
+    pub(super) invoice_notice: String,
+    pub(super) invoice_watch: super::InvoiceWatch,
     pub(super) contact_picker: Html,
     pub(super) contact_detail_html: Html,
     pub(super) contact_query: String,
@@ -190,6 +200,16 @@ impl DocState {
                 .cloned(),
             pickers: Vec::new(),
             line_picker: Html::EMPTY,
+            customer_picker: Html::EMPTY,
+            customer_display: Html::EMPTY,
+            directory: p.directory.clone(),
+            invoice_receiver_mounted: false,
+            invoice_allowed: false,
+            invoice_draft: false,
+            invoice_just_requested: false,
+            invoice_document_id: None,
+            invoice_notice: String::new(),
+            invoice_watch: super::InvoiceWatch::default(),
             contact_picker: Html::EMPTY,
             contact_detail_html: Html::EMPTY,
             contact_query: String::new(),
@@ -333,6 +353,7 @@ impl DocState {
         let locale = self.locales.resolve(&**c, s, None).await?.locale;
         self.display = self.display_policy.display(&**c, s, None, locale).await?;
         self.currency_choices = self.currencies.choices(&**c, s).await?;
+        self.prefill_currency(&**c, s).await?;
         if let Some(rt) = custom::record_type(self.kind) {
             self.custom_defs = self.custom_fields.active(&**c, s, rt).await?;
         } else {
@@ -478,6 +499,41 @@ impl DocState {
                     }
                 }
             }
+            if matches!(record.kind.as_str(), "quotation" | "order") {
+                let c = db.get().await?;
+                self.invoice_receiver_mounted = crate::invoice::receiver_mounted();
+                self.invoice_allowed = self.invoice_receiver_mounted
+                    && crate::invoice::allowed(&**c, s, record.company_id)
+                        .await
+                        .map_err(|_| Error::Internal)?;
+                let (draft, document, failure) =
+                    crate::invoice::link(&**c, s.tenant(), record.company_id, record.id)
+                        .await
+                        .map_err(|_| Error::Internal)?;
+                self.invoice_draft = draft;
+                self.invoice_document_id = document;
+                self.invoice_notice = if document.is_none() && !failure.is_empty() {
+                    crate::invoice::failure_message(&failure).to_owned()
+                } else {
+                    String::new()
+                };
+                if self.invoice_just_requested {
+                    if document.is_some() {
+                        self.invoice_just_requested = false;
+                        self.flash = Some((StatusKind::Success, "Draft invoice created.".into()));
+                    } else if !failure.is_empty() {
+                        self.invoice_just_requested = false;
+                        self.flash = None;
+                    }
+                }
+            } else {
+                self.invoice_receiver_mounted = false;
+                self.invoice_allowed = false;
+                self.invoice_draft = false;
+                self.invoice_just_requested = false;
+                self.invoice_document_id = None;
+                self.invoice_notice.clear();
+            }
             self.record = Some(record);
             self.history = self.sales.history(db, s, company, id).await?;
             self.load_quotation_mail(db, s, company, id).await?;
@@ -601,10 +657,13 @@ impl DocState {
         if let Some(text) = self.dropped.take() {
             self.receive_drop(db, s, &text).await?;
         }
+        self.customer_surface(db, s).await?;
+        self.fill_product_lines(db, s).await?;
         self.product_pickers(db, s).await?;
         self.draft_line_picker(db, s).await?;
         self.contact_picker_load(db, s).await?;
         self.contact_detail_load(db, s).await?;
+        self.name_actors(db, s).await?;
         self.create_custom_html = if self.editing && !self.custom_defs.is_empty() {
             custom_ui::render_create_controls(
                 &self.custom_fields,
@@ -667,65 +726,6 @@ impl DocState {
         self.source_requested = false;
     }
 
-    async fn product_pickers(&mut self, db: &mut Db, scope: &Scope) -> Result<()> {
-        self.pickers.clear();
-        if !self.editing || matches!(self.kind, "delivery" | "return") {
-            return Ok(());
-        }
-        if self.writing_company(scope).is_none() {
-            return Ok(());
-        }
-        for i in 0..self.line_count {
-            let key = format!("line_{i}_product");
-            let query = self
-                .form
-                .get(&format!("{key}_search"))
-                .cloned()
-                .unwrap_or_default();
-            let chosen = self.form.get(&key).cloned();
-            let mut selected = None;
-            if let Some(value) = chosen.as_deref() {
-                if let Some(id) = value
-                    .strip_prefix("product:")
-                    .and_then(|id| id.parse::<i64>().ok())
-                    .filter(|id| *id > 0)
-                {
-                    let resolved = self
-                        .records
-                        .resolve(
-                            db,
-                            scope,
-                            &[bilibi_records::Reference::new("product", id.to_string())],
-                        )
-                        .await?;
-                    if let Some(record) = resolved.first() {
-                        selected = Some((
-                            value,
-                            record.pill(format!("product-{i}-chosen"), self.framed),
-                        ));
-                    }
-                }
-            }
-            let hits = if selected.is_none() && !query.is_empty() {
-                self.records.search(db, scope, &["product"], &query).await?
-            } else {
-                vec![]
-            };
-            self.pickers.push(render(&RecordPicker::new(
-                &format!("product-{i}"),
-                "form",
-                &key,
-                "Product (optional)",
-                &query,
-                &self.records.picker_hits(&hits),
-                selected,
-                (&format!("pick_product_{i}"), &format!("clear_product_{i}")),
-                vec![],
-            ))?);
-        }
-        Ok(())
-    }
-
     pub(super) fn view(&self) -> Result<Html> {
         documents_view::render_view(self)
     }
@@ -734,6 +734,10 @@ impl DocState {
 impl LiveState<Scope, Error> for DocState {
     fn panels(&self) -> Vec<PanelSpec> {
         self.panels.iter().map(|p| p.spec.clone()).collect()
+    }
+
+    fn subscriptions(&mut self) -> Vec<bilibi_ui::page::Subscription> {
+        self.invoice_watch.subscriptions()
     }
 
     fn update<'a>(&'a mut self, r: LiveRequest<'a, Scope>) -> LiveFuture<'a, Error> {
