@@ -769,7 +769,7 @@ fn header_label(key: &str) -> Option<&'static str> {
     })
 }
 
-fn line_label(key: &str) -> Option<&'static str> {
+pub(super) fn line_label(key: &str) -> Option<&'static str> {
     Some(match key {
         "description" => "Description",
         "quantity" => "Quantity",

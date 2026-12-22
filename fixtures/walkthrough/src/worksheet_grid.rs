@@ -19,6 +19,7 @@ async fn send_grid_lines(
     operation: &'static str,
     record_id: i64,
     rows_json: &str,
+    then_close: bool,
 ) -> Result<String> {
     let path = HashMap::from([("id".into(), record_id.to_string())]);
     let query = HashMap::new();
@@ -63,7 +64,19 @@ async fn send_grid_lines(
         }),
     )
     .await?;
-    Ok(body.html)
+    if !then_close {
+        return Ok(body.html);
+    }
+    let close = json!({"type": "close"});
+    let closed = state
+        .update(LiveRequest {
+            db,
+            scope,
+            credential,
+            input: LiveInput::Event(&close),
+        })
+        .await?;
+    Ok(closed.html)
 }
 
 fn extract_first_row_meta(html: &str) -> Option<Value> {
@@ -239,6 +252,7 @@ pub(crate) async fn run(
         "quotation",
         quote_id,
         &edit_rows,
+        false,
     )
     .await?;
     let q = sales
@@ -255,6 +269,34 @@ pub(crate) async fn run(
             && lines[0]["description"].as_str()
                 == Some("Worksheet Widget Alpha\nBlue anodized finish"),
         "save_grid_lines preserves product_id and product_code across qty, price, and multiline note edits",
+    )?;
+
+    // 4b. A refused price stays in the grid as typed, with its message.
+    let refused_rows = edit_rows.replace("30.00", "30.12555");
+    let html = send_grid_lines(
+        &pages,
+        &contracts,
+        db,
+        manager,
+        &credential,
+        "quotation",
+        quote_id,
+        &refused_rows,
+        true,
+    )
+    .await?;
+    let kept = sales
+        .get(db, manager, COMPANY, "quotation", quote_id)
+        .await?;
+    check(
+        has_flash_error(&html)
+            && html.contains("Enter a price of zero or more, with up to four decimals.")
+            && html.contains("value=\"30.12555\"")
+            && extract_first_row_meta(&html)
+                .is_some_and(|meta| meta["product_id"].as_str() == Some(prod_id_str.as_str()))
+            && kept.revision == q.revision
+            && kept.facts["lines"][0]["unit_price"].as_str() == Some("30.00"),
+        "a refused grid price stays as typed after closing a dialog, says why and saves nothing",
     )?;
 
     // 5. Duplicated row preserves `product_id`; newly added row without `_meta` has `product_id: null`.
@@ -302,6 +344,7 @@ pub(crate) async fn run(
         "quotation",
         quote_id,
         &dup_and_new_rows,
+        false,
     )
     .await?;
     let q = sales
@@ -341,6 +384,7 @@ pub(crate) async fn run(
         "quotation",
         quote_id,
         &pasted_over_rows,
+        false,
     )
     .await?;
     let q = sales
@@ -379,6 +423,7 @@ pub(crate) async fn run(
         "quotation",
         quote_id,
         &undo_rows,
+        false,
     )
     .await?;
     let q = sales
@@ -424,6 +469,7 @@ pub(crate) async fn run(
             "quotation",
             quote_id,
             &forged_rows,
+            false,
         )
         .await?;
         let after = sales
@@ -449,6 +495,7 @@ pub(crate) async fn run(
         "quotation",
         quote_id,
         "{not-json",
+        false,
     )
     .await;
     let after_malformed = sales
@@ -473,6 +520,7 @@ pub(crate) async fn run(
         "quotation",
         quote_id,
         "[]",
+        false,
     )
     .await?;
     let cleared = sales
@@ -534,6 +582,7 @@ pub(crate) async fn run(
         "order",
         order_id,
         &order_rows,
+        false,
     )
     .await?;
     let so = sales.get(db, manager, COMPANY, "order", order_id).await?;
@@ -567,6 +616,7 @@ pub(crate) async fn run(
         "order",
         order_id,
         &blank_row,
+        false,
     )
     .await?;
     let so_cleared = sales.get(db, manager, COMPANY, "order", order_id).await?;

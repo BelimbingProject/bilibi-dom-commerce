@@ -235,6 +235,13 @@ pub(super) fn format_money(raw: &str) -> String {
         .unwrap_or_else(|_| raw.to_owned())
 }
 
+/// A unit price keeps every decimal it has, and shows at least two.
+pub(super) fn format_price(raw: &str) -> String {
+    Decimal::from_str(raw.trim())
+        .map(|price| bilibi_locale::money(price, price.normalize().scale().max(2)))
+        .unwrap_or_else(|_| raw.to_owned())
+}
+
 pub(super) fn format_quantity(raw: &str) -> String {
     let Ok(amount) = Decimal::from_str(raw.trim()) else {
         return raw.to_owned();

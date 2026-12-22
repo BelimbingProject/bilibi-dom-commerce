@@ -186,9 +186,21 @@ impl DocState {
             }
             Err(bilibi_agent_api::Error::InvalidInput(fields)) => {
                 self.errors = super::documents_pickers::place_errors(fields);
+                let unplaced = self
+                    .errors
+                    .iter()
+                    .filter(|(key, _)| super::documents_pickers::line_label(key).is_some())
+                    .flat_map(|(_, messages)| messages.clone())
+                    .collect::<Vec<_>>()
+                    .join(" ");
+                let detail = if unplaced.is_empty() {
+                    "Check the fields below."
+                } else {
+                    &unplaced
+                };
                 self.flash = Some((
                     StatusKind::Error,
-                    "The record was not saved. Check the fields below.".into(),
+                    format!("The record was not saved. {detail}"),
                 ));
                 Ok(false)
             }
@@ -276,9 +288,15 @@ impl DocState {
                 self.editing = false;
                 self.editing_line = None;
                 self.pending = None;
-                self.flash = None;
                 self.errors.clear();
-                self.line_errors.clear();
+                if self
+                    .record
+                    .as_ref()
+                    .is_none_or(|record| self.grid_lines(record).is_none())
+                {
+                    self.flash = None;
+                    self.line_errors.clear();
+                }
             }
             "draft" | "customer_lookup" => {
                 if self.editing {

@@ -8,8 +8,8 @@ use super::{
         create_fields, draft_line_fields, format_date, line_fields, render_detail_facts,
         render_shipping_facts, shipping_create_fields,
     },
-    format_money, format_quantity, header_action_slot, path_for_kind, render, title_case,
-    title_for_kind,
+    format_money, format_price, format_quantity, header_action_slot, path_for_kind, render,
+    title_case, title_for_kind,
 };
 use crate::{prepare::text, MODULE};
 use askama::Template;
@@ -107,7 +107,7 @@ pub(super) fn render_view(state: &DocState) -> Result<Html> {
                 let tc = state.tax_codes.as_deref();
                 body = super::documents_grid::render_lines_worksheet(
                     record,
-                    lines,
+                    state.grid_lines(record).unwrap_or(lines),
                     can_edit_draft_lines,
                     tc,
                 )?;
@@ -471,7 +471,7 @@ pub(super) fn render_view(state: &DocState) -> Result<Html> {
                             description: text(l, "description").to_owned(),
                             qty: format_quantity(text(l, "quantity")),
                             unit: text(l, "unit").to_owned(),
-                            unit_price: format_money(text(l, "unit_price")),
+                            unit_price: format_price(text(l, "unit_price")),
                             tax: format_money(text(l, "tax_total")),
                             total: format_money(text(l, "total")),
                         })

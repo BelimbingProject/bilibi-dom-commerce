@@ -505,7 +505,11 @@ impl DocState {
         Ok((
             product.name,
             product.base_unit,
-            price.map(|p| p.to_string()),
+            price.map(|p| {
+                let mut price = p.normalize();
+                price.rescale(price.scale().max(2));
+                price.to_string()
+            }),
         ))
     }
 
