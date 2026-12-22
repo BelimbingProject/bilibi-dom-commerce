@@ -753,14 +753,18 @@ impl LiveState<Scope, Error> for DocState {
                 _ => {}
             }
             self.load(r.db, r.scope).await?;
+            let html = self.view()?.to_string();
+            let redirect = self.redirect.take();
+            let flash = redirect.as_ref().and_then(|_| self.flash.take());
             Ok(LiveBody {
-                html: self.view()?.to_string(),
+                html,
                 query: {
                     let mut q = self.list.to_params();
                     q.extend(self.columns.params());
                     q
                 },
-                redirect: self.redirect.take(),
+                redirect,
+                flash,
                 rows: self.rows.len(),
                 ..LiveBody::default()
             })

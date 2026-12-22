@@ -13,7 +13,7 @@ pub(crate) use groups::{
     affiliated_person_ids, apply_contact, commit_assign_member, commit_create_group,
     commit_remove_member, commit_update_group, get_customer_group, list_customer_groups,
     list_group_members, preview_assign_member, preview_create_group, preview_update_group,
-    verify_contact, verify_customer, CustomerGroup, GroupMember,
+    verify_contact, verify_customer, CustomerGroup, GroupMember, VerifiedCustomer,
 };
 pub(crate) use pricing::{
     commit_create_price_tier, commit_update_price_tier, get_price_tier, list_price_tiers,

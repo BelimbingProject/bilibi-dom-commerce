@@ -23,13 +23,20 @@ pub(crate) async fn has_active(
 ) -> Result<bool> {
     Ok(c.query_opt("SELECT id FROM commerce_sales_documents WHERE tenant_id=$1 AND company_id=$2 AND kind='delivery' AND (facts->>'order_id')::bigint=$3 AND status<>'cancelled' LIMIT 1", &[&s.tenant(), &co, &order]).await?.is_some())
 }
+#[derive(Clone, Copy, Debug, Default, Eq, PartialEq)]
+pub(crate) struct LineDeliveryQty {
+    pub(crate) reserved: Decimal,
+    pub(crate) shipped: Decimal,
+    pub(crate) delivered: Decimal,
+}
+
 pub(crate) async fn quantities(
     c: &dyn OperationClient,
     s: &Scope,
     co: i64,
     order: i64,
-) -> Result<BTreeMap<i64, (Decimal, Decimal)>> {
-    let rows = c.query("SELECT (line->>'order_line_number')::bigint, sum((line->>'quantity')::numeric)::text, COALESCE(sum((line->>'quantity')::numeric) FILTER (WHERE status='delivered'),0)::text FROM commerce_sales_documents CROSS JOIN LATERAL jsonb_array_elements(facts->'lines') line WHERE tenant_id=$1 AND company_id=$2 AND kind='delivery' AND (facts->>'order_id')::bigint=$3 AND status<>'cancelled' GROUP BY 1", &[&s.tenant(), &co, &order]).await?;
+) -> Result<BTreeMap<i64, LineDeliveryQty>> {
+    let rows = c.query("SELECT (line->>'order_line_number')::bigint, sum((line->>'quantity')::numeric)::text, COALESCE(sum((line->>'quantity')::numeric) FILTER (WHERE status='shipped'),0)::text, COALESCE(sum((line->>'quantity')::numeric) FILTER (WHERE status='delivered'),0)::text FROM commerce_sales_documents CROSS JOIN LATERAL jsonb_array_elements(facts->'lines') line WHERE tenant_id=$1 AND company_id=$2 AND kind='delivery' AND (facts->>'order_id')::bigint=$3 AND status<>'cancelled' GROUP BY 1", &[&s.tenant(), &co, &order]).await?;
     rows.iter()
         .map(|r| {
             let reserved = Decimal::from_str(
@@ -37,14 +44,23 @@ pub(crate) async fn quantities(
                     .map_err(bilibi_database::Error::from)?,
             )
             .map_err(|_| bilibi_database::Error::Internal)?;
-            let delivered = Decimal::from_str(
+            let shipped = Decimal::from_str(
                 &r.try_get::<_, String>(2)
+                    .map_err(bilibi_database::Error::from)?,
+            )
+            .map_err(|_| bilibi_database::Error::Internal)?;
+            let delivered = Decimal::from_str(
+                &r.try_get::<_, String>(3)
                     .map_err(bilibi_database::Error::from)?,
             )
             .map_err(|_| bilibi_database::Error::Internal)?;
             Ok((
                 r.try_get(0).map_err(bilibi_database::Error::from)?,
-                (reserved, delivered),
+                LineDeliveryQty {
+                    reserved,
+                    shipped,
+                    delivered,
+                },
             ))
         })
         .collect()
@@ -65,10 +81,11 @@ pub(crate) async fn progress(
                 .ok_or(bilibi_database::Error::Internal)?;
             let quantity = Decimal::from_str(text(line, "quantity"))
                 .map_err(|_| bilibi_database::Error::Internal)?;
-            let (reserved, delivered) = used.get(&number).copied().unwrap_or_default();
-            line["delivered"] = json!(delivered.to_string());
-            line["remaining"] = json!((quantity - delivered).to_string());
-            line["available"] = json!((quantity - reserved).to_string());
+            let qty = used.get(&number).copied().unwrap_or_default();
+            line["shipped"] = json!(qty.shipped.to_string());
+            line["delivered"] = json!(qty.delivered.to_string());
+            line["remaining"] = json!((quantity - qty.delivered).to_string());
+            line["available"] = json!((quantity - qty.reserved).to_string());
         }
     }
     Ok(())
@@ -133,7 +150,7 @@ pub(crate) async fn prepare(
             .filter_map(|l| {
                 let n = l["line_number"].as_i64()?;
                 let q = Decimal::from_str(text(l, "quantity")).ok()?
-                    - used.get(&n).copied().unwrap_or_default().0;
+                    - used.get(&n).copied().unwrap_or_default().reserved;
                 (q > Decimal::ZERO).then(|| json!({"order_line_number":n,"quantity":q.to_string()}))
             })
             .collect()
@@ -163,7 +180,7 @@ pub(crate) async fn prepare(
         let quantity = decimal(&request, "quantity", true)?;
         let ordered = Decimal::from_str(text(original, "quantity"))
             .map_err(|_| bilibi_database::Error::Internal)?;
-        let available = ordered - used.get(&n).copied().unwrap_or_default().0;
+        let available = ordered - used.get(&n).copied().unwrap_or_default().reserved;
         if quantity > available {
             return Err(bilibi_agent_api::invalid(
                 "lines",

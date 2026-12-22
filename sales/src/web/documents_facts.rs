@@ -159,8 +159,9 @@ pub(super) fn line_fields(state: &DocState) -> Vec<Vec<Field>> {
                 let label = format!("{} ({})", text(line, "description"), text(line, "unit"));
                 let hint = if state.kind == "delivery" {
                     format!(
-                        "Ordered {}, delivered {}, remaining {}, available {} (blank or 0 skips).",
+                        "Ordered {}, shipped {}, delivered {}, remaining {}, available {} (blank or 0 skips).",
                         text(line, "quantity"),
+                        text(line, "shipped"),
                         text(line, "delivered"),
                         text(line, "remaining"),
                         text(line, "available")
@@ -323,6 +324,49 @@ pub(super) fn format_packing_label(facts: &serde_json::Value) -> String {
     } else {
         String::new()
     }
+}
+
+fn order_delivery_summary(record: &Record) -> Option<&'static str> {
+    let lines = record.facts["lines"].as_array().filter(|l| !l.is_empty())?;
+    let mut all_delivered = true;
+    let mut all_dispatched = true;
+    let mut any_delivered = false;
+    let mut any_shipped = false;
+    let mut any_reserved = false;
+    for line in lines {
+        let ordered = Decimal::from_str(text(line, "quantity")).unwrap_or(Decimal::ZERO);
+        let shipped = Decimal::from_str(text(line, "shipped")).unwrap_or(Decimal::ZERO);
+        let delivered = Decimal::from_str(text(line, "delivered")).unwrap_or(Decimal::ZERO);
+        let available = Decimal::from_str(text(line, "available")).unwrap_or(ordered);
+        if delivered < ordered {
+            all_delivered = false;
+        }
+        if shipped + delivered < ordered {
+            all_dispatched = false;
+        }
+        if delivered > Decimal::ZERO {
+            any_delivered = true;
+        }
+        if shipped > Decimal::ZERO {
+            any_shipped = true;
+        }
+        if available < ordered {
+            any_reserved = true;
+        }
+    }
+    Some(if all_delivered {
+        "All delivered"
+    } else if all_dispatched {
+        "All shipped"
+    } else if any_delivered {
+        "Partially delivered"
+    } else if any_shipped {
+        "Partially shipped"
+    } else if any_reserved {
+        "Delivery drafted"
+    } else {
+        "Not shipped"
+    })
 }
 
 pub(super) fn render_detail_facts(state: &DocState, record: &Record) -> Result<Html> {
@@ -589,7 +633,20 @@ pub(super) fn render_detail_facts(state: &DocState, record: &Record) -> Result<H
             )?,
         });
     }
-    if !matches!(state.kind, "quotation" | "order") {
+    if state.kind == "order" && record.status == "confirmed" {
+        if let Some(summary) = order_delivery_summary(record) {
+            facts.insert(
+                1,
+                Fact {
+                    title: "Delivery",
+                    id: "delivery",
+                    value: Html::text(summary),
+                },
+            );
+        }
+    }
+    let uses_worksheet = state.kind == "quotation" || (state.kind == "order" && editable_draft);
+    if !uses_worksheet {
         facts.push(Fact {
             title: "Subtotal",
             id: "subtotal",

@@ -145,6 +145,7 @@ pub(super) fn render_lines_table(kind: &str, lines: &[Value]) -> Result<Html> {
         _ => &[
             ("description", "Description"),
             ("quantity", "Ordered"),
+            ("shipped", "Shipped"),
             ("delivered", "Delivered"),
             ("remaining", "Remaining"),
             ("available", "Available"),
@@ -174,8 +175,8 @@ pub(super) fn render_lines_table(kind: &str, lines: &[Value]) -> Result<Html> {
                             formatted = format_money(raw);
                             formatted.as_str()
                         }
-                        "quantity" | "ordered_quantity" | "delivered_quantity" | "delivered"
-                        | "remaining" | "available" | "returned" | "returnable" => {
+                        "quantity" | "ordered_quantity" | "delivered_quantity" | "shipped"
+                        | "delivered" | "remaining" | "available" | "returned" | "returnable" => {
                             formatted = format_quantity(raw);
                             formatted.as_str()
                         }
@@ -187,6 +188,9 @@ pub(super) fn render_lines_table(kind: &str, lines: &[Value]) -> Result<Html> {
             })
             .collect(),
     );
+    if kind == "order" {
+        table = table.phone_columns(&["description", "quantity", "shipped", "delivered", "total"]);
+    }
     table.caption = "Lines";
     table.framed = false;
     render(&table)

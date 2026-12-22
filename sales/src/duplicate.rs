@@ -1,6 +1,7 @@
-//! Duplicate an existing quotation (in any status) into a new draft quotation,
-//! preserving lines and header defaults with optional customer, contact, company,
-//! pricing date, validity date, reference, trade term and custom-field overrides.
+//! Duplicate an existing quotation or copy a sales order (in any status) into
+//! a new draft quotation, preserving lines and header defaults with optional
+//! customer, contact, company, pricing date, validity date, reference, trade
+//! term and custom-field overrides.
 use crate::{
     catalog, custom, operations::services, plan_refs, prepare, records, store, Record, MANAGE,
     MODULE, VIEW,
@@ -65,7 +66,7 @@ async fn verify_customer_by_id(
     parties: &PartyProofs,
     customer_kind: &str,
     customer_id: i64,
-) -> Result<(String, i64, String)> {
+) -> Result<catalog::VerifiedCustomer> {
     let party = match customer_kind {
         "company" => OrganisationId::new(customer_id)
             .ok()
@@ -107,11 +108,12 @@ async fn verify_customer_by_id(
             "Choose an active customer other than the current company.",
         ));
     }
-    Ok((
-        customer_kind.to_owned(),
-        identity.record_id(),
-        identity.code,
-    ))
+    Ok(catalog::VerifiedCustomer {
+        kind: customer_kind.to_owned(),
+        id: identity.record_id(),
+        code: identity.code,
+        name: identity.name,
+    })
 }
 
 async fn resolve_customer(
@@ -122,7 +124,7 @@ async fn resolve_customer(
     v: &Value,
     records: &Records,
     parties: &PartyProofs,
-) -> Result<(String, i64, String)> {
+) -> Result<catalog::VerifiedCustomer> {
     let has_kind = v.get("customer_kind").is_some_and(|x| !x.is_null());
     let has_id = v.get("customer_id").is_some_and(|x| !x.is_null());
     let has_code = v.get("customer_code").is_some_and(|x| !x.is_null());
@@ -318,15 +320,16 @@ async fn apply_duplicate_contact(
     Ok(())
 }
 
-async fn prepare_duplicate(
+async fn prepare_copy(
     c: &dyn OperationClient,
     scope: &Scope,
+    source_kind: &str,
     v: &Value,
     tx: Option<&MutationTransaction<'_>>,
 ) -> Result<prepare::Prepared> {
     let (source_company, dest_company, _) = parse_companies(v)?;
     let source_id = prepare::integer(v, "id")?;
-    let source = store::get(c, scope.tenant(), source_company, "quotation", source_id)
+    let source = store::get(c, scope.tenant(), source_company, source_kind, source_id)
         .await?
         .ok_or(Error::NotFound)?;
 
@@ -336,7 +339,7 @@ async fn prepare_duplicate(
     };
     let svc = services()?;
 
-    let (customer_kind, customer_id, customer_code) = resolve_customer(
+    let customer = resolve_customer(
         c,
         scope,
         dest_company,
@@ -346,6 +349,8 @@ async fn prepare_duplicate(
         &svc.parties,
     )
     .await?;
+    let (customer_kind, customer_id, customer_code, customer_name) =
+        (customer.kind, customer.id, customer.code, customer.name);
     let customer_changed = customer_kind != prepare::text(&source.facts, "customer_kind")
         || Some(customer_id) != source.facts["customer_id"].as_i64();
 
@@ -427,6 +432,7 @@ async fn prepare_duplicate(
         "customer_kind": customer_kind,
         "customer_id": customer_id,
         "customer_code": customer_code,
+        "customer_name": customer_name,
         "contact_id": Value::Null,
         "contact_code": Value::Null,
         "contact_name": Value::Null,
@@ -485,6 +491,11 @@ async fn prepare_duplicate(
     )
     .await?;
 
+    let reason = if source_kind == "order" {
+        format!("Copied from sales order #{}", source.code)
+    } else {
+        format!("Duplicated from quotation #{}", source.code)
+    };
     Ok(prepare::Prepared {
         company: dest_company,
         kind: "quotation".into(),
@@ -494,15 +505,16 @@ async fn prepare_duplicate(
         shipping: json!({}),
         custom_fields,
         target: "draft".into(),
-        reason: format!("Duplicated from quotation #{}", source.code),
+        reason,
         quotation: None,
         assigns_currency: Some(curr.code),
     })
 }
 
-pub(crate) async fn commit(
+pub(crate) async fn commit_copy(
     tx: &mut MutationTransaction<'_>,
     s: &Scope,
+    source_kind: &str,
     v: &Value,
 ) -> Result<Record> {
     let (source_company, dest_company, has_target) = parse_companies(v)?;
@@ -524,7 +536,7 @@ pub(crate) async fn commit(
             bilibi_company::WriteError::Access(error) => error.into(),
             _ => bilibi_database::Error::Internal.into(),
         })?;
-    let p = prepare_duplicate(tx.sql(), s, v, Some(tx)).await?;
+    let p = prepare_copy(tx.sql(), s, source_kind, v, Some(tx)).await?;
     if let Some(code) = &p.assigns_currency {
         let svc = services()?;
         svc.currencies
@@ -548,6 +560,51 @@ pub(crate) async fn commit(
     )
     .await
     .map_err(Into::into)
+}
+
+async fn preview_copy(
+    c: &dyn OperationClient,
+    s: &Scope,
+    source_kind: &str,
+    v: &Value,
+) -> Result<Value> {
+    let (source_company, dest_company, has_target) = parse_companies(v)?;
+    let dest_field = if has_target {
+        "target_company_id"
+    } else {
+        "company_id"
+    };
+    authorize_source(c, s, source_company).await?;
+    authorize_target(c, s, dest_company, has_target).await?;
+    bilibi_company::preview_writable_company(c, dest_company, dest_field)?;
+    let company_row = c
+        .query_opt(
+            "SELECT status FROM companies WHERE tenant_id=$1 AND id=$2 AND deleted_at IS NULL FOR NO KEY UPDATE",
+            &[&s.tenant(), &dest_company],
+        )
+        .await?
+        .ok_or(Error::NotFound)?;
+    if company_row.get::<_, String>(0) == "archived" {
+        return Err(bilibi_agent_api::invalid(
+            dest_field,
+            "This company is archived; nothing in it can change.",
+        ));
+    }
+    Ok(prepare_copy(c, s, source_kind, v, None).await?.review())
+}
+
+async fn commit_output(
+    tx: &mut MutationTransaction<'_>,
+    s: &Scope,
+    source_kind: &str,
+    v: &Value,
+) -> Result<Value> {
+    let record = commit_copy(tx, s, source_kind, v).await?;
+    Ok(json!({
+        "id": record.id,
+        "number": record.code,
+        "record": record.snapshot(),
+    }))
 }
 
 struct DuplicateWrite;
@@ -574,31 +631,7 @@ impl WriteHandler for DuplicateWrite {
         s: &'a Scope,
         v: &'a Value,
     ) -> OperationFuture<'a> {
-        Box::pin(async move {
-            let (source_company, dest_company, has_target) = parse_companies(v)?;
-            let dest_field = if has_target {
-                "target_company_id"
-            } else {
-                "company_id"
-            };
-            authorize_source(c, s, source_company).await?;
-            authorize_target(c, s, dest_company, has_target).await?;
-            bilibi_company::preview_writable_company(c, dest_company, dest_field)?;
-            let company_row = c
-                .query_opt(
-                    "SELECT status FROM companies WHERE tenant_id=$1 AND id=$2 AND deleted_at IS NULL FOR NO KEY UPDATE",
-                    &[&s.tenant(), &dest_company],
-                )
-                .await?
-                .ok_or(Error::NotFound)?;
-            if company_row.get::<_, String>(0) == "archived" {
-                return Err(bilibi_agent_api::invalid(
-                    dest_field,
-                    "This company is archived; nothing in it can change.",
-                ));
-            }
-            Ok(prepare_duplicate(c, s, v, None).await?.review().into())
-        })
+        Box::pin(async move { Ok(preview_copy(c, s, "quotation", v).await?.into()) })
     }
 
     fn preview_dependent<'a>(
@@ -609,9 +642,17 @@ impl WriteHandler for DuplicateWrite {
         references: &'a PlanReferences,
     ) -> OperationFuture<'a> {
         Box::pin(async move {
-            Ok(plan_refs::preview_dependent_duplicate(c, s, v, references)
+            Ok(
+                plan_refs::preview_dependent_duplicate(
+                    c,
+                    s,
+                    records::QUOTATION_KIND,
+                    v,
+                    references,
+                )
                 .await?
-                .into())
+                .into(),
+            )
         })
     }
 
@@ -621,15 +662,60 @@ impl WriteHandler for DuplicateWrite {
         s: &'a Scope,
         v: &'a Value,
     ) -> OperationFuture<'a> {
-        Box::pin(async move {
-            let record = commit(tx, s, v).await?;
-            Ok(json!({
-                "id": record.id,
-                "number": record.code,
-                "record": record.snapshot(),
-            })
-            .into())
+        Box::pin(async move { Ok(commit_output(tx, s, "quotation", v).await?.into()) })
+    }
+}
+
+struct CopyOrderToQuotationWrite;
+
+impl WriteHandler for CopyOrderToQuotationWrite {
+    fn creates(&self) -> Option<CreatedRecord> {
+        Some(CreatedRecord {
+            kind: records::QUOTATION_KIND,
+            id_pointer: "/id",
         })
+    }
+
+    fn accepts_references(&self) -> &'static [(&'static str, &'static str)] {
+        &[("id", records::ORDER_KIND)]
+    }
+
+    fn owner(&self) -> &'static str {
+        MODULE
+    }
+
+    fn preview<'a>(
+        &'a self,
+        c: &'a dyn OperationClient,
+        s: &'a Scope,
+        v: &'a Value,
+    ) -> OperationFuture<'a> {
+        Box::pin(async move { Ok(preview_copy(c, s, "order", v).await?.into()) })
+    }
+
+    fn preview_dependent<'a>(
+        &'a self,
+        c: &'a dyn OperationClient,
+        s: &'a Scope,
+        v: &'a Value,
+        references: &'a PlanReferences,
+    ) -> OperationFuture<'a> {
+        Box::pin(async move {
+            Ok(
+                plan_refs::preview_dependent_duplicate(c, s, records::ORDER_KIND, v, references)
+                    .await?
+                    .into(),
+            )
+        })
+    }
+
+    fn commit<'a>(
+        &'a self,
+        tx: &'a mut MutationTransaction<'_>,
+        s: &'a Scope,
+        v: &'a Value,
+    ) -> OperationFuture<'a> {
+        Box::pin(async move { Ok(commit_output(tx, s, "order", v).await?.into()) })
     }
 }
 
@@ -664,6 +750,27 @@ pub(crate) const OPERATION: Operation = Operation {
     input: schema,
     output: || crate::operations::output_schema("quotation.duplicate"),
     handler: Handler::SafeWrite(&DuplicateWrite),
+    channels: Channels::Every,
+    step_up: &[],
+};
+
+pub(crate) const COPY_ORDER_TO_QUOTATION: Operation = Operation {
+    key: "commerce.sales.order.copy_to_quotation",
+    title: "Copy a sales order to a quotation",
+    summary: "Copy a sales order in any status into a new draft quotation, with optional customer, contact, date, reference, terms or custom overrides.",
+    keywords: &[
+        "sales",
+        "commerce",
+        "order",
+        "quotation",
+        "quote",
+        "copy",
+        "duplicate",
+    ],
+    capability: MANAGE,
+    input: schema,
+    output: || crate::operations::output_schema("quotation.duplicate"),
+    handler: Handler::SafeWrite(&CopyOrderToQuotationWrite),
     channels: Channels::Every,
     step_up: &[],
 };

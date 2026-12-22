@@ -280,6 +280,10 @@ inventory::submit! {
                 ("quotation_transition", "commerce.sales.quotation.transition"),
                 ("confirm_action", "commerce.sales.quotation.transition"),
                 ("create_order", "commerce.sales.order.create"),
+                (
+                    "copy_order_to_quotation",
+                    "commerce.sales.order.copy_to_quotation",
+                ),
                 ("save_grid_lines", "commerce.sales.order.update"),
                 ("save_draft_line", "commerce.sales.order.update"),
                 ("remove_line", "commerce.sales.order.update"),

@@ -102,7 +102,7 @@ pub(crate) async fn prepare(
                 let n = integer(line, "order_line_number")?;
                 let qty = Decimal::from_str(text(line, "quantity"))
                     .map_err(|_| bilibi_database::Error::Internal)?;
-                let del_qty = delivered.get(&n).copied().unwrap_or_default().1;
+                let del_qty = delivered.get(&n).copied().unwrap_or_default().delivered;
                 let res_qty = returned.get(&n).copied().unwrap_or_default().0;
                 if del_qty < res_qty || del_qty < qty {
                     return Err(bilibi_agent_api::invalid(
@@ -166,7 +166,7 @@ pub(crate) async fn prepare(
             .iter()
             .filter_map(|l| {
                 let n = l["line_number"].as_i64()?;
-                let del_qty = delivered.get(&n).copied().unwrap_or_default().1;
+                let del_qty = delivered.get(&n).copied().unwrap_or_default().delivered;
                 let ret_qty = returned.get(&n).copied().unwrap_or_default().0;
                 let q = del_qty - ret_qty;
                 (q > Decimal::ZERO)
@@ -211,7 +211,7 @@ pub(crate) async fn prepare(
                 bilibi_agent_api::invalid("lines", "Choose a line from this sales order.")
             })?;
         let quantity = decimal(&request, "quantity", true)?;
-        let del_qty = delivered.get(&n).copied().unwrap_or_default().1;
+        let del_qty = delivered.get(&n).copied().unwrap_or_default().delivered;
         let ret_qty = returned.get(&n).copied().unwrap_or_default().0;
         let available = del_qty - ret_qty;
         if quantity > available {

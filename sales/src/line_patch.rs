@@ -472,7 +472,7 @@ async fn prepare_patch(
         if let Some(cid) = old.facts["customer_id"].as_i64().filter(|id| *id > 0) {
             (prepare::text(&old.facts, "customer_kind").to_owned(), cid)
         } else {
-            let (ck, cid, _) = catalog::verify_customer(
+            let customer = catalog::verify_customer(
                 c,
                 scope,
                 co,
@@ -482,7 +482,7 @@ async fn prepare_patch(
                 prepare::text(&old.facts, "customer_code"),
             )
             .await?;
-            (ck, cid)
+            (customer.kind, customer.id)
         };
 
     let has_price_on = v.get("price_on").is_some_and(|x| !x.is_null());

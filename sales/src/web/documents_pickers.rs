@@ -120,7 +120,14 @@ impl DocState {
                 return render(&found.pill("customer-chosen", self.framed));
             }
         }
-        Ok(Html::text(text(&record.facts, "customer_code")))
+        let code = text(&record.facts, "customer_code");
+        let name = self
+            .customer_names
+            .get(code)
+            .map(String::as_str)
+            .filter(|s| !s.is_empty())
+            .unwrap_or_else(|| text(&record.facts, "customer_name"));
+        super::customer_cell(name, code)
     }
 
     async fn customer_picker_html(

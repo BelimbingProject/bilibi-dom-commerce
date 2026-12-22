@@ -4,7 +4,7 @@ use crate::{contributions::PAGES, custom, prepare::text, Record};
 use bilibi_agent_api::page::Call;
 use bilibi_database::{Db, Error, Result};
 use bilibi_tenancy::Scope;
-use bilibi_ui::{CommitOutcome, CommitStatus, Form, Html, RecordPicker};
+use bilibi_ui::{CommitOutcome, CommitStatus, Form, Html, RecordPicker, StatusKind};
 use serde_json::{json, Value};
 
 impl DocState {
@@ -507,6 +507,57 @@ impl DocState {
             product.base_unit,
             price.map(|p| p.to_string()),
         ))
+    }
+
+    pub(super) async fn copy_to_quotation(
+        &mut self,
+        db: &mut Db,
+        scope: &Scope,
+        credential: &str,
+        event: &str,
+    ) -> Result<()> {
+        let (expected_kind, contract, success_msg) = match event {
+            "duplicate_quotation" => (
+                "quotation",
+                "commerce.sales.quotation.duplicate",
+                "Quotation duplicated.",
+            ),
+            "copy_order_to_quotation" => (
+                "order",
+                "commerce.sales.order.copy_to_quotation",
+                "Draft quotation created from sales order.",
+            ),
+            _ => return Ok(()),
+        };
+        if self.kind != expected_kind {
+            return Ok(());
+        }
+        let Some(record) = self.record.clone().filter(|r| r.company_id > 0) else {
+            return Ok(());
+        };
+        let call = Call {
+            scope,
+            credential,
+            service: PAGES,
+            event,
+            contract,
+        };
+        let input = json!({
+            "company_id": record.company_id,
+            "id": record.id,
+        });
+        match self.contracts.submit(db, &call, input).await {
+            Ok(out) => {
+                if let Some(id) = out["id"].as_i64().or_else(|| out["result"]["id"].as_i64()) {
+                    self.redirect = Some(format!("{}/{id}", super::path_for_kind("quotation")));
+                }
+                self.flash = Some((StatusKind::Success, success_msg.into()));
+            }
+            Err(e) => {
+                self.flash = Some((StatusKind::Error, contract_error_message(&e)));
+            }
+        }
+        Ok(())
     }
 
     pub(super) fn read_draft_lines_array(record: &Record) -> Vec<Value> {
