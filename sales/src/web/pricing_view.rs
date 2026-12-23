@@ -2,7 +2,41 @@
 use super::{format_price, format_quantity, pricing::PricingState, render, title_case};
 use askama::Template;
 use bilibi_database::Result;
+use bilibi_records::Resolved;
 use bilibi_ui::*;
+
+#[derive(Template)]
+#[template(
+    source = r#"<span class="block truncate" title="{{ label }}">{{ label }}</span>"#,
+    ext = "html"
+)]
+struct TruncatedLabel<'a> {
+    label: &'a str,
+}
+
+#[derive(Template)]
+#[template(
+    source = r#"<span class="block max-w-28 lg:max-w-none truncate" title="{{ label }}">{{ label }}</span>"#,
+    ext = "html"
+)]
+struct BoundedLabel<'a> {
+    label: &'a str,
+}
+
+pub(super) fn render_product_cell(pid: i64, res: &Resolved, framed: bool) -> Result<Html> {
+    match (res.label.as_deref(), res.path.as_deref()) {
+        (Some(label), Some(href)) => render(&RecordLink {
+            workspace: framed,
+            kind: res.module.unwrap_or_default(),
+            record_id: &res.id,
+            href,
+            class: "max-w-28 lg:max-w-none min-w-0 hover:underline",
+            body: render(&TruncatedLabel { label })?,
+        }),
+        (Some(label), None) => render(&BoundedLabel { label }),
+        (None, _) => render(&res.pill(format!("tier-product-{pid}"), framed)),
+    }
+}
 
 fn field(state: &PricingState, key: &str, label: &str) -> Field {
     Field::in_form("form", key)
@@ -14,7 +48,7 @@ fn field(state: &PricingState, key: &str, label: &str) -> Field {
 fn format_date(state: &PricingState, raw: Option<&str>) -> String {
     raw.and_then(|s| s.parse::<jiff::civil::Date>().ok())
         .map(|d| state.display.render_date(d))
-        .unwrap_or_else(|| "—".into())
+        .unwrap_or_default()
 }
 
 pub(super) fn render_view(state: &PricingState) -> Result<Html> {
@@ -148,38 +182,66 @@ pub(super) fn render_view(state: &PricingState) -> Result<Html> {
         render(&table)?
     } else {
         let mut cols = vec![
-            FlexColumn::new("target", "target", "Customer or group"),
-            FlexColumn::new("product", "product", "Product"),
-            FlexColumn::new("currency", "currency", "Currency"),
-            FlexColumn::new("min_qty", "min_qty", "Min quantity"),
-            FlexColumn::new("unit_price", "unit_price", "Unit price"),
-            FlexColumn::new("valid_from", "valid_from", "Valid from"),
-            FlexColumn::new("valid_to", "valid_to", "Valid to"),
+            FlexColumn::new("target", "target", "Customer or group")
+                .short("Target")
+                .fixed()
+                .unsortable(),
+            FlexColumn::new("product", "product", "Product")
+                .fixed()
+                .unsortable(),
+            FlexColumn::new("currency", "currency", "Currency")
+                .fixed()
+                .unsortable(),
+            FlexColumn::new("min_qty", "min_qty", "Min quantity")
+                .short("Min qty")
+                .typed(ColumnType::Decimal)
+                .right()
+                .fixed()
+                .unsortable(),
+            FlexColumn::new("unit_price", "unit_price", "Unit price")
+                .typed(ColumnType::Decimal)
+                .right()
+                .fixed()
+                .unsortable(),
+            FlexColumn::new("valid_from", "valid_from", "Valid from")
+                .fixed()
+                .unsortable(),
+            FlexColumn::new("valid_to", "valid_to", "Valid to")
+                .fixed()
+                .unsortable(),
         ];
         if state.manage {
-            cols.push(FlexColumn::new("active", "active", "Active"));
-            cols.push(FlexColumn::new("actions", "actions", "Actions"));
+            cols.push(
+                FlexColumn::new("active", "active", "Active")
+                    .fixed()
+                    .unsortable(),
+            );
+            cols.push(
+                FlexColumn::new("actions", "actions", "Actions")
+                    .fixed()
+                    .unsortable(),
+            );
         }
         let rows = state
             .tiers
             .iter()
             .map(|t| {
-                let target_cell = if t.target_kind == "customer" {
+                let target_label = if t.target_kind == "customer" {
                     let code = t.customer_code.as_deref().unwrap_or("");
                     let name =
                         state.customer_name(t.customer_kind.as_deref(), t.customer_code.as_deref());
-                    let mut html = super::customer_cell(name, code)?;
+                    let display = if !name.is_empty() { name } else { code };
                     let kind_label = title_case(t.customer_kind.as_deref().unwrap_or(""));
-                    if !kind_label.is_empty() {
-                        html.push(&Html::text(&format!(" · {kind_label}")));
+                    if kind_label.is_empty() {
+                        display.to_owned()
+                    } else {
+                        format!("{display} · {kind_label}")
                     }
-                    html
                 } else {
-                    Html::text(&format!(
-                        "Group · {} ({})",
-                        t.group_name.as_deref().unwrap_or(""),
-                        t.group_code.as_deref().unwrap_or("")
-                    ))
+                    let name = t.group_name.as_deref().unwrap_or("");
+                    let code = t.group_code.as_deref().unwrap_or("");
+                    let display = if !name.is_empty() { name } else { code };
+                    format!("Group · {display}")
                 };
                 let product_cell = state
                     .product_pills
@@ -187,24 +249,24 @@ pub(super) fn render_view(state: &PricingState) -> Result<Html> {
                     .cloned()
                     .unwrap_or_else(|| Html::text(&format!("Product {}", t.product_id)));
                 let mut row = FlexRow::new(t.id.to_string())
-                    .slot("target", target_cell)
+                    .cell("target", Cell::text(target_label))
                     .slot("product", product_cell)
-                    .slot("currency", Html::text(&t.currency_code))
-                    .slot(
+                    .cell("currency", Cell::text(t.currency_code.as_str()))
+                    .cell(
                         "min_qty",
-                        Html::text(&match t.min_quantity.as_deref() {
+                        Cell::text(match t.min_quantity.as_deref() {
                             Some(q) => format_quantity(q),
                             None => "Any".into(),
                         }),
                     )
-                    .slot("unit_price", Html::text(&format_price(&t.unit_price)))
-                    .slot(
+                    .cell("unit_price", Cell::text(format_price(&t.unit_price)))
+                    .cell(
                         "valid_from",
-                        Html::text(&format_date(state, t.valid_from.as_deref())),
+                        Cell::text(format_date(state, t.valid_from.as_deref())),
                     )
-                    .slot(
+                    .cell(
                         "valid_to",
-                        Html::text(&format_date(state, t.valid_to.as_deref())),
+                        Cell::text(format_date(state, t.valid_to.as_deref())),
                     );
                 if state.manage {
                     let id_str = t.id.to_string();
@@ -229,7 +291,31 @@ pub(super) fn render_view(state: &PricingState) -> Result<Html> {
                 Ok(row)
             })
             .collect::<Result<Vec<_>>>()?;
-        let mut table = FlexTable::new("price-tiers-table", cols, rows);
+        let mut table = FlexTable::new("price-tiers-table", cols, rows)
+            .phone_table()
+            .phone_columns(if state.manage {
+                &[
+                    "target",
+                    "product",
+                    "min_qty",
+                    "unit_price",
+                    "currency",
+                    "valid_from",
+                    "valid_to",
+                    "active",
+                    "actions",
+                ]
+            } else {
+                &[
+                    "target",
+                    "product",
+                    "min_qty",
+                    "unit_price",
+                    "currency",
+                    "valid_from",
+                    "valid_to",
+                ]
+            });
         table.caption = "Price tiers";
         table.framed = false;
         if state.tiers.is_empty() {
