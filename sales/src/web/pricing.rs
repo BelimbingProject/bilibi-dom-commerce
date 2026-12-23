@@ -234,8 +234,8 @@ impl PricingState {
                 .collect();
             let resolved = self.records.resolve(db, scope, &refs).await?;
             for (pid, res) in prod_ids.into_iter().zip(resolved) {
-                let pill = render(&res.pill(format!("tier-product-{pid}"), self.framed))?;
-                self.product_pills.insert(pid, pill);
+                let cell = super::pricing_view::render_product_cell(pid, &res, self.framed)?;
+                self.product_pills.insert(pid, cell);
             }
         }
 

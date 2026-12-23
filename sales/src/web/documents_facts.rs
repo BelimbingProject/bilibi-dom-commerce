@@ -645,8 +645,7 @@ pub(super) fn render_detail_facts(state: &DocState, record: &Record) -> Result<H
             );
         }
     }
-    let uses_worksheet = state.kind == "quotation" || (state.kind == "order" && editable_draft);
-    if !uses_worksheet {
+    if !editable_draft {
         facts.push(Fact {
             title: "Subtotal",
             id: "subtotal",

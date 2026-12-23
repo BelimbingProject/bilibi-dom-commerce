@@ -9,8 +9,8 @@ use bilibi_database::{Db, Error, Result};
 use bilibi_ports::TaxCode;
 use bilibi_tenancy::Scope;
 use bilibi_ui::{
-    Badge, BadgeKind, Cluster, FlexColumn, FlexRow, FlexTable, Html, StatusKind, Worksheet,
-    WorksheetColumn, WorksheetRow, WorksheetSummaryRow,
+    Badge, BadgeKind, Cell, Cluster, ColumnType, FlexColumn, FlexRow, FlexTable, Html, StatusKind,
+    Worksheet, WorksheetColumn, WorksheetRow, WorksheetSummaryRow,
 };
 use rust_decimal::Decimal;
 use serde_json::{json, Value};
@@ -19,11 +19,8 @@ use std::str::FromStr;
 const META_PRODUCT_ID: &str = "product_id";
 const META_PRODUCT_DESCRIPTION: &str = "product_description";
 
-pub(super) fn render_tax_codes_strip(
-    tax_codes: Option<&[TaxCode]>,
-    can_edit: bool,
-) -> Result<Html> {
-    let Some(codes) = tax_codes.filter(|_| can_edit) else {
+pub(super) fn render_tax_codes_strip(tax_codes: Option<&[TaxCode]>) -> Result<Html> {
+    let Some(codes) = tax_codes else {
         return Ok(Html::EMPTY);
     };
     let mut parts = Vec::with_capacity(codes.len() + 1);
@@ -49,7 +46,6 @@ pub(super) fn render_tax_codes_strip(
 pub(super) fn render_lines_worksheet(
     record: &Record,
     lines: &[Value],
-    can_edit: bool,
     tax_codes: Option<&[TaxCode]>,
 ) -> Result<Html> {
     let tax_placeholder = tax_codes
@@ -137,78 +133,122 @@ pub(super) fn render_lines_worksheet(
     let grid = Worksheet::new("document-lines", "save_grid_lines", columns, rows)
         .summary(summary)
         .currency(text(&record.facts, "currency_code"))
-        .readonly(!can_edit);
+        .readonly(false);
     render(&grid)
 }
 
-pub(super) fn render_lines_table(kind: &str, lines: &[Value]) -> Result<Html> {
-    let columns: &[(&str, &str)] = match kind {
+pub(super) fn render_lines_table(kind: &str, record: &Record, lines: &[Value]) -> Result<Html> {
+    let columns: &[(&str, &str, &str, bool)] = match kind {
         "delivery" => &[
-            ("description", "Description"),
-            ("ordered_quantity", "Ordered"),
-            ("quantity", "Delivery quantity"),
-            ("unit", "Unit"),
+            ("description", "Description", "Description", false),
+            ("ordered_quantity", "Ordered", "Ordered", true),
+            ("quantity", "Delivery quantity", "Delivery qty", true),
+            ("unit", "Unit", "Unit", false),
         ],
         "return" => &[
-            ("description", "Description"),
-            ("delivered_quantity", "Delivered"),
-            ("quantity", "Return quantity"),
-            ("unit", "Unit"),
-            ("unit_price", "Unit price"),
-            ("total", "Total"),
+            ("description", "Description", "Description", false),
+            ("delivered_quantity", "Delivered", "Delivered", true),
+            ("quantity", "Return quantity", "Return qty", true),
+            ("unit", "Unit", "Unit", false),
+            ("unit_price", "Unit price", "Unit price", true),
+            ("total", "Total", "Total", true),
+        ],
+        "quotation" => &[
+            ("description", "Description", "Description", false),
+            ("quantity", "Quantity", "Qty", true),
+            ("unit", "Unit", "Unit", false),
+            ("unit_price", "Unit price", "Unit price", true),
+            ("tax_code", "Tax code", "Tax code", false),
+            ("tax_rate", "Tax %", "Tax %", true),
+            ("tax_total", "Tax", "Tax", true),
+            ("total", "Total", "Total", true),
         ],
         _ => &[
-            ("description", "Description"),
-            ("quantity", "Ordered"),
-            ("shipped", "Shipped"),
-            ("delivered", "Delivered"),
-            ("remaining", "Remaining"),
-            ("available", "Available"),
-            ("returned", "Returned"),
-            ("returnable", "Returnable"),
-            ("unit", "Unit"),
-            ("unit_price", "Unit price"),
-            ("total", "Total"),
+            ("description", "Description", "Description", false),
+            ("quantity", "Ordered", "Ordered", true),
+            ("shipped", "Shipped", "Shipped", true),
+            ("delivered", "Delivered", "Delivered", true),
+            ("remaining", "Remaining", "Remaining", true),
+            ("available", "Available", "Available", true),
+            ("returned", "Returned", "Returned", true),
+            ("returnable", "Returnable", "Returnable", true),
+            ("unit", "Unit", "Unit", false),
+            ("unit_price", "Unit price", "Unit price", true),
+            ("total", "Total", "Total", true),
         ],
     };
-    let mut table = FlexTable::new(
-        "document-lines",
-        columns
-            .iter()
-            .map(|(k, l)| FlexColumn::new(k, k, l))
-            .collect(),
-        lines
-            .iter()
-            .enumerate()
-            .map(|(i, l)| {
-                let mut row = FlexRow::new(i.to_string());
-                for (k, _) in columns {
-                    let raw = text(l, k);
-                    let formatted;
-                    let shown = match *k {
-                        "unit_price" => {
-                            formatted = format_price(raw);
-                            formatted.as_str()
-                        }
-                        "total" | "tax_total" => {
-                            formatted = format_money(raw);
-                            formatted.as_str()
-                        }
-                        "quantity" | "ordered_quantity" | "delivered_quantity" | "shipped"
-                        | "delivered" | "remaining" | "available" | "returned" | "returnable" => {
-                            formatted = format_quantity(raw);
-                            formatted.as_str()
-                        }
-                        _ => raw,
-                    };
-                    row = row.slot(k, Html::text(shown));
+    let flex_columns = columns
+        .iter()
+        .map(|&(k, label, short, numeric)| {
+            let mut col = FlexColumn::new(k, k, label)
+                .short(short)
+                .fixed()
+                .unsortable();
+            if numeric {
+                col = col.typed(ColumnType::Decimal).right();
+            }
+            col
+        })
+        .collect();
+    let mut rows: Vec<FlexRow> = lines
+        .iter()
+        .enumerate()
+        .map(|(i, l)| {
+            let mut row = FlexRow::new(i.to_string());
+            for &(k, _, _, _) in columns {
+                let raw = text(l, k);
+                let shown = match k {
+                    "unit_price" => format_price(raw),
+                    "total" | "tax_total" => format_money(raw),
+                    "quantity" | "ordered_quantity" | "delivered_quantity" | "shipped"
+                    | "delivered" | "remaining" | "available" | "returned" | "returnable"
+                    | "tax_rate" => format_quantity(raw),
+                    _ => raw.to_owned(),
+                };
+                row = row.cell(k, Cell::text(shown));
+            }
+            row
+        })
+        .collect();
+    if !lines.is_empty() && kind != "delivery" {
+        let mut total_row = FlexRow::new("total").total();
+        for &(k, _, _, _) in columns {
+            total_row = match k {
+                "description" => total_row.cell(k, Cell::text("Total")),
+                "tax_total" => total_row.cell(
+                    k,
+                    Cell::text(format_money(text(&record.facts, "tax_total"))),
+                ),
+                "total" => {
+                    total_row.cell(k, Cell::text(format_money(text(&record.facts, "total"))))
                 }
-                row
-            })
-            .collect(),
-    );
-    if kind == "order" {
-        table = table.phone_columns(&["description", "quantity", "shipped", "delivered", "total"]);
+                _ => total_row.slot(k, Html::EMPTY),
+            };
+        }
+        rows.push(total_row);
+    }
+    let mut table = FlexTable::new("document-lines", flex_columns, rows).phone_table();
+    let phone_cols: &[&str] = match kind {
+        "quotation" => &["description", "quantity", "unit_price", "total"],
+        "order" => &[
+            "description",
+            "quantity",
+            "unit_price",
+            "total",
+            "shipped",
+            "delivered",
+        ],
+        "return" => &[
+            "description",
+            "quantity",
+            "unit_price",
+            "total",
+            "delivered_quantity",
+        ],
+        _ => &[],
+    };
+    if !phone_cols.is_empty() {
+        table = table.phone_columns(phone_cols);
     }
     table.caption = "Lines";
     table.framed = false;

@@ -101,20 +101,16 @@ pub(super) fn render_view(state: &DocState) -> Result<Html> {
         }
 
         if let Some(lines) = record.facts["lines"].as_array() {
-            if matches!(state.kind, "quotation" | "order")
-                && (can_edit_draft_lines || state.kind == "quotation")
-            {
+            if can_edit_draft_lines {
                 let tc = state.tax_codes.as_deref();
                 body = super::documents_grid::render_lines_worksheet(
                     record,
                     state.grid_lines(record).unwrap_or(lines),
-                    can_edit_draft_lines,
                     tc,
                 )?;
-                lines_card_actions =
-                    super::documents_grid::render_tax_codes_strip(tc, can_edit_draft_lines)?;
+                lines_card_actions = super::documents_grid::render_tax_codes_strip(tc)?;
             } else {
-                body = super::documents_grid::render_lines_table(state.kind, lines)?;
+                body = super::documents_grid::render_lines_table(state.kind, record, lines)?;
             }
         }
         if can_edit_draft_lines
