@@ -13,7 +13,7 @@ use bilibi_tenancy::Scope;
 use bilibi_ui::{
     page::{
         Change as LiveChange, LiveState, MountFuture, Page, PageBody, PageFuture, PageRequest,
-        Subscription as LiveSubscription,
+        PanelSpec, Subscription as LiveSubscription,
     },
     Html,
 };
@@ -92,6 +92,41 @@ pub(crate) fn record_panels() -> bilibi_module_registry::Result<Vec<RecordPanel>
     }
     panels.sort_by(|a, b| a.embed.cmp(b.embed));
     Ok(panels)
+}
+
+pub(super) fn select_panels(
+    available: &[RecordPanel],
+    record: &crate::Record,
+    admits: impl Fn(&RecordPanel) -> bool,
+) -> Vec<documents::DocPanel> {
+    let rec_kind = record_kind_for(&record.kind);
+    let hide_header_actions =
+        matches!(record.kind.as_str(), "order" | "delivery") && crate::external::is_marked(record);
+    let action_slot = header_action_slot(&record.kind);
+    available
+        .iter()
+        .filter(|&panel| {
+            panel.record_kind == rec_kind
+                && admits(panel)
+                && !(hide_header_actions && panel.slot == action_slot)
+        })
+        .map(|panel| documents::DocPanel {
+            slot: panel.slot,
+            spec: PanelSpec {
+                id: panel.id.clone(),
+                embed: panel.embed.into(),
+                path: [
+                    ("id".into(), record.id.to_string()),
+                    ("company_id".into(), record.company_id.to_string()),
+                    ("kind".into(), record.kind.clone()),
+                    ("status".into(), record.status.clone()),
+                    ("panel".into(), panel.id.clone()),
+                ]
+                .into(),
+                query: HashMap::new(),
+            },
+        })
+        .collect()
 }
 
 #[derive(Default)]
@@ -471,5 +506,173 @@ impl Page<Scope, Error> for Pages {
             };
             Ok(Some(boxed))
         })
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::{select_panels, RecordPanel};
+    use crate::{Record, VIEW};
+    use bilibi_module_registry::contributions::Access;
+    use serde_json::json;
+    use std::collections::BTreeMap;
+
+    fn sample_record(kind: &str, status: &str, marked: bool) -> Record {
+        Record {
+            id: 42,
+            revision: 1,
+            company_id: 7,
+            kind: kind.into(),
+            code: "1001".into(),
+            status: status.into(),
+            facts: json!({}),
+            shipping: json!({}),
+            custom_fields: json!({}),
+            external_source: marked.then(|| "Previous ledger".into()),
+            external_reference: marked.then(|| "EXT-1".into()),
+            external_on: marked.then(|| "2024-06-01".into()),
+        }
+    }
+
+    fn sample_panel(
+        id: &str,
+        record_kind: &'static str,
+        slot: &'static str,
+        embed: &'static str,
+    ) -> RecordPanel {
+        RecordPanel {
+            id: id.into(),
+            record_kind,
+            slot,
+            embed,
+            access: Access::Capability(VIEW),
+        }
+    }
+
+    #[test]
+    fn marked_order_omits_header_action_panels_and_keeps_bottom_panels() {
+        let available = vec![
+            sample_panel(
+                "order-header-action",
+                "commerce/sales.order",
+                "record.sales_order.actions",
+                "other/domain.order_action",
+            ),
+            sample_panel(
+                "order-bottom-context",
+                "commerce/sales.order",
+                "record.sales_order.bottom",
+                "other/domain.order_context",
+            ),
+        ];
+        for status in ["draft", "confirmed", "finished"] {
+            let record = sample_record("order", status, true);
+            let selected = select_panels(&available, &record, |_| true);
+            assert_eq!(selected.len(), 1);
+            assert_eq!(selected[0].spec.id, "order-bottom-context");
+            assert_eq!(selected[0].slot, "record.sales_order.bottom");
+            let path: BTreeMap<String, String> =
+                selected[0].spec.path.clone().into_iter().collect();
+            assert_eq!(
+                path,
+                BTreeMap::from([
+                    ("company_id".into(), "7".into()),
+                    ("id".into(), "42".into()),
+                    ("kind".into(), "order".into()),
+                    ("panel".into(), "order-bottom-context".into()),
+                    ("status".into(), status.into()),
+                ])
+            );
+        }
+    }
+
+    #[test]
+    fn marked_delivery_omits_header_action_panels_and_keeps_bottom_panels() {
+        let available = vec![
+            sample_panel(
+                "delivery-header-action",
+                "commerce/sales.delivery",
+                "record.sales_delivery.actions",
+                "other/domain.delivery_action",
+            ),
+            sample_panel(
+                "delivery-bottom-context",
+                "commerce/sales.delivery",
+                "record.sales_delivery.bottom",
+                "other/domain.delivery_context",
+            ),
+        ];
+        for status in ["draft", "shipped", "finished"] {
+            let record = sample_record("delivery", status, true);
+            let selected = select_panels(&available, &record, |_| true);
+            assert_eq!(selected.len(), 1);
+            assert_eq!(selected[0].spec.id, "delivery-bottom-context");
+            assert_eq!(selected[0].slot, "record.sales_delivery.bottom");
+            let path: BTreeMap<String, String> =
+                selected[0].spec.path.clone().into_iter().collect();
+            assert_eq!(path.len(), 5);
+        }
+    }
+
+    #[test]
+    fn unmarked_records_keep_header_action_and_bottom_panels() {
+        let available = vec![
+            sample_panel(
+                "order-header-action",
+                "commerce/sales.order",
+                "record.sales_order.actions",
+                "other/domain.order_action",
+            ),
+            sample_panel(
+                "order-bottom-context",
+                "commerce/sales.order",
+                "record.sales_order.bottom",
+                "other/domain.order_context",
+            ),
+            sample_panel(
+                "delivery-header-action",
+                "commerce/sales.delivery",
+                "record.sales_delivery.actions",
+                "other/domain.delivery_action",
+            ),
+            sample_panel(
+                "delivery-bottom-context",
+                "commerce/sales.delivery",
+                "record.sales_delivery.bottom",
+                "other/domain.delivery_context",
+            ),
+            sample_panel(
+                "quotation-header-action",
+                "commerce/sales.quotation",
+                "record.sales_quotation.actions",
+                "other/domain.quotation_action",
+            ),
+            sample_panel(
+                "return-header-action",
+                "commerce/sales.return",
+                "record.sales_return.actions",
+                "other/domain.return_action",
+            ),
+        ];
+
+        for (kind, status, expected) in [
+            (
+                "order",
+                "confirmed",
+                vec!["order-header-action", "order-bottom-context"],
+            ),
+            (
+                "delivery",
+                "draft",
+                vec!["delivery-header-action", "delivery-bottom-context"],
+            ),
+            ("quotation", "draft", vec!["quotation-header-action"]),
+            ("return", "draft", vec!["return-header-action"]),
+        ] {
+            let record = sample_record(kind, status, false);
+            let selected = select_panels(&available, &record, |_| true);
+            let ids: Vec<&str> = selected.iter().map(|p| p.spec.id.as_str()).collect();
+            assert_eq!(ids, expected);
+        }
     }
 }

@@ -9,15 +9,18 @@ use bilibi_agent_api::{
 };
 use bilibi_authz::{SystemAuthentication, SystemScope};
 use bilibi_database::{page_write, Db, Error, Result};
-use bilibi_module_registry::Services;
+use bilibi_module_registry::{
+    contributions::{Embed, EmbedContext, EMBEDS},
+    Contribution, Services,
+};
 use bilibi_tenancy::{Authentication, Scope};
 use bilibi_ui::{
     download::{DownloadRequest, DownloadService},
-    page::{LiveInput, LiveRequest, PageRequest, PageService},
+    page::{LiveInput, LiveRequest, PageRequest, PageService, PanelSpec},
 };
 use bilibi_walkthrough_fixture::Checking;
 use serde_json::{json, Value};
-use std::collections::HashMap;
+use std::collections::{BTreeSet, HashMap};
 
 const MASTER: &str = "This record was loaded from another system, which is the master. It cannot change status, be released, be cancelled, be invoiced, or gain a delivery order here.";
 const SOURCE: &str = "Previous ledger";
@@ -188,6 +191,72 @@ async fn post_detail(
     Ok(html)
 }
 
+async fn mounted_panels(
+    pages: &PageService<Scope, Error>,
+    db: &mut Db,
+    scope: &Scope,
+    credential: &str,
+    operation: &'static str,
+    id: i64,
+) -> Result<Vec<PanelSpec>> {
+    let path = HashMap::from([("id".into(), id.to_string())]);
+    let query = HashMap::new();
+    let mut state = pages
+        .0
+        .mount(PageRequest {
+            db,
+            operation,
+            scope: Some(scope),
+            path: &path,
+            query: &query,
+            body: &[],
+            framed: false,
+        })
+        .await?
+        .ok_or(Error::Internal)?;
+    state
+        .update(LiveRequest {
+            db,
+            scope,
+            credential,
+            input: LiveInput::Params(&query),
+        })
+        .await?;
+    Ok(state.panels())
+}
+
+fn header_action_panel_ids(record_kind: &str, action_slot: &str) -> BTreeSet<String> {
+    inventory::iter::<Contribution>
+        .into_iter()
+        .filter(|entry| entry.consumer == EMBEDS)
+        .filter_map(|entry| {
+            let embed = entry.get::<Embed>().ok()?;
+            match embed.context {
+                EmbedContext::Record { kind }
+                    if kind == record_kind && embed.slot == action_slot =>
+                {
+                    Some(format!(
+                        "sales-record-panel-{}",
+                        entry.id.replace(['.', '/'], "-")
+                    ))
+                }
+                _ => None,
+            }
+        })
+        .collect()
+}
+
+fn uses_standard_panel_path(panel: &PanelSpec) -> bool {
+    let keys: BTreeSet<String> = panel.path.clone().into_iter().map(|(key, _)| key).collect();
+    keys == BTreeSet::from([
+        "company_id".into(),
+        "id".into(),
+        "kind".into(),
+        "panel".into(),
+        "status".into(),
+    ])
+}
+
 fn hides_loaded_actions(html: &str, reference: &str) -> bool {
     // The page shows the load date in the same form as the other dates.
     html.contains("Loaded from Previous ledger on ")
@@ -345,9 +414,15 @@ pub async fn run(
     )?;
 
     let open_page = render_detail(&pages, db, manager, "order", open_id).await?;
+    let order_action_panels =
+        header_action_panel_ids("commerce/sales.order", "record.sales_order.actions");
+    let open_panels = mounted_panels(&pages, db, manager, &token, "order", open_id).await?;
     check(
-        hides_loaded_actions(&open_page, "OPEN-1"),
-        "a loaded sales order page names the source and hides Change status, Release, Cancel, Create draft invoice and + Delivery order",
+        hides_loaded_actions(&open_page, "OPEN-1")
+            && open_panels
+                .iter()
+                .all(|panel| !order_action_panels.contains(&panel.id) && uses_standard_panel_path(panel)),
+        "a loaded sales order page names the source and hides Change status, Release, Cancel, Create draft invoice, + Delivery order and header action panels",
     )?;
 
     let cancel_page = post_detail(
@@ -475,11 +550,18 @@ pub async fn run(
     let delivery_id = delivery["id"].as_i64().ok_or(Error::Invalid)?;
     let delivery_subject = format!("delivery:{delivery_id}");
     let delivery_page = render_detail(&pages, db, manager, "delivery", delivery_id).await?;
+    let delivery_action_panels =
+        header_action_panel_ids("commerce/sales.delivery", "record.sales_delivery.actions");
+    let delivery_panels =
+        mounted_panels(&pages, db, manager, &token, "delivery", delivery_id).await?;
     check(
         delivery["record"]["status"] == "draft"
             && delivery["record"]["external_source"] == SOURCE
-            && hides_loaded_actions(&delivery_page, "OPEN-1-DO"),
-        "a loader can save a marked delivery, and the page hides the same actions",
+            && hides_loaded_actions(&delivery_page, "OPEN-1-DO")
+            && delivery_panels.iter().all(|panel| {
+                !delivery_action_panels.contains(&panel.id) && uses_standard_panel_path(panel)
+            }),
+        "a loader can save a marked delivery, and the page hides the same actions and header action panels",
     )?;
     let deliver_page = post_detail(
         &pages,
@@ -842,6 +924,30 @@ pub async fn run(
     )
     .await?;
     let ordinary_delivery_id = ordinary_delivery["id"].as_i64().ok_or(Error::Invalid)?;
+    let plain_panels = mounted_panels(&pages, db, manager, &token, "order", plain_id).await?;
+    let ordinary_delivery_panels = mounted_panels(
+        &pages,
+        db,
+        manager,
+        &token,
+        "delivery",
+        ordinary_delivery_id,
+    )
+    .await?;
+    let open_panel_ids: BTreeSet<&str> = open_panels.iter().map(|p| p.id.as_str()).collect();
+    let delivery_panel_ids: BTreeSet<&str> =
+        delivery_panels.iter().map(|p| p.id.as_str()).collect();
+    check(
+        plain_panels
+            .iter()
+            .filter(|panel| !order_action_panels.contains(&panel.id))
+            .all(|panel| open_panel_ids.contains(panel.id.as_str()))
+            && ordinary_delivery_panels
+                .iter()
+                .filter(|panel| !delivery_action_panels.contains(&panel.id))
+                .all(|panel| delivery_panel_ids.contains(panel.id.as_str())),
+        "marked orders and deliveries keep their bottom context panels",
+    )?;
     let ordinary_confirm = post_detail(
         &pages,
         &contracts,
