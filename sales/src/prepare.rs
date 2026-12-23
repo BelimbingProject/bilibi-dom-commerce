@@ -313,12 +313,7 @@ pub(crate) async fn prepare(
 
     if action == "order.update_shipping" {
         let old = p.old.as_ref().ok_or(Error::NotFound)?;
-        if !matches!(old.status.as_str(), "draft" | "confirmed") {
-            return Err(bilibi_agent_api::invalid(
-                "status",
-                "Shipping details cannot be updated on a cancelled sales order.",
-            ));
-        }
+        shipping::check_editable_status(&old.status)?;
         if old.status == "confirmed" && shipping::is_fully_delivered(c, scope, co, old).await? {
             return Err(bilibi_agent_api::invalid(
                 "status",
@@ -588,6 +583,7 @@ pub(crate) async fn prepare(
     if kind == "order"
         && (v["quotation_id"].as_i64().is_some() || v["quotation_number"].as_i64().is_some())
     {
+        crate::external::refuse_fields(v, "an order created from a quotation")?;
         if v.get("customer_code").is_some_and(|x| !x.is_null())
             || v.get("lines").is_some_and(|x| !x.is_null())
         {

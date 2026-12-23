@@ -140,6 +140,20 @@ pub(crate) fn merge(current: &Value, patch: &Value) -> Result<Value> {
     Ok(Value::Object(out))
 }
 
+pub(crate) fn check_editable_status(status: &str) -> Result<()> {
+    match status {
+        "draft" | "confirmed" => Ok(()),
+        "finished" => Err(bilibi_agent_api::invalid(
+            "status",
+            "Shipping details cannot be updated on a finished sales order.",
+        )),
+        _ => Err(bilibi_agent_api::invalid(
+            "status",
+            "Shipping details cannot be updated on a cancelled sales order.",
+        )),
+    }
+}
+
 /// True when every line on the sales order has delivered quantity >= ordered quantity.
 pub(crate) async fn is_fully_delivered(
     c: &dyn OperationClient,

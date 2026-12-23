@@ -252,8 +252,7 @@ pub(crate) async fn commit_write(
         p.external,
     )
     .await?;
-    let quiet_finish = record.status == "finished";
-    if record.kind == "order" && (created || changed) && !quiet_finish {
+    if record.kind == "order" && (created || changed) {
         let services = services()?;
         let name = if created {
             ORDER_CREATED
@@ -367,7 +366,7 @@ pub(crate) async fn commit_write(
                 .await?;
         }
     }
-    if record.kind == "order" && changed && !quiet_finish {
+    if record.kind == "order" && changed {
         let services = services()?;
         let lines = record.facts["lines"]
             .as_array()
@@ -654,6 +653,11 @@ pub(crate) fn schema(action: &str) -> Value {
         } else {
             schema["properties"]["status"]["enum"] = json!(["confirmed", "cancelled"]);
         }
+    } else if action == "order.create" {
+        schema["properties"]["status"]["enum"] = json!(["confirmed"]);
+        schema["properties"]["status"]["description"] = json!(
+            "Optional initial status. Only 'confirmed' is accepted, and only together with external_source, external_reference and external_on by a caller with commerce.sales.external.load."
+        );
     }
     if action == "quotation.update" {
         schema["properties"]["lines"]["description"] = json!(

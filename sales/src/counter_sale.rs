@@ -23,9 +23,14 @@ const DELIVERY_DELIVERED: &str = "delivery.transition";
 fn counter_schema() -> Value {
     let mut schema = schema(ORDER_POSTED);
     if let Some(properties) = schema["properties"].as_object_mut() {
-        // A counter sale always starts a new order; it cannot copy a quotation.
+        // A counter sale always starts a new order; it cannot copy a quotation
+        // or carry external load fields.
         properties.remove("quotation_id");
         properties.remove("quotation_number");
+        properties.remove("external_source");
+        properties.remove("external_reference");
+        properties.remove("external_on");
+        properties.remove("status");
     }
     schema["required"] = json!([
         "company_id",
@@ -100,7 +105,9 @@ impl WriteHandler for CounterSale {
     ) -> OperationFuture<'a> {
         Box::pin(async move {
             let company = prepare::integer(v, "company_id")?;
+            crate::authorize(c, s, company, MANAGE).await?;
             crate::authorize(c, s, company, CONFIRM).await?;
+            crate::external::refuse_fields(v, "a counter sale")?;
             if v.get("lines")
                 .and_then(Value::as_array)
                 .is_none_or(Vec::is_empty)
@@ -129,6 +136,7 @@ impl WriteHandler for CounterSale {
             // Fail early with the same words the order confirmation uses.
             crate::authorize(tx.sql(), s, company, MANAGE).await?;
             crate::authorize(tx.sql(), s, company, CONFIRM).await?;
+            crate::external::refuse_fields(v, "a counter sale")?;
 
             let mut input = v.clone();
             CounterSale.bind_defaults(&mut input);

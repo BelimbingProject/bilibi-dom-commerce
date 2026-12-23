@@ -206,7 +206,7 @@ inventory::submit! {
         provenance!(),
         &VocabularyContribution {
             domains: &["commerce"],
-            verbs: &["confirm", "fail", "load", "clear"],
+            verbs: &["confirm", "fail", "load"],
             capabilities: &[
                 C::tenant(VIEW),
                 C::tenant(MANAGE),
@@ -215,7 +215,6 @@ inventory::submit! {
                 C::tenant(crate::follow_up::MANAGE),
                 C::tenant(crate::quotation_mail_worker::MAIL_FAIL),
                 C::tenant(crate::external::LOAD),
-                C::tenant(crate::external::CLEAR),
             ],
             roles: &[
                 RoleDefinition {
@@ -229,7 +228,6 @@ inventory::submit! {
                         CONFIRM,
                         crate::SETTINGS_MANAGE,
                         crate::follow_up::MANAGE,
-                        crate::external::CLEAR,
                     ],
                 },
                 RoleDefinition::staff(&[VIEW, MANAGE, CONFIRM, crate::follow_up::MANAGE]),

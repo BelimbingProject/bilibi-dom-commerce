@@ -86,10 +86,12 @@ fn document(
         (false, "draft") => "Draft",
         (false, "shipped") => "Shipped",
         (false, "delivered") => "Delivered",
+        (false, "finished") => "Finished",
         (false, "cancelled") => "Cancelled",
         (true, "draft") => "Draf",
         (true, "shipped") => "Dihantar",
         (true, "delivered") => "Telah diterima",
+        (true, "finished") => "Selesai",
         (true, "cancelled") => "Dibatalkan",
         _ => return Err(Error::Invalid),
     };

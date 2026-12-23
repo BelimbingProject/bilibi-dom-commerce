@@ -1,6 +1,6 @@
-//! Loaded orders and deliveries stay under the other system until cut-over.
-//! The page and the operations refuse invoicing and cancellation. Finishing
-//! publishes no invoice or stock event. Clearing the mark needs a separate capability.
+//! Loaded orders and deliveries stay under the other system. The page and the
+//! operations refuse invoicing and cancellation, and finishing publishes no
+//! invoice or stock event.
 use crate::{check, write, Held, COMPANY, TENANT};
 use bilibi_agent_api::{
     page::PageContracts,
@@ -11,7 +11,10 @@ use bilibi_authz::{SystemAuthentication, SystemScope};
 use bilibi_database::{page_write, Db, Error, Result};
 use bilibi_module_registry::Services;
 use bilibi_tenancy::{Authentication, Scope};
-use bilibi_ui::page::{LiveInput, LiveRequest, PageRequest, PageService};
+use bilibi_ui::{
+    download::{DownloadRequest, DownloadService},
+    page::{LiveInput, LiveRequest, PageRequest, PageService},
+};
 use bilibi_walkthrough_fixture::Checking;
 use serde_json::{json, Value};
 use std::collections::HashMap;
@@ -211,6 +214,8 @@ pub async fn run(
     let registry = services.get::<Registry>("base/agent_api.registry")?;
     let contracts = services.get::<PageContracts>(bilibi_agent_api::page::SERVICE)?;
     let pages = services.get::<PageService<Scope, Error>>("commerce/sales.pages")?;
+    let delivery_print =
+        services.get::<DownloadService<Scope, Error>>("commerce/sales.delivery-print")?;
     let token = credential(db, services).await?;
 
     let person = preview(
@@ -235,6 +240,71 @@ pub async fn run(
             && message(&person, "external_source")
                 == "A person cannot record an external source. Use the data load.",
         "a person cannot set an external source on a sales order",
+    )?;
+
+    let empty_confirmed = preview(
+        db,
+        plans,
+        &loader,
+        "commerce.sales.order.create",
+        json!({
+            "company_id": COMPANY,
+            "customer_kind": "company",
+            "customer_code": "company_002",
+            "currency_code": "MYR",
+            "status": "confirmed",
+            "lines": [],
+            "external_source": SOURCE,
+            "external_reference": "NO-LINES",
+            "external_on": ON,
+        }),
+    )
+    .await?;
+    check(
+        empty_confirmed["valid"] == false
+            && message(&empty_confirmed, "lines")
+                == "Add at least one line before confirming this sales order.",
+        "a confirmed loaded order without lines is refused",
+    )?;
+
+    let counter_external = preview(
+        db,
+        plans,
+        manager,
+        "commerce.sales.counter_sale.post",
+        json!({
+            "company_id": COMPANY,
+            "customer_kind": "company",
+            "customer_code": "company_002",
+            "currency_code": "MYR",
+            "lines": [line("Counter attempt")],
+            "external_source": SOURCE,
+            "external_reference": "NO-COUNTER",
+            "external_on": ON,
+        }),
+    )
+    .await?;
+    let counter_status = preview(
+        db,
+        plans,
+        manager,
+        "commerce.sales.counter_sale.post",
+        json!({
+            "company_id": COMPANY,
+            "customer_kind": "company",
+            "customer_code": "company_002",
+            "currency_code": "MYR",
+            "lines": [line("Counter status attempt")],
+            "status": "confirmed",
+        }),
+    )
+    .await?;
+    check(
+        counter_external["valid"] == false
+            && !message(&counter_external, "external_source").is_empty()
+            && counter_status["valid"] == false
+            && !message(&counter_status, "status").is_empty(),
+        "counter sale refuses external source fields and status on preview",
     )?;
 
     let open = write(
@@ -610,97 +680,165 @@ pub async fn run(
         "order and delivery lists can filter Finished, and a finished order is not under Cancelled",
     )?;
 
-    let clear_denied = preview(
-        db,
-        plans,
-        &loader,
-        "commerce.sales.external.clear",
-        json!({"company_id": COMPANY, "id": open_id, "revision": 2, "kind": "order"}),
-    )
-    .await?;
+    let delivery_pdf = delivery_print
+        .0
+        .serve(DownloadRequest {
+            operation: "delivery_pdf",
+            scope: manager,
+            path: &HashMap::from([("id".into(), delivery_id.to_string())]),
+            query: &HashMap::new(),
+            db,
+        })
+        .await?;
     check(
-        clear_denied["valid"] == false
-            && clear_denied["results"][0]["error"]["code"] == "missing_capability"
-            && clear_denied["results"][0]["error"]["capability"] == "commerce.sales.external.clear",
-        "taking the mark off needs the clear capability",
+        delivery_pdf.content_type == "application/pdf" && delivery_pdf.bytes.starts_with(b"%PDF-"),
+        "a finished delivery can download its PDF",
     )?;
-    let cleared_finished = write(
+
+    let finished_shipping = preview(
         db,
         plans,
         manager,
-        "commerce.sales.external.clear",
+        "commerce.sales.order.update_shipping",
+        json!({
+            "company_id": COMPANY,
+            "id": open_id,
+            "revision": 2,
+            "vessel_voyage": "MV Example"
+        }),
+    )
+    .await?;
+    check(
+        finished_shipping["valid"] == false
+            && message(&finished_shipping, "status")
+                == "Shipping details cannot be updated on a finished sales order.",
+        "updating shipping on a finished order says it is finished, not cancelled",
+    )?;
+
+    let finish_again = preview(
+        db,
+        plans,
+        &loader,
+        "commerce.sales.external.finish",
         json!({"company_id": COMPANY, "id": open_id, "revision": 2, "kind": "order"}),
     )
     .await?;
     check(
-        cleared_finished["record"]["status"] == "finished"
-            && cleared_finished["record"].get("external_source").is_none()
-            && event_count(checking, "commerce/sales.order_confirmed", &open_subject).await? == 0
-            && event_count(
-                checking,
-                "commerce/sales.delivery_delivered",
-                &delivery_subject,
-            )
-            .await?
-                == 0,
-        "clearing a finished order leaves it finished and still publishes nothing",
+        finish_again["valid"] == false && !message(&finish_again, "status").is_empty(),
+        "finish preview refuses a record that is already finished",
     )?;
 
-    let handoff = write(
+    let quote = write(
+        db,
+        plans,
+        manager,
+        "commerce.sales.quotation.create",
+        json!({
+            "company_id": COMPANY,
+            "customer_kind": "company",
+            "customer_code": "company_002",
+            "currency_code": "MYR",
+            "valid_until": "2999-12-31",
+            "lines": [line("Quoted item")],
+        }),
+    )
+    .await?;
+    let quote_id = quote["id"].as_i64().ok_or(Error::Invalid)?;
+    let _ = write(
+        db,
+        plans,
+        manager,
+        "commerce.sales.quotation.transition",
+        json!({"company_id": COMPANY, "id": quote_id, "revision": 1, "status": "accepted"}),
+    )
+    .await?;
+    let quote_external = preview(
         db,
         plans,
         &loader,
         "commerce.sales.order.create",
         json!({
             "company_id": COMPANY,
-            "customer_kind": "company",
-            "customer_code": "company_002",
-            "currency_code": "MYR",
-            "status": "confirmed",
-            "lines": [line("Handoff order")],
+            "quotation_id": quote_id,
             "external_source": SOURCE,
-            "external_reference": "OPEN-2",
+            "external_reference": "QUOTE-EXT",
             "external_on": ON,
         }),
     )
     .await?;
-    let handoff_id = handoff["id"].as_i64().ok_or(Error::Invalid)?;
-    let handoff_subject = format!("order:{handoff_id}");
-    let cleared = write(
+    let quote_status = preview(
         db,
         plans,
-        manager,
-        "commerce.sales.external.clear",
-        json!({"company_id": COMPANY, "id": handoff_id, "revision": 1, "kind": "order"}),
+        &loader,
+        "commerce.sales.order.create",
+        json!({
+            "company_id": COMPANY,
+            "quotation_id": quote_id,
+            "status": "confirmed",
+        }),
     )
     .await?;
     check(
-        cleared["record"]["status"] == "confirmed"
-            && cleared["record"].get("external_source").is_none()
-            && event_count(checking, "commerce/sales.order_confirmed", &handoff_subject).await?
-                == 1
+        quote_external["valid"] == false
+            && !message(&quote_external, "external_source").is_empty()
+            && quote_status["valid"] == false
+            && !message(&quote_status, "status").is_empty(),
+        "an order created from a quotation refuses external source fields and status",
+    )?;
+
+    let plain = write(
+        db,
+        plans,
+        manager,
+        "commerce.sales.order.create",
+        json!({
+            "company_id": COMPANY,
+            "customer_kind": "company",
+            "customer_code": "company_002",
+            "currency_code": "MYR",
+            "lines": [line("Unmarked order")],
+        }),
+    )
+    .await?;
+    let plain_id = plain["id"].as_i64().ok_or(Error::Invalid)?;
+    let finish_unmarked = preview(
+        db,
+        plans,
+        &loader,
+        "commerce.sales.external.finish",
+        json!({"company_id": COMPANY, "id": plain_id, "revision": 1, "kind": "order"}),
+    )
+    .await?;
+    check(
+        finish_unmarked["valid"] == false && !message(&finish_unmarked, "status").is_empty(),
+        "finish preview refuses an unmarked ordinary order",
+    )?;
+    let confirmed = write(
+        db,
+        plans,
+        manager,
+        "commerce.sales.order.transition",
+        json!({"company_id": COMPANY, "id": plain_id, "revision": 1, "status": "confirmed"}),
+    )
+    .await?;
+    check(
+        confirmed["record"]["status"] == "confirmed"
+            && confirmed["record"].get("external_source").is_none()
             && event_count(
                 checking,
-                "commerce/sales.order_status_changed",
-                &handoff_subject,
+                "commerce/sales.order_confirmed",
+                &format!("order:{plain_id}"),
             )
             .await?
                 == 1,
-        "clearing a confirmed order makes it ordinary and publishes the confirmation events",
-    )?;
-    let ordinary_page = render_detail(&pages, db, manager, "order", handoff_id).await?;
-    check(
-        ordinary_page.contains("commerce-status-fold")
-            && ordinary_page.contains("+ Delivery order")
-            && !ordinary_page.contains("The other system is the master."),
-        "after the mark is cleared the order offers the ordinary actions",
+        "an unmarked order still confirms and publishes the confirmation event",
     )?;
     let ordinary_delivery = write(
         db,
         plans,
         manager,
         "commerce.sales.delivery.create",
-        json!({"company_id": COMPANY, "order_id": handoff_id}),
+        json!({"company_id": COMPANY, "order_id": plain_id}),
     )
     .await?;
     let ordinary_delivery_id = ordinary_delivery["id"].as_i64().ok_or(Error::Invalid)?;
@@ -738,42 +876,6 @@ pub async fn run(
             .await?
                 == 1,
         "an ordinary delivery still publishes the invoice and stock event",
-    )?;
-
-    let plain = write(
-        db,
-        plans,
-        manager,
-        "commerce.sales.order.create",
-        json!({
-            "company_id": COMPANY,
-            "customer_kind": "company",
-            "customer_code": "company_002",
-            "currency_code": "MYR",
-            "lines": [line("Unmarked order")],
-        }),
-    )
-    .await?;
-    let plain_id = plain["id"].as_i64().ok_or(Error::Invalid)?;
-    let confirmed = write(
-        db,
-        plans,
-        manager,
-        "commerce.sales.order.transition",
-        json!({"company_id": COMPANY, "id": plain_id, "revision": 1, "status": "confirmed"}),
-    )
-    .await?;
-    check(
-        confirmed["record"]["status"] == "confirmed"
-            && confirmed["record"].get("external_source").is_none()
-            && event_count(
-                checking,
-                "commerce/sales.order_confirmed",
-                &format!("order:{plain_id}"),
-            )
-            .await?
-                == 1,
-        "an unmarked order still confirms and publishes the confirmation event",
     )?;
     Ok(())
 }

@@ -1,5 +1,5 @@
--- A sales order or delivery loaded from another system keeps that source
--- until cut-over. The mark is set only on insert and can only be cleared.
+-- A sales order or delivery loaded from another system keeps its external source.
+-- The mark is set only on insert and cannot be changed.
 ALTER TABLE commerce_sales_documents
   DROP CONSTRAINT commerce_sales_documents_status_check;
 ALTER TABLE commerce_sales_documents
@@ -36,7 +36,7 @@ BEGIN
   END IF;
 
   IF NEW.shipping IS DISTINCT FROM OLD.shipping THEN
-    IF NOT (OLD.kind = 'order' AND OLD.status IN ('draft', 'confirmed') AND NEW.status <> 'cancelled') THEN
+    IF NOT (OLD.kind = 'order' AND OLD.status IN ('draft', 'confirmed') AND NEW.status NOT IN ('cancelled', 'finished')) THEN
       RAISE EXCEPTION 'Commerce order shipping metadata is immutable' USING ERRCODE = 'restrict_violation';
     END IF;
   END IF;
@@ -44,11 +44,7 @@ BEGIN
   IF OLD.external_source IS DISTINCT FROM NEW.external_source
      OR OLD.external_reference IS DISTINCT FROM NEW.external_reference
      OR OLD.external_on IS DISTINCT FROM NEW.external_on THEN
-    IF NEW.external_source IS NOT NULL
-       OR NEW.external_reference IS NOT NULL
-       OR NEW.external_on IS NOT NULL THEN
-      RAISE EXCEPTION 'Commerce external source can only be cleared' USING ERRCODE = 'restrict_violation';
-    END IF;
+    RAISE EXCEPTION 'Commerce external source is immutable' USING ERRCODE = 'restrict_violation';
   END IF;
 
   RETURN NEW;

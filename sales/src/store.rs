@@ -7,7 +7,7 @@ use tokio_postgres::Row;
 
 const COLS: &str = "id,revision,number::text,status,facts,shipping,custom_fields,external_source,external_reference,external_on::text";
 
-pub(crate) fn record_from_row(r: &Row, kind: &str, company: i64) -> Result<Record> {
+fn row(r: &Row, kind: &str, company: i64) -> Result<Record> {
     if company < 1 {
         return Err(bilibi_database::Error::NotFound);
     }
@@ -25,9 +25,6 @@ pub(crate) fn record_from_row(r: &Row, kind: &str, company: i64) -> Result<Recor
         external_on: r.try_get(9)?,
         kind: kind.into(),
     })
-}
-fn row(r: &Row, kind: &str, company: i64) -> Result<Record> {
-    record_from_row(r, kind, company)
 }
 pub(crate) async fn get(
     c: &dyn OperationClient,
@@ -134,7 +131,7 @@ pub(crate) async fn apply(
                     "UPDATE commerce_sales_documents SET facts=$4,shipping=$5,custom_fields=$6,revision=revision+1 WHERE tenant_id=$1 AND company_id=$2 AND id=$3 RETURNING {COLS}"
                 );
                 sql.query_one(&q, &[&t, &co, &before.id, &facts, &shipping, &custom_fields]).await?
-            } else if before.kind == "order" && before.status != "cancelled" && target == before.status && shipping != before.shipping {
+            } else if before.kind == "order" && matches!(before.status.as_str(), "draft" | "confirmed") && target == before.status && shipping != before.shipping {
                 let q = format!(
                     "UPDATE commerce_sales_documents SET shipping=$4,revision=revision+1 WHERE tenant_id=$1 AND company_id=$2 AND id=$3 RETURNING {COLS}"
                 );

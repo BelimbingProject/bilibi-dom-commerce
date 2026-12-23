@@ -23,6 +23,7 @@ const STATUS_TABLE: &[&str] = &[
     "shipped",
     "delivered",
     "received",
+    "finished",
 ];
 
 fn status_code(status: &str) -> Option<i64> {
@@ -236,7 +237,7 @@ pub(crate) async fn preview_dependent_write(
     }
     match action {
         "order.create" => preview_dependent_order_create(c, s, company, v).await,
-        "delivery.create" => preview_dependent_delivery_create(c, s, company, v),
+        "delivery.create" => preview_dependent_delivery_create(c, s, company, v).await,
         "return.create" => preview_dependent_return_create(c, company, v),
         "order.update_shipping" => preview_dependent_update_shipping(c, company, v),
         "quotation.update" | "order.update" => {
@@ -307,6 +308,7 @@ async fn preview_dependent_order_create(
     company: i64,
     v: &Value,
 ) -> Result<Value> {
+    crate::external::refuse_fields(v, "an order created from a quotation")?;
     if v["quotation_number"].as_i64().is_some() {
         return Err(bilibi_agent_api::invalid(
             "quotation_id",
@@ -376,7 +378,7 @@ async fn preview_dependent_order_create(
     }))
 }
 
-fn preview_dependent_delivery_create(
+async fn preview_dependent_delivery_create(
     c: &dyn OperationClient,
     s: &Scope,
     company: i64,
@@ -393,6 +395,13 @@ fn preview_dependent_delivery_create(
         return Err(bilibi_agent_api::invalid(
             "order_id",
             "Choose a confirmed sales order.",
+        ));
+    }
+    let _ = crate::external::read_mark(c, s, v, company).await?;
+    if v.get("status").is_some() {
+        return Err(bilibi_agent_api::invalid(
+            "status",
+            "Save the delivery as a draft, then finish it with commerce.sales.external.finish.",
         ));
     }
     validate_order_lines_shape(v)?;
@@ -492,12 +501,7 @@ fn preview_dependent_update_shipping(
         return Err(bilibi_agent_api::record_changed(current_rev));
     }
     let current_status = tracked_status(c, step);
-    if !matches!(current_status, "draft" | "confirmed") {
-        return Err(bilibi_agent_api::invalid(
-            "status",
-            "Shipping details cannot be updated on a cancelled sales order.",
-        ));
-    }
+    shipping::check_editable_status(current_status)?;
     let ship = shipping::merge(&json!({}), v)?;
     let next_rev = current_rev + 1;
     set_tracked_state(c, step, next_rev, current_status, current_status);
