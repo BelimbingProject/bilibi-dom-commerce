@@ -52,6 +52,8 @@ pub(super) struct PricingState {
     pub(super) selected_company: Option<i64>,
     pub(super) manage: bool,
     pub(super) currency_choices: Vec<Choice>,
+    /// Decimal places of each currency the price tiers use.
+    places: HashMap<String, u32>,
     pub(super) tiers: Vec<PriceTier>,
     pub(super) product_pills: HashMap<i64, Html>,
     pub(super) customer_names: HashMap<(String, String), String>,
@@ -93,6 +95,7 @@ impl PricingState {
             selected_company: None,
             manage: false,
             currency_choices: Vec::new(),
+            places: HashMap::new(),
             tiers: Vec::new(),
             product_pills: HashMap::new(),
             customer_names: HashMap::new(),
@@ -121,6 +124,10 @@ impl PricingState {
                 .unwrap_or(""),
             _ => "",
         }
+    }
+
+    pub(super) fn places_of(&self, currency: &str) -> u32 {
+        self.places.get(currency).copied().unwrap_or(0)
     }
 
     pub(super) async fn load(&mut self, db: &mut Db, scope: &Scope) -> Result<()> {
@@ -167,6 +174,17 @@ impl PricingState {
             let all_tiers =
                 catalog::list_price_tiers(&**c, scope.tenant(), co, None, "", include_inactive)
                     .await?;
+            for tier in &all_tiers {
+                if !self.places.contains_key(&tier.currency_code) {
+                    if let Some(currency) = self
+                        .currencies
+                        .get(&**c, scope, &tier.currency_code)
+                        .await?
+                    {
+                        self.places.insert(currency.code, currency.minor_units);
+                    }
+                }
+            }
             if let Some(gid) = self.selected_group_id {
                 if self.groups.iter().any(|g| g.id == gid) {
                     self.group_members =

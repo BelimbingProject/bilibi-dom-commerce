@@ -259,7 +259,13 @@ pub(super) fn render_view(state: &PricingState) -> Result<Html> {
                             None => "Any".into(),
                         }),
                     )
-                    .cell("unit_price", Cell::text(format_price(&t.unit_price)))
+                    .cell(
+                        "unit_price",
+                        Cell::text(format_price(
+                            &t.unit_price,
+                            state.places_of(&t.currency_code),
+                        )),
+                    )
                     .cell(
                         "valid_from",
                         Cell::text(format_date(state, t.valid_from.as_deref())),

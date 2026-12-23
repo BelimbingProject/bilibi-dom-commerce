@@ -229,16 +229,17 @@ pub(super) fn title_case(value: &str) -> String {
     }
 }
 
-pub(super) fn format_money(raw: &str) -> String {
+/// A saved amount in full: it already carries its currency's decimals.
+pub(crate) fn format_money(raw: &str) -> String {
     Decimal::from_str(raw.trim())
-        .map(|amount| bilibi_locale::money(amount, 2))
+        .map(|amount| bilibi_locale::money_in_full(amount, amount.scale()))
         .unwrap_or_else(|_| raw.to_owned())
 }
 
-/// A unit price keeps every decimal it has, and shows at least two.
-pub(super) fn format_price(raw: &str) -> String {
+/// A unit price keeps every decimal it has, and shows at least the currency's.
+pub(super) fn format_price(raw: &str, places: u32) -> String {
     Decimal::from_str(raw.trim())
-        .map(|price| bilibi_locale::money(price, price.normalize().scale().max(2)))
+        .map(|price| bilibi_locale::unit_price(price, places))
         .unwrap_or_else(|_| raw.to_owned())
 }
 

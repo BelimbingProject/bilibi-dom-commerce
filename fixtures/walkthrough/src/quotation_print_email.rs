@@ -26,7 +26,7 @@ use bilibi_ui::{
 use serde_json::json;
 use std::collections::HashMap;
 
-async fn download_quotation_pdf(
+pub(crate) async fn download_quotation_pdf(
     download: &DownloadService<Scope, Error>,
     db: &mut Db,
     scope: &Scope,
@@ -44,6 +44,30 @@ async fn download_quotation_pdf(
             db,
         })
         .await
+}
+
+/// The words a PDF prints; a narrow column wraps, so line breaks are spaces.
+pub(crate) fn printed_words(pdf: &[u8]) -> Result<String> {
+    let printed = std::process::Command::new("pdftotext")
+        .args(["-", "-"])
+        .stdin(std::process::Stdio::piped())
+        .stdout(std::process::Stdio::piped())
+        .spawn()
+        .and_then(|mut child| {
+            std::io::Write::write_all(
+                &mut child.stdin.take().expect("pdftotext reads stdin"),
+                pdf,
+            )?;
+            child.wait_with_output()
+        })
+        .map_err(|_| Error::Internal)?;
+    if !printed.status.success() {
+        return Err(Error::Internal);
+    }
+    Ok(String::from_utf8_lossy(&printed.stdout)
+        .split_whitespace()
+        .collect::<Vec<_>>()
+        .join(" "))
 }
 
 #[allow(clippy::too_many_arguments)]
@@ -201,24 +225,7 @@ pub(crate) async fn run(
     )?;
 
     // Amounts carry thousands groups and the currency's decimals.
-    let printed = std::process::Command::new("pdftotext")
-        .args(["-", "-"])
-        .stdin(std::process::Stdio::piped())
-        .stdout(std::process::Stdio::piped())
-        .spawn()
-        .and_then(|mut child| {
-            std::io::Write::write_all(
-                &mut child.stdin.take().expect("pdftotext reads stdin"),
-                &pdf.bytes,
-            )?;
-            child.wait_with_output()
-        })
-        .map_err(|_| Error::Internal)?;
-    // A narrow column wraps, so the text is read as words.
-    let printed = String::from_utf8_lossy(&printed.stdout)
-        .split_whitespace()
-        .collect::<Vec<_>>()
-        .join(" ");
+    let printed = printed_words(&pdf.bytes)?;
     check(
         ["1,200.00", "MYR 3,600.00", "MYR 216.00", "MYR 3,816.00"]
             .iter()
@@ -398,7 +405,7 @@ pub(crate) async fn run(
             && parsed
                 .text
                 .as_deref()
-                .is_some_and(|t| t.contains("Buyer Contact") && t.contains("3816.00"))
+                .is_some_and(|t| t.contains("Buyer Contact") && t.contains("MYR 3,816.00"))
             && pdf_part.is_some_and(|p| p.bytes.starts_with(b"%PDF-")),
         "delivered quotation .eml has expected recipient, subject, body, and PDF attachment",
     )?;

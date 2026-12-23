@@ -125,7 +125,12 @@ pub(super) fn render_lines_worksheet(
     render(&grid)
 }
 
-pub(super) fn render_lines_table(kind: &str, record: &Record, lines: &[Value]) -> Result<Html> {
+pub(super) fn render_lines_table(
+    kind: &str,
+    record: &Record,
+    lines: &[Value],
+    places: u32,
+) -> Result<Html> {
     let columns: &[(&str, &str, &str, bool)] = match kind {
         "delivery" => &[
             ("description", "Description", "Description", false),
@@ -186,7 +191,7 @@ pub(super) fn render_lines_table(kind: &str, record: &Record, lines: &[Value]) -
             for &(k, _, _, _) in columns {
                 let raw = text(l, k);
                 let shown = match k {
-                    "unit_price" => format_price(raw),
+                    "unit_price" => format_price(raw, places),
                     "total" | "tax_total" => format_money(raw),
                     "quantity" | "ordered_quantity" | "delivered_quantity" | "shipped"
                     | "delivered" | "remaining" | "available" | "returned" | "returnable"

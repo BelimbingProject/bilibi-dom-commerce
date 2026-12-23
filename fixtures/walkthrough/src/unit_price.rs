@@ -1,6 +1,10 @@
 //! Unit prices finer than the currency's places: the price is kept as entered
 //! on every document made from the line, and only the line amounts round.
-use crate::{check, write, Held, COMPANY, TENANT};
+use crate::{
+    check,
+    quotation_print_email::{download_quotation_pdf, printed_words},
+    write, Held, COMPANY, TENANT,
+};
 use bilibi_agent_api::{
     page::PageContracts,
     plans::{PlannedOperation, Plans},
@@ -8,6 +12,7 @@ use bilibi_agent_api::{
 use bilibi_database::{page_write, Db, Error, Result};
 use bilibi_module_registry::Services;
 use bilibi_tenancy::Scope;
+use bilibi_ui::download::DownloadService;
 use bilibi_ui::page::{LiveInput, LiveRequest, PageRequest, PageService};
 use bilibi_walkthrough_fixture::Checking;
 use serde_json::{json, Value};
@@ -235,10 +240,14 @@ pub(crate) async fn run(
         "a partial return credits the fine price for the returned quantity",
     )?;
 
-    for (currency, price, quantity, kept, subtotal) in [
-        ("JPY", "12.5", "3", "12.5", "38"),
-        ("KWD", "1.5", "1", "1.500", "1.500"),
-        ("MYR", "0.0001", "1250", "0.0001", "0.13"),
+    let download =
+        services.get::<DownloadService<Scope, Error>>("commerce/sales.quotation-print")?;
+    let pages = services.get::<PageService<Scope, Error>>("commerce/sales.pages")?;
+    let empty = HashMap::new();
+    for (currency, price, quantity, kept, subtotal, listed) in [
+        ("JPY", "1250.5", "3", "1250.5", "3752", "3,752 JPY"),
+        ("KWD", "1.5", "1000", "1.500", "1500.000", "1,500.000 KWD"),
+        ("MYR", "0.0001", "1250", "0.0001", "0.13", "0.13 MYR"),
     ] {
         let made = write(
             db,
@@ -251,6 +260,58 @@ pub(crate) async fn run(
         check(
             figures(&made["record"]["facts"]).0 == [(kept, subtotal)],
             &format!("{quantity} x {price} {currency} keeps {kept} and amounts to {subtotal}"),
+        )?;
+        let amount = listed.trim_end_matches(char::is_alphabetic).trim_end();
+        let id = made["id"].as_i64().ok_or(Error::Invalid)?;
+        let pdf = download_quotation_pdf(&download, db, manager, id).await?;
+        let printed = printed_words(&pdf.bytes)?;
+        let shown_price = match currency {
+            "JPY" => "1,250.5",
+            _ => kept,
+        };
+        check(
+            printed.contains(&format!("{currency} {amount}")) && printed.contains(shown_price),
+            &format!("the PDF prints {currency} {amount} and the price {shown_price}"),
+        )?;
+        let path = HashMap::from([("id".into(), id.to_string())]);
+        let mut open = pages
+            .0
+            .mount(PageRequest {
+                db,
+                operation: "quotation",
+                scope: Some(manager),
+                path: &path,
+                query: &empty,
+                body: &[],
+                framed: false,
+            })
+            .await?
+            .ok_or(Error::Internal)?;
+        let preview = open
+            .update(LiveRequest {
+                db,
+                scope: manager,
+                credential: "",
+                input: LiveInput::Event(&json!({"type": "open_preview"})),
+            })
+            .await?
+            .html;
+        let list = pages
+            .0
+            .render(PageRequest {
+                db,
+                operation: "quotations",
+                scope: Some(manager),
+                path: &empty,
+                query: &empty,
+                body: &[],
+                framed: false,
+            })
+            .await?
+            .html;
+        check(
+            preview.contains(amount) && preview.contains(shown_price) && list.contains(listed),
+            &format!("the preview shows {amount} and {shown_price}, and the list {listed}"),
         )?;
     }
 
@@ -284,8 +345,6 @@ pub(crate) async fn run(
         .await
         .map_err(|_| Error::Invalid)?
         .token;
-    let pages = services.get::<PageService<Scope, Error>>("commerce/sales.pages")?;
-    let empty = HashMap::new();
     let mut state = pages
         .0
         .mount(PageRequest {
