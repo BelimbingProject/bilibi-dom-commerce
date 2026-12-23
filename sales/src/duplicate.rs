@@ -550,7 +550,6 @@ pub(crate) async fn commit_copy(
         s,
         p.company,
         &p.kind,
-        &p.code,
         None,
         p.facts,
         p.shipping,

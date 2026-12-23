@@ -253,13 +253,11 @@ async fn finish_record(
     let facts = old.facts.clone();
     let shipping = old.shipping.clone();
     let custom_fields = old.custom_fields.clone();
-    let code = old.code.clone();
     let record = store::apply(
         tx,
         scope,
         company,
         &kind,
-        &code,
         Some(old),
         facts,
         shipping,

@@ -247,7 +247,7 @@ fn header_action_panel_ids(record_kind: &str, action_slot: &str) -> BTreeSet<Str
 }
 
 fn uses_standard_panel_path(panel: &PanelSpec) -> bool {
-    let keys: BTreeSet<String> = panel.path.clone().into_iter().map(|(key, _)| key).collect();
+    let keys: BTreeSet<String> = panel.path.keys().cloned().collect();
     keys == BTreeSet::from([
         "company_id".into(),
         "id".into(),

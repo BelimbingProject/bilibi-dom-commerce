@@ -105,7 +105,6 @@ pub(crate) async fn apply(
     scope: &Scope,
     co: i64,
     kind: &str,
-    _code: &str,
     old: Option<Record>,
     facts: Value,
     shipping: Value,

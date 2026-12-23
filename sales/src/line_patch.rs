@@ -575,7 +575,6 @@ pub(crate) async fn commit(
         s,
         p.company,
         &p.kind,
-        &p.code,
         p.old,
         p.facts,
         p.shipping,

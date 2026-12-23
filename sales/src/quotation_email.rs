@@ -512,14 +512,12 @@ pub(crate) async fn commit(
         let facts = prepared.record.facts.clone();
         let shipping = prepared.record.shipping.clone();
         let custom_fields = prepared.record.custom_fields.clone();
-        let code = prepared.record.code.clone();
         let reason = format!("Emailed to {}", prepared.to);
         store::apply(
             tx,
             scope,
             company,
             "quotation",
-            &code,
             Some(prepared.record),
             facts,
             shipping,
