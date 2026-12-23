@@ -185,8 +185,12 @@ async fn post_detail(
     Ok(html)
 }
 
-fn hides_loaded_actions(html: &str, notice: &str) -> bool {
-    html.contains(notice)
+fn hides_loaded_actions(html: &str, reference: &str) -> bool {
+    // The page shows the load date in the same form as the other dates.
+    html.contains("Loaded from Previous ledger on ")
+        && html.contains(&format!(
+            "Reference {reference}. The other system is the master."
+        ))
         && !html.contains("commerce-status-fold")
         && !html.contains("Create draft invoice")
         && !html.contains(">Release<")
@@ -270,11 +274,9 @@ pub async fn run(
         "a loader stores a confirmed order with the source mark and no confirmation event",
     )?;
 
-    let notice =
-        format!("Loaded from {SOURCE} on {ON}. Reference OPEN-1. The other system is the master.");
     let open_page = render_detail(&pages, db, manager, "order", open_id).await?;
     check(
-        hides_loaded_actions(&open_page, &notice),
+        hides_loaded_actions(&open_page, "OPEN-1"),
         "a loaded sales order page names the source and hides Change status, Release, Cancel, Create draft invoice and + Delivery order",
     )?;
 
@@ -402,14 +404,11 @@ pub async fn run(
     .await?;
     let delivery_id = delivery["id"].as_i64().ok_or(Error::Invalid)?;
     let delivery_subject = format!("delivery:{delivery_id}");
-    let delivery_notice = format!(
-        "Loaded from {SOURCE} on {ON}. Reference OPEN-1-DO. The other system is the master."
-    );
     let delivery_page = render_detail(&pages, db, manager, "delivery", delivery_id).await?;
     check(
         delivery["record"]["status"] == "draft"
             && delivery["record"]["external_source"] == SOURCE
-            && hides_loaded_actions(&delivery_page, &delivery_notice),
+            && hides_loaded_actions(&delivery_page, "OPEN-1-DO"),
         "a loader can save a marked delivery, and the page hides the same actions",
     )?;
     let deliver_page = post_detail(

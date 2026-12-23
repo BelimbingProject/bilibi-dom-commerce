@@ -44,6 +44,21 @@ pub(super) fn document_fields() -> &'static [RecordField] {
     doc_fields::ALL
 }
 
+fn external_notice(state: &DocState) -> String {
+    let Some(record) = state.record.as_ref() else {
+        return String::new();
+    };
+    let notice = crate::external::notice(record);
+    let Some(on) = record.external_on.as_deref().filter(|on| !on.is_empty()) else {
+        return notice;
+    };
+    notice.replacen(
+        &format!(" on {on}."),
+        &format!(" on {}.", format_date(state, on)),
+        1,
+    )
+}
+
 pub(super) fn render_view(state: &DocState) -> Result<Html> {
     let mut flash = NO_FLASH;
     if let Some((kind, msg)) = &state.flash {
@@ -594,11 +609,7 @@ pub(super) fn render_view(state: &DocState) -> Result<Html> {
         counter_sale,
         delivery_link,
         return_link,
-        external_notice: state
-            .record
-            .as_ref()
-            .map(crate::external::notice)
-            .unwrap_or_default(),
+        external_notice: external_notice(state),
         invoice_notice: state.invoice_notice.clone(),
         invoice_pending: state.invoice_receiver_mounted
             && state.invoice_draft

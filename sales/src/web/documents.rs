@@ -45,6 +45,7 @@ static SPEC: LazyLock<Arc<ListSpec>> = LazyLock::new(|| {
                         "delivered",
                         "received",
                         "confirmed",
+                        "finished",
                         "cancelled",
                     ],
                     "",
