@@ -287,6 +287,37 @@ pub async fn run(
         services.get::<DownloadService<Scope, Error>>("commerce/sales.delivery-print")?;
     let token = credential(db, services).await?;
 
+    {
+        let client = db.get().await?;
+        let external_guide = registry
+            .guide(&**client, &loader, "commerce.sales.external")
+            .await
+            .map_err(|_| Error::Invalid)?;
+        let manager_guide = registry
+            .guide(&**client, manager, "commerce.sales.external")
+            .await
+            .map_err(|_| Error::Invalid)?;
+        let quotation_guide = registry
+            .guide(&**client, manager, "commerce.sales.quotation")
+            .await
+            .map_err(|_| Error::Invalid)?;
+        let body = external_guide["body"].as_str().unwrap_or("");
+        check(
+            body == manager_guide["body"].as_str().unwrap_or("")
+                && body.contains("commerce-sales-load")
+                && body.contains("commerce.sales.external.load")
+                && body.contains("external_source")
+                && body.contains("external_reference")
+                && body.contains("external_on")
+                && body.contains("commerce.sales.order.create")
+                && body.contains("commerce.sales.delivery.create")
+                && body.contains("commerce.sales.external.finish")
+                && !quotation_guide["body"].as_str().unwrap_or("").is_empty(),
+            "external source guide is registered separately from quotation guide and readable by loader and manager",
+        )?;
+    }
+    db.release();
+
     let person = preview(
         db,
         plans,

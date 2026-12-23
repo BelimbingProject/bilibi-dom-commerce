@@ -94,7 +94,7 @@ pub(crate) fn record_panels() -> bilibi_module_registry::Result<Vec<RecordPanel>
     Ok(panels)
 }
 
-pub(super) fn select_panels(
+fn select_panels(
     available: &[RecordPanel],
     record: &crate::Record,
     admits: impl Fn(&RecordPanel) -> bool,

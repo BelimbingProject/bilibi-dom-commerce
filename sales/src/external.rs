@@ -6,7 +6,7 @@
 //! the events Finance or Factory follow.
 use crate::{prepare, store, Record, MANAGE, MODULE};
 use bilibi_agent_api::{
-    Channels, Definitions, Error, Handler, Operation, OperationClient, OperationFuture,
+    Channels, Definitions, Error, Guide, Handler, Operation, OperationClient, OperationFuture,
     WriteHandler, DEFINITIONS,
 };
 use bilibi_database::MutationTransaction;
@@ -17,6 +17,7 @@ use serde_json::{json, Value};
 pub(crate) const LOAD: &str = "commerce.sales.external.load";
 pub(crate) const LOADER: &str = "commerce-sales-load";
 const FINISH: &str = "commerce.sales.external.finish";
+const EXTERNAL_GUIDE: &str = "The system principal commerce-sales-load holds commerce.sales.external.load and may pass external_source, external_reference, and external_on on commerce.sales.order.create (with optional status: \"confirmed\") and commerce.sales.delivery.create. Marked records cannot change status, be invoiced, or be cancelled here; finish an open marked order or delivery with commerce.sales.external.finish. There is no clear operation. A finished record is not Cancelled and does not publish order_confirmed, order_status_changed, or delivery_delivered.";
 const MASTER: &str = "This record was loaded from another system, which is the master. It cannot change status, be released, be cancelled, be invoiced, or gain a delivery order here.";
 
 #[derive(Clone, Debug)]
@@ -356,7 +357,24 @@ inventory::submit! {
                 channels: Channels::Every,
                 step_up: &[],
             }],
-            guides: &[],
+            guides: &[Guide {
+                key: "commerce.sales.external",
+                title: "External source sales loads",
+                summary: "Load open sales orders and delivery orders from another system with external_source, external_reference, and external_on, and finish them with commerce.sales.external.finish.",
+                keywords: &[
+                    "commerce",
+                    "sales",
+                    "order",
+                    "delivery",
+                    "external",
+                    "external_source",
+                    "load",
+                    "finish",
+                    "finished",
+                ],
+                capability: MANAGE,
+                body: EXTERNAL_GUIDE,
+            }],
         },
     )
 }
