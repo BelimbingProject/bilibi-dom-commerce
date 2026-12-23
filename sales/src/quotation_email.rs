@@ -653,7 +653,7 @@ fn input_schema() -> Value {
         "properties": {
             "company_id": {"type": "integer", "minimum": 1},
             "id": {"type": "integer", "minimum": 1, "description": "Internal quotation ID."},
-            "revision": {"type": "integer", "minimum": 1, "nullable": true, "description": "Optional current revision for concurrency fencing."},
+            "revision": {"type": "integer", "minimum": 1, "nullable": true, "description": "Optional revision you last read."},
             "to": {"type": "string", "maxLength": 254, "nullable": true, "description": "Recipient email address. Defaults to the quotation's linked contact email, or the customer's email."},
             "subject": {"type": "string", "maxLength": SUBJECT_LIMIT, "nullable": true, "description": "Optional email subject; defaults to the commerce.sales.quotation_email template."},
             "body": {"type": "string", "maxLength": BODY_LIMIT, "nullable": true, "description": "Optional plain-text email body; defaults to the commerce.sales.quotation_email template."}

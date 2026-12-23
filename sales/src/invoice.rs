@@ -247,7 +247,7 @@ async fn note_failure(
 pub(crate) fn failure_message(reason: &str) -> &'static str {
     match reason {
         "actor_refused" => {
-            "The Finance invoice worker is not allowed to create invoices for this company. Ask an administrator to check its permissions, then try again."
+            "The Finance invoice worker is not allowed to create invoices for this company. Ask your administrator to check its permissions, then try again."
         }
         "company_archived" => "This company is archived, so a draft invoice cannot be created.",
         "company_not_found" => "This company could not be found in Finance.",

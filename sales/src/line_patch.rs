@@ -723,13 +723,13 @@ fn schema(kind: &str) -> Value {
                             "type": "string",
                             "maxLength": 50,
                             "nullable": true,
-                            "description": "Company tax code (see commerce.sales.tax_codes.list when a tax catalog is mounted). Omit on 'update' to keep the existing tax_code; pass NONE or null for 0% tax."
+                            "description": "Company tax code (see commerce.sales.tax_codes.list when tax codes are installed). Omit on 'update' to keep the existing tax_code; pass NONE or null for 0% tax."
                         },
                         "tax_rate": {
                             "type": "string",
                             "maxLength": 30,
                             "nullable": true,
-                            "description": "Tax percentage (0 to 100). Optional when a tax catalog is mounted: omit on 'add' or when changing tax_code to auto-fill from the matched tax_code (or 0 for NONE/blank)."
+                            "description": "Tax percentage (0 to 100). Optional when tax codes are installed: omit on 'add' or when changing tax_code to auto-fill from the matched tax_code (or 0 for NONE/blank)."
                         }
                     }
                 }

@@ -13,7 +13,6 @@ use bilibi_ui::{Html, StatusKind};
 
 pub(super) const QUOTATION_TARGET: &str = "commerce.sales.quotation.new";
 pub(super) const ORDER_TARGET: &str = "commerce.sales.order.new";
-const DENIED: &str = "You cannot create documents for this company.";
 
 bilibi_records::drop_target!(
     "commerce/sales",
@@ -80,7 +79,10 @@ impl State {
             return Err(Error::Invalid);
         };
         if !self.manage {
-            self.flash = Some((StatusKind::Error, DENIED.into()));
+            self.flash = Some((
+                StatusKind::Error,
+                bilibi_ui::forbidden("create documents for this company"),
+            ));
             return Ok(());
         }
         let dropped = match self.records.receive(db, scope, target, text).await? {

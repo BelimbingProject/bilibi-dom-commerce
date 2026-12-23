@@ -172,7 +172,7 @@ fn tax_codes_output_schema() -> Value {
             "company_id": {"type": "integer"},
             "catalog_mounted": {
                 "type": "boolean",
-                "description": "True when a tax-code catalog provider (such as Finance) is mounted and line tax codes are validated against this list; false when Commerce runs standalone with free-text tax codes."
+                "description": "True when tax codes are installed (for example from Finance) and line tax codes are validated against this list; false when Commerce uses free-text tax codes."
             },
             "items": {
                 "type": "array",
@@ -416,7 +416,7 @@ inventory::submit! {
                 Operation {
                     key: "commerce.sales.tax_codes.list",
                     title: "List company tax codes",
-                    summary: "List active tax codes and rates for a selling company from the mounted tax-code catalog, or report catalog_mounted: false when standalone free-text tax codes apply.",
+                    summary: "List active tax codes and rates for a selling company, or report catalog_mounted: false when free-text tax codes apply.",
                     keywords: &[
                         "sales",
                         "commerce",
