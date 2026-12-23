@@ -249,9 +249,11 @@ pub(crate) async fn commit_write(
         &p.target,
         &p.reason,
         p.quotation,
+        p.external,
     )
     .await?;
-    if record.kind == "order" && (created || changed) {
+    let quiet_finish = record.status == "finished";
+    if record.kind == "order" && (created || changed) && !quiet_finish {
         let services = services()?;
         let name = if created {
             ORDER_CREATED
@@ -365,7 +367,7 @@ pub(crate) async fn commit_write(
                 .await?;
         }
     }
-    if record.kind == "order" && changed {
+    if record.kind == "order" && changed && !quiet_finish {
         let services = services()?;
         let lines = record.facts["lines"]
             .as_array()
@@ -462,6 +464,9 @@ pub(crate) fn schema(action: &str) -> Value {
             "packing_number":{"type":"string","maxLength":64},
             "reference":{"type":"string","maxLength":200},
             "ship_to":{"type":"string","maxLength":1600},
+            "external_source":{"type":"string","maxLength":80,"description":"Name of the other system. Only a caller with commerce.sales.external.load can set this, together with external_reference and external_on."},
+            "external_reference":{"type":"string","maxLength":200},
+            "external_on":{"type":"string","maxLength":10,"description":"YYYY-MM-DD"},
             "lines":{"type":"array","items":{"type":"object","required":["order_line_number","quantity"],"properties":{"order_line_number":{"type":"integer","minimum":1},"quantity":{"type":"string","maxLength":30}}}}
         }});
     }
@@ -537,6 +542,9 @@ pub(crate) fn schema(action: &str) -> Value {
         "quotation_number":{"type":"integer","minimum":1},
         "status":{"type":"string","enum":["sent","accepted","rejected","expired","confirmed","cancelled"]},
         "reason":{"type":"string","maxLength":500},
+        "external_source":{"type":"string","maxLength":80,"description":"Name of the other system. Only a caller with commerce.sales.external.load can set this on create, together with external_reference and external_on."},
+        "external_reference":{"type":"string","maxLength":200},
+        "external_on":{"type":"string","maxLength":10,"description":"YYYY-MM-DD"},
         "lines":{"type":"array","items":line},
         "shipping":shipping::schema(),
         "custom":custom::schema()
@@ -599,6 +607,10 @@ pub(crate) fn schema(action: &str) -> Value {
                 "quotation_number",
                 "shipping",
                 "custom",
+                "external_source",
+                "external_reference",
+                "external_on",
+                "status",
             ],
             &["company_id"],
         ),
@@ -660,6 +672,9 @@ pub(crate) fn output_schema(action: &str) -> Value {
         "number": {"type": "string", "description": "User-facing document number for this document kind and company."},
         "code": {"type": "string", "description": "User-facing document number as text (same value as number)."},
         "revision": {"type": "integer"},
+        "external_source": {"type": "string"},
+        "external_reference": {"type": "string"},
+        "external_on": {"type": "string"},
         "kind": {"type": "string", "enum": ["quotation", "order", "delivery", "return"]},
         "status": {"type": "string"},
         "facts": {"type": "object"}

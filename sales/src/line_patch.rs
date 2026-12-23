@@ -546,6 +546,7 @@ async fn prepare_patch(
         reason: String::new(),
         quotation: None,
         assigns_currency: None,
+        external: None,
     })
 }
 
@@ -582,6 +583,7 @@ pub(crate) async fn commit(
         &p.target,
         &p.reason,
         p.quotation,
+        None,
     )
     .await
     .map_err(Into::into)

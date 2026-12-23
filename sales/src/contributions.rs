@@ -65,6 +65,7 @@ inventory::submit! {
             ("commerce-sales-006-quotation-mail", include_str!("../migrations/006-quotation-mail.sql")),
             ("commerce-sales-007-invoice-link", include_str!("../migrations/007-invoice-link.sql")),
             ("commerce-sales-008-invoice-failure", include_str!("../migrations/008-invoice-failure.sql")),
+            ("commerce-sales-009-external-source", include_str!("../migrations/009-external-source.sql")),
         ],
         services: &[
             Service {
@@ -205,7 +206,7 @@ inventory::submit! {
         provenance!(),
         &VocabularyContribution {
             domains: &["commerce"],
-            verbs: &["confirm", "fail"],
+            verbs: &["confirm", "fail", "load", "clear"],
             capabilities: &[
                 C::tenant(VIEW),
                 C::tenant(MANAGE),
@@ -213,6 +214,8 @@ inventory::submit! {
                 C::tenant(crate::SETTINGS_MANAGE),
                 C::tenant(crate::follow_up::MANAGE),
                 C::tenant(crate::quotation_mail_worker::MAIL_FAIL),
+                C::tenant(crate::external::LOAD),
+                C::tenant(crate::external::CLEAR),
             ],
             roles: &[
                 RoleDefinition {
@@ -226,6 +229,7 @@ inventory::submit! {
                         CONFIRM,
                         crate::SETTINGS_MANAGE,
                         crate::follow_up::MANAGE,
+                        crate::external::CLEAR,
                     ],
                 },
                 RoleDefinition::staff(&[VIEW, MANAGE, CONFIRM, crate::follow_up::MANAGE]),
@@ -238,6 +242,16 @@ inventory::submit! {
                 bilibi_authz::SystemPrincipalDefinition {
                     name: crate::quotation_mail_worker::MONITOR,
                     capabilities: &[crate::quotation_mail_worker::MAIL_FAIL],
+                },
+                bilibi_authz::SystemPrincipalDefinition {
+                    name: crate::external::LOADER,
+                    capabilities: &[
+                        MANAGE,
+                        crate::external::LOAD,
+                        bilibi_company::VIEW,
+                        bilibi_person::VIEW,
+                        bilibi_product::VIEW,
+                    ],
                 },
             ],
         },

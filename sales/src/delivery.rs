@@ -36,7 +36,7 @@ pub(crate) async fn quantities(
     co: i64,
     order: i64,
 ) -> Result<BTreeMap<i64, LineDeliveryQty>> {
-    let rows = c.query("SELECT (line->>'order_line_number')::bigint, sum((line->>'quantity')::numeric)::text, COALESCE(sum((line->>'quantity')::numeric) FILTER (WHERE status='shipped'),0)::text, COALESCE(sum((line->>'quantity')::numeric) FILTER (WHERE status='delivered'),0)::text FROM commerce_sales_documents CROSS JOIN LATERAL jsonb_array_elements(facts->'lines') line WHERE tenant_id=$1 AND company_id=$2 AND kind='delivery' AND (facts->>'order_id')::bigint=$3 AND status<>'cancelled' GROUP BY 1", &[&s.tenant(), &co, &order]).await?;
+    let rows = c.query("SELECT (line->>'order_line_number')::bigint, sum((line->>'quantity')::numeric)::text, COALESCE(sum((line->>'quantity')::numeric) FILTER (WHERE status='shipped'),0)::text, COALESCE(sum((line->>'quantity')::numeric) FILTER (WHERE status IN ('delivered','finished')),0)::text FROM commerce_sales_documents CROSS JOIN LATERAL jsonb_array_elements(facts->'lines') line WHERE tenant_id=$1 AND company_id=$2 AND kind='delivery' AND (facts->>'order_id')::bigint=$3 AND status<>'cancelled' GROUP BY 1", &[&s.tenant(), &co, &order]).await?;
     rows.iter()
         .map(|r| {
             let reserved = Decimal::from_str(
@@ -99,6 +99,20 @@ pub(crate) async fn prepare(
     tx: Option<&MutationTransaction<'_>>,
 ) -> Result<Prepared> {
     if let Some(old) = &p.old {
+        if crate::external::is_marked(old) {
+            return Err(crate::external::master("status"));
+        }
+        let order = store::get(
+            c,
+            s.tenant(),
+            p.company,
+            "order",
+            integer(&old.facts, "order_id")?,
+        )
+        .await?;
+        if order.as_ref().is_some_and(crate::external::is_marked) {
+            return Err(crate::external::master("status"));
+        }
         let to = required(v, "status", 20)?;
         crate::transitions::check_delivery(&old.status, &to)?;
         if to != "cancelled" {
@@ -266,6 +280,15 @@ pub(crate) async fn prepare(
             "Use up to 200 characters.",
         ));
     }
+    crate::external::apply_create(
+        c,
+        s,
+        v,
+        "delivery",
+        crate::external::is_marked(&order),
+        &mut p,
+    )
+    .await?;
     Ok(p)
 }
 async fn confirmed_order(c: &dyn OperationClient, s: &Scope, co: i64, id: i64) -> Result<Record> {

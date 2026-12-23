@@ -1,0 +1,780 @@
+//! Loaded orders and deliveries stay under the other system until cut-over.
+//! The page and the operations refuse invoicing and cancellation. Finishing
+//! publishes no invoice or stock event. Clearing the mark needs a separate capability.
+use crate::{check, write, Held, COMPANY, TENANT};
+use bilibi_agent_api::{
+    page::PageContracts,
+    plans::{PlannedOperation, Plans},
+    Registry,
+};
+use bilibi_authz::{SystemAuthentication, SystemScope};
+use bilibi_database::{page_write, Db, Error, Result};
+use bilibi_module_registry::Services;
+use bilibi_tenancy::{Authentication, Scope};
+use bilibi_ui::page::{LiveInput, LiveRequest, PageRequest, PageService};
+use bilibi_walkthrough_fixture::Checking;
+use serde_json::{json, Value};
+use std::collections::HashMap;
+
+const MASTER: &str = "This record was loaded from another system, which is the master. It cannot change status, be released, be cancelled, be invoiced, or gain a delivery order here.";
+const SOURCE: &str = "Previous ledger";
+const ON: &str = "2024-06-01";
+
+fn line(description: &str) -> Value {
+    json!({
+        "description": description,
+        "quantity": "2",
+        "unit": "pcs",
+        "unit_price": "10.00",
+        "tax_code": "ZERO",
+        "tax_rate": "0",
+    })
+}
+
+async fn loader_scope(db: &mut Db, auth: &Authentication) -> Result<Scope> {
+    let client = db.get().await?;
+    let identity = SystemScope::rehydrate(&**client, TENANT, Some("commerce-sales-load"))
+        .await
+        .map_err(|_| Error::Invalid)?;
+    let scope = auth
+        .for_system(&**client, &identity)
+        .await
+        .map_err(|_| Error::Invalid)?;
+    db.release();
+    Ok(scope)
+}
+
+async fn preview(
+    db: &mut Db,
+    plans: &Plans,
+    scope: &Scope,
+    key: &str,
+    input: Value,
+) -> Result<Value> {
+    plans
+        .preview(
+            db,
+            &Held(scope),
+            &[PlannedOperation {
+                key: key.into(),
+                input,
+            }],
+        )
+        .await
+        .map_err(|error| {
+            eprintln!("preview {key} failed: {error:?}");
+            Error::Invalid
+        })
+}
+
+fn message(preview: &Value, field: &str) -> String {
+    preview["results"][0]["error"]["fields"][field]
+        .as_array()
+        .and_then(|items| items.first())
+        .and_then(Value::as_str)
+        .unwrap_or("")
+        .to_owned()
+}
+
+fn refused_master(preview: &Value, field: &str) -> bool {
+    preview["valid"] == false && message(preview, field) == MASTER
+}
+
+async fn event_count(checking: &Checking, name: &str, subject: &str) -> Result<i64> {
+    Ok(checking
+        .query_one(
+            "SELECT count(*)::bigint FROM base_events WHERE tenant_id=$1 AND name=$2 AND subject=$3",
+            &[&TENANT, &name, &subject],
+        )
+        .await?
+        .get(0))
+}
+
+async fn credential(db: &mut Db, services: &Services) -> Result<String> {
+    Ok(services
+        .get::<bilibi_user::UserService>("core/user.accounts")?
+        .login(
+            db,
+            "manager@example.test",
+            bilibi_walkthrough_fixture::PASSWORD,
+        )
+        .await
+        .map_err(|_| Error::Invalid)?
+        .token)
+}
+
+async fn render_detail(
+    pages: &PageService<Scope, Error>,
+    db: &mut Db,
+    scope: &Scope,
+    operation: &'static str,
+    id: i64,
+) -> Result<String> {
+    let path = HashMap::from([("id".into(), id.to_string())]);
+    let query = HashMap::new();
+    Ok(pages
+        .0
+        .render(PageRequest {
+            db,
+            operation,
+            scope: Some(scope),
+            path: &path,
+            query: &query,
+            body: &[],
+            framed: false,
+        })
+        .await?
+        .html)
+}
+
+async fn post_detail(
+    pages: &PageService<Scope, Error>,
+    contracts: &PageContracts,
+    db: &mut Db,
+    scope: &Scope,
+    credential: &str,
+    operation: &'static str,
+    id: i64,
+    event_name: &str,
+    event: &Value,
+) -> Result<String> {
+    let path = HashMap::from([("id".into(), id.to_string())]);
+    let query = HashMap::new();
+    let mut state = pages
+        .0
+        .mount(PageRequest {
+            db,
+            operation,
+            scope: Some(scope),
+            path: &path,
+            query: &query,
+            body: &[],
+            framed: false,
+        })
+        .await?
+        .ok_or(Error::Internal)?;
+    // Mount does not load the record. The first update does, and the event
+    // reads that record, so a params update has to come first.
+    state
+        .update(LiveRequest {
+            db,
+            scope,
+            credential,
+            input: LiveInput::Params(&query),
+        })
+        .await?;
+    let html = page_write::during(
+        page_write::Event {
+            service: "commerce/sales.pages",
+            name: event_name.into(),
+            permit: contracts.permit("commerce/sales.pages", event_name),
+        },
+        state.update(LiveRequest {
+            db,
+            scope,
+            credential,
+            input: LiveInput::Event(event),
+        }),
+    )
+    .await
+    .map_err(|error| {
+        eprintln!("page event {event_name} failed: {error}");
+        Error::Invalid
+    })?
+    .html;
+    Ok(html)
+}
+
+fn hides_loaded_actions(html: &str, notice: &str) -> bool {
+    html.contains(notice)
+        && !html.contains("commerce-status-fold")
+        && !html.contains("Create draft invoice")
+        && !html.contains(">Release<")
+        && !html.contains("value=\"cancelled\"")
+        && !html.contains("+ Delivery order")
+        && !html.contains("+ Sales return")
+}
+
+pub async fn run(
+    db: &mut Db,
+    services: &Services,
+    plans: &Plans,
+    checking: &Checking,
+    auth: &Authentication,
+    manager: &Scope,
+) -> Result<()> {
+    let loader = loader_scope(db, auth).await?;
+    let registry = services.get::<Registry>("base/agent_api.registry")?;
+    let contracts = services.get::<PageContracts>(bilibi_agent_api::page::SERVICE)?;
+    let pages = services.get::<PageService<Scope, Error>>("commerce/sales.pages")?;
+    let token = credential(db, services).await?;
+
+    let person = preview(
+        db,
+        plans,
+        manager,
+        "commerce.sales.order.create",
+        json!({
+            "company_id": COMPANY,
+            "customer_kind": "company",
+            "customer_code": "company_002",
+            "currency_code": "MYR",
+            "lines": [line("Ordinary attempt")],
+            "external_source": SOURCE,
+            "external_reference": "NO-PERSON",
+            "external_on": ON,
+        }),
+    )
+    .await?;
+    check(
+        person["valid"] == false
+            && message(&person, "external_source")
+                == "A person cannot record an external source. Use the data load.",
+        "a person cannot set an external source on a sales order",
+    )?;
+
+    let open = write(
+        db,
+        plans,
+        &loader,
+        "commerce.sales.order.create",
+        json!({
+            "company_id": COMPANY,
+            "customer_kind": "company",
+            "customer_code": "company_002",
+            "currency_code": "MYR",
+            "status": "confirmed",
+            "lines": [line("Open loaded order")],
+            "external_source": SOURCE,
+            "external_reference": "OPEN-1",
+            "external_on": ON,
+        }),
+    )
+    .await?;
+    let open_id = open["id"].as_i64().ok_or(Error::Invalid)?;
+    let open_number = open["number"].as_str().unwrap_or("").to_owned();
+    let open_subject = format!("order:{open_id}");
+    check(
+        open["record"]["status"] == "confirmed"
+            && open["record"]["external_source"] == SOURCE
+            && open["record"]["external_reference"] == "OPEN-1"
+            && open["record"]["external_on"] == ON
+            && event_count(checking, "commerce/sales.order_confirmed", &open_subject).await? == 0
+            && event_count(
+                checking,
+                "commerce/sales.order_status_changed",
+                &open_subject,
+            )
+            .await?
+                == 0,
+        "a loader stores a confirmed order with the source mark and no confirmation event",
+    )?;
+
+    let notice =
+        format!("Loaded from {SOURCE} on {ON}. Reference OPEN-1. The other system is the master.");
+    let open_page = render_detail(&pages, db, manager, "order", open_id).await?;
+    check(
+        hides_loaded_actions(&open_page, &notice),
+        "a loaded sales order page names the source and hides Change status, Release, Cancel, Create draft invoice and + Delivery order",
+    )?;
+
+    let cancel_page = post_detail(
+        &pages,
+        &contracts,
+        db,
+        manager,
+        &token,
+        "order",
+        open_id,
+        "order_transition",
+        &json!({"type":"order_transition","form[status]":"cancelled","form[reason]":"Already closed"}),
+    )
+    .await?;
+    let invoice_page = post_detail(
+        &pages,
+        &contracts,
+        db,
+        manager,
+        &token,
+        "order",
+        open_id,
+        "create_invoice",
+        &json!({"type":"create_invoice"}),
+    )
+    .await?;
+    check(
+        cancel_page.contains(MASTER) && invoice_page.contains(MASTER),
+        "the sales order page refuses Cancel and Create draft invoice",
+    )?;
+
+    for (who, label) in [(manager, "a person"), (&loader, "the loader")] {
+        let cancel = preview(
+            db,
+            plans,
+            who,
+            "commerce.sales.order.transition",
+            json!({"company_id": COMPANY, "id": open_id, "revision": 1, "status": "cancelled", "reason": "Already closed"}),
+        )
+        .await?;
+        let invoice = preview(
+            db,
+            plans,
+            who,
+            "commerce.sales.document.invoice",
+            json!({"company_id": COMPANY, "id": open_id, "revision": 1, "kind": "order"}),
+        )
+        .await?;
+        let another = preview(
+            db,
+            plans,
+            who,
+            "commerce.sales.delivery.create",
+            json!({"company_id": COMPANY, "order_id": open_id}),
+        )
+        .await?;
+        let returned = preview(
+            db,
+            plans,
+            who,
+            "commerce.sales.return.create",
+            json!({"company_id": COMPANY, "order_id": open_id}),
+        )
+        .await?;
+        check(
+            refused_master(&cancel, "status")
+                && refused_master(&invoice, "status")
+                && refused_master(&another, "order_id")
+                && refused_master(&returned, "order_id"),
+            &format!(
+                "{label} cannot cancel, invoice, add a delivery or add a return on a loaded order"
+            ),
+        )?;
+    }
+
+    let draft = write(
+        db,
+        plans,
+        &loader,
+        "commerce.sales.order.create",
+        json!({
+            "company_id": COMPANY,
+            "customer_kind": "company",
+            "customer_code": "company_002",
+            "currency_code": "MYR",
+            "lines": [line("Draft loaded order")],
+            "external_source": SOURCE,
+            "external_reference": "OPEN-DRAFT",
+            "external_on": ON,
+        }),
+    )
+    .await?;
+    let draft_id = draft["id"].as_i64().ok_or(Error::Invalid)?;
+    let confirm = preview(
+        db,
+        plans,
+        manager,
+        "commerce.sales.order.transition",
+        json!({"company_id": COMPANY, "id": draft_id, "revision": 1, "status": "confirmed"}),
+    )
+    .await?;
+    let draft_page = render_detail(&pages, db, manager, "order", draft_id).await?;
+    check(
+        draft["record"]["status"] == "draft"
+            && refused_master(&confirm, "status")
+            && !draft_page.contains("commerce-status-fold")
+            && !draft_page.contains(">Release<"),
+        "a loaded draft order cannot be confirmed or released",
+    )?;
+
+    let delivery = write(
+        db,
+        plans,
+        &loader,
+        "commerce.sales.delivery.create",
+        json!({
+            "company_id": COMPANY,
+            "order_id": open_id,
+            "external_source": SOURCE,
+            "external_reference": "OPEN-1-DO",
+            "external_on": ON,
+        }),
+    )
+    .await?;
+    let delivery_id = delivery["id"].as_i64().ok_or(Error::Invalid)?;
+    let delivery_subject = format!("delivery:{delivery_id}");
+    let delivery_notice = format!(
+        "Loaded from {SOURCE} on {ON}. Reference OPEN-1-DO. The other system is the master."
+    );
+    let delivery_page = render_detail(&pages, db, manager, "delivery", delivery_id).await?;
+    check(
+        delivery["record"]["status"] == "draft"
+            && delivery["record"]["external_source"] == SOURCE
+            && hides_loaded_actions(&delivery_page, &delivery_notice),
+        "a loader can save a marked delivery, and the page hides the same actions",
+    )?;
+    let deliver_page = post_detail(
+        &pages,
+        &contracts,
+        db,
+        manager,
+        &token,
+        "delivery",
+        delivery_id,
+        "delivery_transition",
+        &json!({"type":"delivery_transition","form[status]":"delivered","form[reason]":""}),
+    )
+    .await?;
+    check(
+        deliver_page.contains(MASTER),
+        "the delivery page refuses Delivered",
+    )?;
+    for (who, label) in [(manager, "a person"), (&loader, "the loader")] {
+        let shipped = preview(
+            db,
+            plans,
+            who,
+            "commerce.sales.delivery.transition",
+            json!({"company_id": COMPANY, "id": delivery_id, "revision": 1, "status": "shipped"}),
+        )
+        .await?;
+        let delivered = preview(
+            db,
+            plans,
+            who,
+            "commerce.sales.delivery.transition",
+            json!({"company_id": COMPANY, "id": delivery_id, "revision": 1, "status": "delivered"}),
+        )
+        .await?;
+        let cancelled = preview(
+            db,
+            plans,
+            who,
+            "commerce.sales.delivery.transition",
+            json!({"company_id": COMPANY, "id": delivery_id, "revision": 1, "status": "cancelled", "reason": "Already closed"}),
+        )
+        .await?;
+        check(
+            refused_master(&shipped, "status")
+                && refused_master(&delivered, "status")
+                && refused_master(&cancelled, "status"),
+            &format!("{label} cannot ship, deliver or cancel a loaded delivery"),
+        )?;
+    }
+
+    let finish_denied = preview(
+        db,
+        plans,
+        manager,
+        "commerce.sales.external.finish",
+        json!({"company_id": COMPANY, "id": delivery_id, "revision": 1, "kind": "delivery"}),
+    )
+    .await?;
+    check(
+        finish_denied["valid"] == false
+            && finish_denied["results"][0]["error"]["code"] == "missing_capability"
+            && finish_denied["results"][0]["error"]["capability"] == "commerce.sales.external.load",
+        "finishing a loaded record needs the load capability",
+    )?;
+    let finished_delivery = write(
+        db,
+        plans,
+        &loader,
+        "commerce.sales.external.finish",
+        json!({"company_id": COMPANY, "id": delivery_id, "revision": 1, "kind": "delivery"}),
+    )
+    .await?;
+    let finished_order = write(
+        db,
+        plans,
+        &loader,
+        "commerce.sales.external.finish",
+        json!({"company_id": COMPANY, "id": open_id, "revision": 1, "kind": "order"}),
+    )
+    .await?;
+    let finished_draft = write(
+        db,
+        plans,
+        &loader,
+        "commerce.sales.external.finish",
+        json!({"company_id": COMPANY, "id": draft_id, "revision": 1, "kind": "order"}),
+    )
+    .await?;
+    check(
+        finished_delivery["record"]["status"] == "finished"
+            && finished_order["record"]["status"] == "finished"
+            && finished_draft["record"]["status"] == "finished"
+            && event_count(
+                checking,
+                "commerce/sales.delivery_delivered",
+                &delivery_subject,
+            )
+            .await?
+                == 0
+            && event_count(checking, "commerce/sales.order_confirmed", &open_subject).await? == 0
+            && event_count(
+                checking,
+                "commerce/sales.order_status_changed",
+                &open_subject,
+            )
+            .await?
+                == 0
+            && event_count(
+                checking,
+                "commerce/sales.order_confirmed",
+                &format!("order:{draft_id}"),
+            )
+            .await?
+                == 0,
+        "finished is not cancelled and publishes no invoice or stock event",
+    )?;
+
+    let finished_page = render_detail(&pages, db, manager, "order", open_id).await?;
+    check(
+        finished_page.contains("Finished") && !finished_page.contains(">Cancelled<"),
+        "a finished loaded order reads as Finished",
+    )?;
+    let orders = registry
+        .read(
+            db,
+            manager,
+            "commerce.sales.order.list",
+            &json!({"company_id": COMPANY, "status": "finished"}),
+        )
+        .await
+        .map_err(|_| Error::Invalid)?["result"]
+        .clone();
+    let cancelled = registry
+        .read(
+            db,
+            manager,
+            "commerce.sales.order.list",
+            &json!({"company_id": COMPANY, "status": "cancelled", "search": open_number}),
+        )
+        .await
+        .map_err(|_| Error::Invalid)?["result"]
+        .clone();
+    let deliveries = registry
+        .read(
+            db,
+            manager,
+            "commerce.sales.delivery.list",
+            &json!({"company_id": COMPANY, "status": "finished"}),
+        )
+        .await
+        .map_err(|_| Error::Invalid)?["result"]
+        .clone();
+    let lists_finished = |body: &Value, number: &str| {
+        body["items"].as_array().is_some_and(|items| {
+            items
+                .iter()
+                .any(|item| item["number"].as_str() == Some(number) && item["status"] == "finished")
+        })
+    };
+    let not_cancelled = cancelled["total"] == 0;
+    let query = HashMap::new();
+    let path = HashMap::new();
+    let order_list = pages
+        .0
+        .render(PageRequest {
+            db,
+            operation: "orders",
+            scope: Some(manager),
+            path: &path,
+            query: &query,
+            body: &[],
+            framed: false,
+        })
+        .await?
+        .html;
+    let delivery_list = pages
+        .0
+        .render(PageRequest {
+            db,
+            operation: "deliveries",
+            scope: Some(manager),
+            path: &path,
+            query: &query,
+            body: &[],
+            framed: false,
+        })
+        .await?
+        .html;
+    let delivery_number = finished_delivery["number"].as_str().unwrap_or("");
+    check(
+        lists_finished(&orders, &open_number)
+            && lists_finished(&deliveries, delivery_number)
+            && not_cancelled
+            && order_list.contains("value=\"finished\"")
+            && order_list.contains(">Finished<")
+            && delivery_list.contains("value=\"finished\"")
+            && delivery_list.contains(">Finished<"),
+        "order and delivery lists can filter Finished, and a finished order is not under Cancelled",
+    )?;
+
+    let clear_denied = preview(
+        db,
+        plans,
+        &loader,
+        "commerce.sales.external.clear",
+        json!({"company_id": COMPANY, "id": open_id, "revision": 2, "kind": "order"}),
+    )
+    .await?;
+    check(
+        clear_denied["valid"] == false
+            && clear_denied["results"][0]["error"]["code"] == "missing_capability"
+            && clear_denied["results"][0]["error"]["capability"] == "commerce.sales.external.clear",
+        "taking the mark off needs the clear capability",
+    )?;
+    let cleared_finished = write(
+        db,
+        plans,
+        manager,
+        "commerce.sales.external.clear",
+        json!({"company_id": COMPANY, "id": open_id, "revision": 2, "kind": "order"}),
+    )
+    .await?;
+    check(
+        cleared_finished["record"]["status"] == "finished"
+            && cleared_finished["record"].get("external_source").is_none()
+            && event_count(checking, "commerce/sales.order_confirmed", &open_subject).await? == 0
+            && event_count(
+                checking,
+                "commerce/sales.delivery_delivered",
+                &delivery_subject,
+            )
+            .await?
+                == 0,
+        "clearing a finished order leaves it finished and still publishes nothing",
+    )?;
+
+    let handoff = write(
+        db,
+        plans,
+        &loader,
+        "commerce.sales.order.create",
+        json!({
+            "company_id": COMPANY,
+            "customer_kind": "company",
+            "customer_code": "company_002",
+            "currency_code": "MYR",
+            "status": "confirmed",
+            "lines": [line("Handoff order")],
+            "external_source": SOURCE,
+            "external_reference": "OPEN-2",
+            "external_on": ON,
+        }),
+    )
+    .await?;
+    let handoff_id = handoff["id"].as_i64().ok_or(Error::Invalid)?;
+    let handoff_subject = format!("order:{handoff_id}");
+    let cleared = write(
+        db,
+        plans,
+        manager,
+        "commerce.sales.external.clear",
+        json!({"company_id": COMPANY, "id": handoff_id, "revision": 1, "kind": "order"}),
+    )
+    .await?;
+    check(
+        cleared["record"]["status"] == "confirmed"
+            && cleared["record"].get("external_source").is_none()
+            && event_count(checking, "commerce/sales.order_confirmed", &handoff_subject).await?
+                == 1
+            && event_count(
+                checking,
+                "commerce/sales.order_status_changed",
+                &handoff_subject,
+            )
+            .await?
+                == 1,
+        "clearing a confirmed order makes it ordinary and publishes the confirmation events",
+    )?;
+    let ordinary_page = render_detail(&pages, db, manager, "order", handoff_id).await?;
+    check(
+        ordinary_page.contains("commerce-status-fold")
+            && ordinary_page.contains("+ Delivery order")
+            && !ordinary_page.contains("The other system is the master."),
+        "after the mark is cleared the order offers the ordinary actions",
+    )?;
+    let ordinary_delivery = write(
+        db,
+        plans,
+        manager,
+        "commerce.sales.delivery.create",
+        json!({"company_id": COMPANY, "order_id": handoff_id}),
+    )
+    .await?;
+    let ordinary_delivery_id = ordinary_delivery["id"].as_i64().ok_or(Error::Invalid)?;
+    let ordinary_confirm = post_detail(
+        &pages,
+        &contracts,
+        db,
+        manager,
+        &token,
+        "delivery",
+        ordinary_delivery_id,
+        "delivery_transition",
+        &json!({"type":"delivery_transition","form[status]":"delivered","form[reason]":""}),
+    )
+    .await?;
+    check(
+        ordinary_confirm.contains("This prepares an invoice."),
+        "Delivered on an ordinary delivery says that it prepares an invoice",
+    )?;
+    let delivered = write(
+        db,
+        plans,
+        manager,
+        "commerce.sales.delivery.transition",
+        json!({"company_id": COMPANY, "id": ordinary_delivery_id, "revision": 1, "status": "delivered"}),
+    )
+    .await?;
+    check(
+        delivered["record"]["status"] == "delivered"
+            && event_count(
+                checking,
+                "commerce/sales.delivery_delivered",
+                &format!("delivery:{ordinary_delivery_id}"),
+            )
+            .await?
+                == 1,
+        "an ordinary delivery still publishes the invoice and stock event",
+    )?;
+
+    let plain = write(
+        db,
+        plans,
+        manager,
+        "commerce.sales.order.create",
+        json!({
+            "company_id": COMPANY,
+            "customer_kind": "company",
+            "customer_code": "company_002",
+            "currency_code": "MYR",
+            "lines": [line("Unmarked order")],
+        }),
+    )
+    .await?;
+    let plain_id = plain["id"].as_i64().ok_or(Error::Invalid)?;
+    let confirmed = write(
+        db,
+        plans,
+        manager,
+        "commerce.sales.order.transition",
+        json!({"company_id": COMPANY, "id": plain_id, "revision": 1, "status": "confirmed"}),
+    )
+    .await?;
+    check(
+        confirmed["record"]["status"] == "confirmed"
+            && confirmed["record"].get("external_source").is_none()
+            && event_count(
+                checking,
+                "commerce/sales.order_confirmed",
+                &format!("order:{plain_id}"),
+            )
+            .await?
+                == 1,
+        "an unmarked order still confirms and publishes the confirmation event",
+    )?;
+    Ok(())
+}

@@ -445,6 +445,20 @@ async fn prepare(c: &dyn OperationClient, s: &Scope, v: &Value, lock: bool) -> R
             bilibi_company::WriteError::Access(error) => error.into(),
             _ => bilibi_database::Error::Internal.into(),
         })?;
+    let id = integer(v, "id")?;
+    let kind = match v.get("kind").and_then(Value::as_str) {
+        Some("quotation") => "quotation",
+        Some("order") => "order",
+        _ => return Err(Error::NotFound),
+    };
+    let record = store::get(c, s.tenant(), company, kind, id)
+        .await?
+        .ok_or(Error::NotFound)?;
+    // A loaded or finished record is refused before the Finance installation
+    // check, so the page says the other system is the master.
+    if crate::external::is_marked(&record) || record.status == "finished" {
+        return Err(crate::external::master("status"));
+    }
     if !receiver_mounted() {
         return Err(bilibi_agent_api::invalid(
             "company_id",
@@ -457,15 +471,6 @@ async fn prepare(c: &dyn OperationClient, s: &Scope, v: &Value, lock: bool) -> R
             "Creating invoice drafts from quotations and sales orders is switched off for this company.",
         ));
     }
-    let id = integer(v, "id")?;
-    let kind = match v.get("kind").and_then(Value::as_str) {
-        Some("quotation") => "quotation",
-        Some("order") => "order",
-        _ => return Err(Error::NotFound),
-    };
-    let record = store::get(c, s.tenant(), company, kind, id)
-        .await?
-        .ok_or(Error::NotFound)?;
     if integer(v, "revision")? != record.revision {
         return Err(bilibi_database::Error::Conflict.into());
     }

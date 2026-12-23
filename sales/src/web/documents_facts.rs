@@ -742,7 +742,11 @@ pub(super) fn render_invoice_header_action(state: &DocState, record: &Record) ->
         && state.invoice_allowed
         && !state.invoice_draft
         && matches!(state.kind, "quotation" | "order")
-        && !matches!(record.status.as_str(), "rejected" | "expired" | "cancelled")
+        && !matches!(
+            record.status.as_str(),
+            "rejected" | "expired" | "cancelled" | "finished"
+        )
+        && !crate::external::is_marked(record)
     {
         return render(&Button {
             id: "create-invoice",

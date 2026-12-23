@@ -92,7 +92,10 @@ pub(crate) async fn prepare(
         crate::transitions::check_return(&old.status, &to)?;
         if to == "received" {
             let order_id = integer(&old.facts, "order_id")?;
-            confirmed_order(c, s, p.company, order_id).await?;
+            let order = confirmed_order(c, s, p.company, order_id).await?;
+            if crate::external::is_marked(&order) {
+                return Err(crate::external::master("status"));
+            }
             let delivered = crate::delivery::quantities(c, s, p.company, order_id).await?;
             let returned = quantities(c, s, p.company, order_id).await?;
             let lines = old.facts["lines"]
@@ -147,6 +150,9 @@ pub(crate) async fn prepare(
         .map_err(bilibi_database::Error::from)?
     };
     let order = confirmed_order(c, s, p.company, order_id).await?;
+    if crate::external::is_marked(&order) {
+        return Err(crate::external::master("order_id"));
+    }
     let delivered = crate::delivery::quantities(c, s, p.company, order_id).await?;
     let returned = quantities(c, s, p.company, order_id).await?;
     let source = order.facts["lines"]

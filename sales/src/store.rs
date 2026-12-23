@@ -5,9 +5,9 @@ use bilibi_tenancy::Scope;
 use serde_json::{json, Value};
 use tokio_postgres::Row;
 
-const COLS: &str = "id,revision,number::text,status,facts,shipping,custom_fields";
+const COLS: &str = "id,revision,number::text,status,facts,shipping,custom_fields,external_source,external_reference,external_on::text";
 
-fn row(r: &Row, kind: &str, company: i64) -> Result<Record> {
+pub(crate) fn record_from_row(r: &Row, kind: &str, company: i64) -> Result<Record> {
     if company < 1 {
         return Err(bilibi_database::Error::NotFound);
     }
@@ -20,8 +20,14 @@ fn row(r: &Row, kind: &str, company: i64) -> Result<Record> {
         facts: r.try_get(4)?,
         shipping: r.try_get(5)?,
         custom_fields: r.try_get(6)?,
+        external_source: r.try_get(7)?,
+        external_reference: r.try_get(8)?,
+        external_on: r.try_get(9)?,
         kind: kind.into(),
     })
+}
+fn row(r: &Row, kind: &str, company: i64) -> Result<Record> {
+    record_from_row(r, kind, company)
 }
 pub(crate) async fn get(
     c: &dyn OperationClient,
@@ -83,7 +89,7 @@ pub(crate) async fn list(
         .await?;
     rows.iter()
         .map(|r| {
-            let company: i64 = r.try_get(7)?;
+            let company: i64 = r.try_get(10)?;
             row(r, k, company)
         })
         .collect()
@@ -110,6 +116,7 @@ pub(crate) async fn apply(
     target: &str,
     reason: &str,
     quotation: Option<i64>,
+    external: Option<crate::external::Mark>,
 ) -> Result<Record> {
     if co < 1 {
         return Err(bilibi_database::Error::NotFound);
@@ -139,10 +146,14 @@ pub(crate) async fn apply(
                 sql.query_one(&q, &[&t, &co, &before.id, &target]).await?
             }
         } else {
+            let (source, reference, on) = match external {
+                Some(mark) => (Some(mark.source), Some(mark.reference), Some(mark.on)),
+                None => (None, None, None),
+            };
             let q = format!(
-                "INSERT INTO commerce_sales_documents(tenant_id,company_id,kind,number,status,quotation_id,facts,shipping,custom_fields) SELECT $1,$2,$3,COALESCE(MAX(number),0)+1,$4,$5,$6,$7,$8 FROM commerce_sales_documents WHERE tenant_id=$1 AND company_id=$2 AND kind=$3 RETURNING {COLS}"
+                "INSERT INTO commerce_sales_documents(tenant_id,company_id,kind,number,status,quotation_id,facts,shipping,custom_fields,external_source,external_reference,external_on) SELECT $1,$2,$3,COALESCE(MAX(number),0)+1,$4,$5,$6,$7,$8,$9,$10,CAST(NULLIF($11::text, '') AS date) FROM commerce_sales_documents WHERE tenant_id=$1 AND company_id=$2 AND kind=$3 RETURNING {COLS}"
             );
-            sql.query_one(&q, &[&t, &co, &kind, &target, &quotation, &facts, &shipping, &custom_fields]).await?
+            sql.query_one(&q, &[&t, &co, &kind, &target, &quotation, &facts, &shipping, &custom_fields, &source, &reference, &on]).await?
         };
         let saved = row(&r, &kind, co)?;
         let mut changes = vec![Change{

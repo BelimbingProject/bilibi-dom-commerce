@@ -508,6 +508,7 @@ async fn prepare_copy(
         reason,
         quotation: None,
         assigns_currency: Some(curr.code),
+        external: None,
     })
 }
 
@@ -556,6 +557,7 @@ pub(crate) async fn commit_copy(
         p.custom_fields,
         &p.target,
         &p.reason,
+        None,
         None,
     )
     .await

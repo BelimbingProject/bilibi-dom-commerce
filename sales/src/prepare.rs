@@ -99,6 +99,8 @@ pub(crate) struct Prepared {
     pub quotation: Option<i64>,
     /// The currency a new or updated document takes, for the commit's `check`.
     pub assigns_currency: Option<String>,
+    /// Set only when a loader creates an order or delivery from another system.
+    pub external: Option<crate::external::Mark>,
 }
 impl Prepared {
     pub fn review(&self) -> Value {
@@ -277,6 +279,7 @@ pub(crate) async fn prepare(
         reason: String::new(),
         quotation: None,
         assigns_currency: None,
+        external: None,
     };
 
     if action.ends_with("transition")
@@ -329,6 +332,9 @@ pub(crate) async fn prepare(
 
     if action.ends_with("transition") {
         let old = p.old.as_ref().ok_or(Error::NotFound)?;
+        if kind == "order" && crate::external::is_marked(old) {
+            return Err(crate::external::master("status"));
+        }
         let to = required(v, "status", 20)?;
         if kind == "quotation" {
             let today = today();
@@ -781,5 +787,6 @@ pub(crate) async fn prepare(
     p.custom_fields =
         custom::validate_and_merge(custom_fields, sql, tx, scope, kind, &patch, &Map::new())
             .await?;
+    crate::external::apply_create(c, scope, v, kind, false, &mut p).await?;
     Ok(p)
 }

@@ -9,6 +9,7 @@ mod custom;
 mod delivery;
 mod delivery_layout;
 mod duplicate;
+mod external;
 mod follow_up;
 mod handoff;
 mod invoice;
@@ -61,6 +62,9 @@ pub struct Record {
     pub facts: Value,
     pub shipping: Value,
     pub custom_fields: Value,
+    pub external_source: Option<String>,
+    pub external_reference: Option<String>,
+    pub external_on: Option<String>,
 }
 impl Record {
     pub fn snapshot(&self) -> Value {
@@ -78,6 +82,11 @@ impl Record {
         }
         if matches!(self.kind.as_str(), "quotation" | "order") {
             v["custom_fields"] = self.custom_fields.clone();
+        }
+        if let Some(source) = &self.external_source {
+            v["external_source"] = serde_json::json!(source);
+            v["external_reference"] = serde_json::json!(self.external_reference);
+            v["external_on"] = serde_json::json!(self.external_on);
         }
         v
     }
