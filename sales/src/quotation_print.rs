@@ -9,6 +9,7 @@ use crate::{
 use bilibi_address::{billing_address, CalendarDate, PartyId as AddressPartyId};
 use bilibi_artifacts::{Artifacts, InlineDocument, Operation, Owner, PdfOptions, Reference};
 use bilibi_branding::Branding;
+use bilibi_currency::Currencies;
 use bilibi_database::{Db, Error, Result};
 use bilibi_party_ids::{OrganisationId, PartyId, PersonId};
 use bilibi_settings::{Settings, Target};
@@ -35,6 +36,7 @@ pub(crate) struct QuotationPrint {
     branding: Arc<Branding>,
     settings: Arc<Settings>,
     parties: Arc<PartyProofs>,
+    currencies: Arc<Currencies>,
 }
 
 impl QuotationPrint {
@@ -45,6 +47,7 @@ impl QuotationPrint {
         branding: Arc<Branding>,
         settings: Arc<Settings>,
         parties: Arc<PartyProofs>,
+        currencies: Arc<Currencies>,
     ) -> Self {
         Self {
             sales,
@@ -53,6 +56,7 @@ impl QuotationPrint {
             branding,
             settings,
             parties,
+            currencies,
         }
     }
 
@@ -92,7 +96,13 @@ impl QuotationPrint {
         let accent = self.branding.accent(&**client).await?;
         let issuer = load_issuer_block(client, scope, company.get(), record, malay).await?;
         let customer = load_customer_block(client, scope, &self.parties, record).await?;
-        let inline = build_document(&compiled, record, &issuer, &customer, malay, accent)?;
+        // A code the list does not hold prints its figures as stored.
+        let places = self
+            .currencies
+            .get(&**client, scope, text(&record.facts, "currency_code"))
+            .await?
+            .map_or(0, |currency| currency.minor_units);
+        let inline = build_document(&compiled, record, &issuer, &customer, malay, accent, places)?;
         let origin_version = match selected.origin {
             Origin::Packaged { version } => format!("packaged-{version}"),
             Origin::Company { revision, .. } | Origin::Tenant { revision } => {
@@ -347,6 +357,7 @@ fn build_document(
     customer: &str,
     malay: bool,
     accent: bilibi_ui::Accent,
+    places: u32,
 ) -> Result<InlineDocument> {
     let facts = &record.facts;
     let status = match (malay, record.status.as_str()) {
@@ -396,6 +407,7 @@ fn build_document(
                 PrintValue::Money {
                     amount: unit_price,
                     currency,
+                    places,
                 },
             ),
             (
@@ -403,6 +415,7 @@ fn build_document(
                 PrintValue::Money {
                     amount: line_tax,
                     currency,
+                    places,
                 },
             ),
             (
@@ -410,6 +423,7 @@ fn build_document(
                 PrintValue::Money {
                     amount: line_total,
                     currency,
+                    places,
                 },
             ),
         ];
@@ -456,6 +470,7 @@ fn build_document(
             PrintValue::Money {
                 amount: subtotal,
                 currency,
+                places,
             },
         ),
         (
@@ -463,6 +478,7 @@ fn build_document(
             PrintValue::Money {
                 amount: tax_total,
                 currency,
+                places,
             },
         ),
         (
@@ -470,6 +486,7 @@ fn build_document(
             PrintValue::Money {
                 amount: total,
                 currency,
+                places,
             },
         ),
         ("notes", PrintValue::Text(&notes)),

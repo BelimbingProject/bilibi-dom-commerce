@@ -111,6 +111,7 @@ inventory::submit! {
                         services.get(bilibi_branding::SERVICE)?,
                         services.get("base/settings.store")?,
                         services.get("base/tenancy.parties")?,
+                        services.get(bilibi_currency::SERVICE)?,
                     )))
                 },
             },

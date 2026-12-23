@@ -107,10 +107,16 @@ pub(super) fn render_view(state: &DocState) -> Result<Html> {
                     record,
                     state.grid_lines(record).unwrap_or(lines),
                     tc,
+                    state.places,
                 )?;
                 lines_card_actions = super::documents_grid::render_tax_codes_strip(tc)?;
             } else {
-                body = super::documents_grid::render_lines_table(state.kind, record, lines)?;
+                body = super::documents_grid::render_lines_table(
+                    state.kind,
+                    record,
+                    lines,
+                    state.places,
+                )?;
             }
         }
         if can_edit_draft_lines
@@ -467,7 +473,7 @@ pub(super) fn render_view(state: &DocState) -> Result<Html> {
                             description: text(l, "description").to_owned(),
                             qty: format_quantity(text(l, "quantity")),
                             unit: text(l, "unit").to_owned(),
-                            unit_price: format_price(text(l, "unit_price")),
+                            unit_price: format_price(text(l, "unit_price"), state.places),
                             tax: format_money(text(l, "tax_total")),
                             total: format_money(text(l, "total")),
                         })

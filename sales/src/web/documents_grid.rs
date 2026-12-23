@@ -12,9 +12,7 @@ use bilibi_ui::{
     Badge, BadgeKind, Cell, Cluster, ColumnType, FlexColumn, FlexRow, FlexTable, Html, StatusKind,
     Worksheet, WorksheetColumn, WorksheetRow, WorksheetSummaryRow,
 };
-use rust_decimal::Decimal;
 use serde_json::{json, Value};
-use std::str::FromStr;
 
 const META_PRODUCT_ID: &str = "product_id";
 const META_PRODUCT_DESCRIPTION: &str = "product_description";
@@ -47,16 +45,12 @@ pub(super) fn render_lines_worksheet(
     record: &Record,
     lines: &[Value],
     tax_codes: Option<&[TaxCode]>,
+    places: u32,
 ) -> Result<Html> {
     let tax_placeholder = tax_codes
         .and_then(|codes| codes.first())
         .map(|tc| tc.code.as_str())
         .unwrap_or("NONE");
-    // Saved amounts carry the currency's places.
-    let places = Decimal::from_str(text(&record.facts, "subtotal"))
-        .ok()
-        .and_then(|subtotal| u8::try_from(subtotal.scale()).ok())
-        .unwrap_or(2);
     let columns = vec![
         WorksheetColumn::text("description", "Description")
             .width("min-w-56")
@@ -82,15 +76,9 @@ pub(super) fn render_lines_worksheet(
             .width("w-24 min-w-24")
             .default_value("0"),
         // Tax is worked out from the rounded amount, as the save does.
-        WorksheetColumn::computed("subtotal", "Amount", "quantity * unit_price")
-            .width("w-24")
-            .decimals(places),
-        WorksheetColumn::computed("tax_total", "Tax", "subtotal * tax_rate / 100")
-            .width("w-24")
-            .decimals(places),
-        WorksheetColumn::computed("total", "Total", "subtotal + tax_total")
-            .width("w-28")
-            .decimals(places),
+        WorksheetColumn::computed("subtotal", "Amount", "quantity * unit_price").width("w-24"),
+        WorksheetColumn::computed("tax_total", "Tax", "subtotal * tax_rate / 100").width("w-24"),
+        WorksheetColumn::computed("total", "Total", "subtotal + tax_total").width("w-28"),
     ];
     let rows = lines
         .iter()
@@ -132,12 +120,17 @@ pub(super) fn render_lines_worksheet(
     ];
     let grid = Worksheet::new("document-lines", "save_grid_lines", columns, rows)
         .summary(summary)
-        .currency(text(&record.facts, "currency_code"))
+        .currency(text(&record.facts, "currency_code"), places)
         .readonly(false);
     render(&grid)
 }
 
-pub(super) fn render_lines_table(kind: &str, record: &Record, lines: &[Value]) -> Result<Html> {
+pub(super) fn render_lines_table(
+    kind: &str,
+    record: &Record,
+    lines: &[Value],
+    places: u32,
+) -> Result<Html> {
     let columns: &[(&str, &str, &str, bool)] = match kind {
         "delivery" => &[
             ("description", "Description", "Description", false),
@@ -198,7 +191,7 @@ pub(super) fn render_lines_table(kind: &str, record: &Record, lines: &[Value]) -
             for &(k, _, _, _) in columns {
                 let raw = text(l, k);
                 let shown = match k {
-                    "unit_price" => format_price(raw),
+                    "unit_price" => format_price(raw, places),
                     "total" | "tax_total" => format_money(raw),
                     "quantity" | "ordered_quantity" | "delivered_quantity" | "shipped"
                     | "delivered" | "remaining" | "available" | "returned" | "returnable"

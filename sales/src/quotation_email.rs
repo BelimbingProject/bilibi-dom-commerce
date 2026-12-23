@@ -280,7 +280,7 @@ pub(crate) async fn default_email_draft(
     let total_str = format!(
         "{} {}",
         prepare::text(&record.facts, "currency_code"),
-        prepare::text(&record.facts, "total")
+        crate::web::format_money(prepare::text(&record.facts, "total"))
     );
     let org_id = OrganisationId::new(company).map_err(|_| bilibi_database::Error::NotFound)?;
     let values = [
