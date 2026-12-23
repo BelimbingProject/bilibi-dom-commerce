@@ -4,6 +4,7 @@ use super::{
     render,
 };
 use crate::{contributions::PAGES, prepare::text, Record};
+use askama::Template;
 use bilibi_agent_api::page::Call;
 use bilibi_database::{Db, Error, Result};
 use bilibi_ports::TaxCode;
@@ -16,6 +17,15 @@ use serde_json::{json, Value};
 
 const META_PRODUCT_ID: &str = "product_id";
 const META_PRODUCT_DESCRIPTION: &str = "product_description";
+
+#[derive(Template)]
+#[template(
+    source = r#"<span class="block whitespace-pre-wrap">{{ text }}</span>"#,
+    ext = "html"
+)]
+struct LineDescription<'a> {
+    text: &'a str,
+}
 
 pub(super) fn render_tax_codes_strip(tax_codes: Option<&[TaxCode]>) -> Result<Html> {
     let Some(codes) = tax_codes else {
@@ -190,6 +200,13 @@ pub(super) fn render_lines_table(
             let mut row = FlexRow::new(i.to_string());
             for &(k, _, _, _) in columns {
                 let raw = text(l, k);
+                // Render full multiline descriptions as a slot rather than
+                // `Cell::text` (which emits `.truncate` and clamps to two lines
+                // in sticky phone-table columns).
+                if k == "description" && !raw.is_empty() {
+                    row = row.slot(k, render(&LineDescription { text: raw })?);
+                    continue;
+                }
                 let shown = match k {
                     "unit_price" => format_price(raw, places),
                     "total" | "tax_total" => format_money(raw),
@@ -200,9 +217,9 @@ pub(super) fn render_lines_table(
                 };
                 row = row.cell(k, Cell::text(shown));
             }
-            row
+            Ok(row)
         })
-        .collect();
+        .collect::<Result<Vec<_>>>()?;
     if !lines.is_empty() && kind != "delivery" {
         let mut total_row = FlexRow::new("total").total();
         for &(k, _, _, _) in columns {
