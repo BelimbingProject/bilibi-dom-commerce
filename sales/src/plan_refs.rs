@@ -23,6 +23,7 @@ const STATUS_TABLE: &[&str] = &[
     "shipped",
     "delivered",
     "received",
+    "finished",
 ];
 
 fn status_code(status: &str) -> Option<i64> {
@@ -307,6 +308,7 @@ async fn preview_dependent_order_create(
     company: i64,
     v: &Value,
 ) -> Result<Value> {
+    crate::external::refuse_quotation_order(v)?;
     if v["quotation_number"].as_i64().is_some() {
         return Err(bilibi_agent_api::invalid(
             "quotation_id",
@@ -393,6 +395,13 @@ fn preview_dependent_delivery_create(
         return Err(bilibi_agent_api::invalid(
             "order_id",
             "Choose a confirmed sales order.",
+        ));
+    }
+    let _ = crate::external::read_mark(v)?;
+    if v.get("status").is_some() {
+        return Err(bilibi_agent_api::invalid(
+            "status",
+            "A delivery is saved as a draft. The data load finishes it.",
         ));
     }
     validate_order_lines_shape(v)?;
@@ -492,12 +501,7 @@ fn preview_dependent_update_shipping(
         return Err(bilibi_agent_api::record_changed(current_rev));
     }
     let current_status = tracked_status(c, step);
-    if !matches!(current_status, "draft" | "confirmed") {
-        return Err(bilibi_agent_api::invalid(
-            "status",
-            "Shipping details cannot be updated on a cancelled sales order.",
-        ));
-    }
+    shipping::check_editable_status(current_status)?;
     let ship = shipping::merge(&json!({}), v)?;
     let next_rev = current_rev + 1;
     set_tracked_state(c, step, next_rev, current_status, current_status);

@@ -75,7 +75,7 @@ pub(crate) static CONTRACT: PrintContract = PrintContract {
     key: KEY,
     label: "Delivery order",
     version: "1",
-    states: &["draft", "shipped", "delivered", "cancelled"],
+    states: &["draft", "shipped", "delivered", "finished", "cancelled"],
     fields: &[
         text(
             "number",

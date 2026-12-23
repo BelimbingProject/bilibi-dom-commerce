@@ -1,7 +1,7 @@
 //! List, create and detail live state for quotations, sales orders, delivery orders and sales returns.
 use super::{
-    current_company, custom_ui, documents_view, kind_from_op, record_kind_for, title_for_kind,
-    Pages, RecordPanel,
+    current_company, custom_ui, documents_view, kind_from_op, select_panels, title_for_kind, Pages,
+    RecordPanel,
 };
 use crate::{
     catalog::{self, Incoterm, PaymentTerm},
@@ -45,6 +45,7 @@ static SPEC: LazyLock<Arc<ListSpec>> = LazyLock::new(|| {
                         "delivered",
                         "received",
                         "confirmed",
+                        "finished",
                         "cancelled",
                     ],
                     "",
@@ -475,28 +476,9 @@ impl DocState {
                 operator: is_operator,
                 owner: is_owner,
             };
-            let rec_kind = record_kind_for(&record.kind);
-            self.panels = self
-                .available_panels
-                .iter()
-                .filter(|panel| panel.record_kind == rec_kind && panel.access.admits(&viewer))
-                .map(|panel| DocPanel {
-                    slot: panel.slot,
-                    spec: PanelSpec {
-                        id: panel.id.clone(),
-                        embed: panel.embed.into(),
-                        path: [
-                            ("id".into(), record.id.to_string()),
-                            ("company_id".into(), record.company_id.to_string()),
-                            ("kind".into(), record.kind.clone()),
-                            ("status".into(), record.status.clone()),
-                            ("panel".into(), panel.id.clone()),
-                        ]
-                        .into(),
-                        query: HashMap::new(),
-                    },
-                })
-                .collect();
+            self.panels = select_panels(&self.available_panels, &record, |panel| {
+                panel.access.admits(&viewer)
+            });
             self.customer_names.clear();
             let customer_code = text(&record.facts, "customer_code").to_owned();
             if !customer_code.is_empty() {
@@ -695,7 +677,8 @@ impl DocState {
             if !self.custom_defs.is_empty() {
                 let editable = self.manage
                     && record.status == "draft"
-                    && matches!(self.kind, "quotation" | "order");
+                    && matches!(self.kind, "quotation" | "order")
+                    && !crate::external::is_marked(record);
                 custom_ui::render_detail_facts(
                     &self.custom_fields,
                     &self.records,

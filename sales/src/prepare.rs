@@ -99,6 +99,8 @@ pub(crate) struct Prepared {
     pub quotation: Option<i64>,
     /// The currency a new or updated document takes, for the commit's `check`.
     pub assigns_currency: Option<String>,
+    /// Set only when a loader creates an order or delivery from another system.
+    pub external: Option<crate::external::Mark>,
 }
 impl Prepared {
     pub fn review(&self) -> Value {
@@ -277,6 +279,7 @@ pub(crate) async fn prepare(
         reason: String::new(),
         quotation: None,
         assigns_currency: None,
+        external: None,
     };
 
     if action.ends_with("transition")
@@ -310,10 +313,11 @@ pub(crate) async fn prepare(
 
     if action == "order.update_shipping" {
         let old = p.old.as_ref().ok_or(Error::NotFound)?;
-        if !matches!(old.status.as_str(), "draft" | "confirmed") {
+        shipping::check_editable_status(&old.status)?;
+        if crate::external::is_marked(old) {
             return Err(bilibi_agent_api::invalid(
-                "status",
-                "Shipping details cannot be updated on a cancelled sales order.",
+                "shipping",
+                "Shipping details cannot be updated on a sales order loaded from another system.",
             ));
         }
         if old.status == "confirmed" && shipping::is_fully_delivered(c, scope, co, old).await? {
@@ -329,6 +333,9 @@ pub(crate) async fn prepare(
 
     if action.ends_with("transition") {
         let old = p.old.as_ref().ok_or(Error::NotFound)?;
+        if kind == "order" && crate::external::is_marked(old) {
+            return Err(crate::external::master("status"));
+        }
         let to = required(v, "status", 20)?;
         if kind == "quotation" {
             let today = today();
@@ -385,6 +392,9 @@ pub(crate) async fn prepare(
 
     if action.ends_with("update") {
         let old = p.old.as_ref().ok_or(Error::NotFound)?.clone();
+        if crate::external::is_marked(&old) {
+            return Err(crate::external::master("status"));
+        }
         if old.status != "draft" {
             return Err(bilibi_agent_api::invalid(
                 "status",
@@ -582,6 +592,7 @@ pub(crate) async fn prepare(
     if kind == "order"
         && (v["quotation_id"].as_i64().is_some() || v["quotation_number"].as_i64().is_some())
     {
+        crate::external::refuse_quotation_order(v)?;
         if v.get("customer_code").is_some_and(|x| !x.is_null())
             || v.get("lines").is_some_and(|x| !x.is_null())
         {
@@ -781,5 +792,6 @@ pub(crate) async fn prepare(
     p.custom_fields =
         custom::validate_and_merge(custom_fields, sql, tx, scope, kind, &patch, &Map::new())
             .await?;
+    crate::external::apply_create(v, kind, false, &mut p)?;
     Ok(p)
 }

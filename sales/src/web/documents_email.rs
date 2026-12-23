@@ -242,6 +242,40 @@ pub(super) fn render_email_modal(state: &DocState, record: &Record) -> Result<Ht
     })
 }
 
+pub(super) fn status_filter_options(kind: &str) -> &'static [(&'static str, &'static str)] {
+    match kind {
+        "quotation" => &[
+            ("", "All statuses"),
+            ("draft", "Draft"),
+            ("sent", "Sent"),
+            ("accepted", "Accepted"),
+            ("rejected", "Rejected"),
+            ("expired", "Expired"),
+        ],
+        "delivery" => &[
+            ("", "All statuses"),
+            ("draft", "Draft"),
+            ("shipped", "Shipped"),
+            ("delivered", "Delivered"),
+            ("finished", "Finished"),
+            ("cancelled", "Cancelled"),
+        ],
+        "return" => &[
+            ("", "All statuses"),
+            ("draft", "Draft"),
+            ("received", "Received"),
+            ("cancelled", "Cancelled"),
+        ],
+        _ => &[
+            ("", "All statuses"),
+            ("draft", "Draft"),
+            ("confirmed", "Confirmed"),
+            ("finished", "Finished"),
+            ("cancelled", "Cancelled"),
+        ],
+    }
+}
+
 pub(super) fn quotation_status_label(kind: &str, status: &str) -> &'static str {
     if kind == "quotation" {
         match status {
@@ -277,6 +311,7 @@ pub(super) fn quotation_confirm_copy(
     }
     let detail = match status {
         "confirmed" => "Set status to confirmed so Finance can prepare an invoice.".to_owned(),
+        "delivered" => "This prepares an invoice.".to_owned(),
         "received" => "Set status to received for stock and credit notes.".to_owned(),
         _ => format!("Set status to {status} (kept in status history)."),
     };

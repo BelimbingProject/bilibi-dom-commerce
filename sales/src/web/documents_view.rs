@@ -3,6 +3,7 @@ use super::{
     documents::DocState,
     documents_email::{
         quotation_confirm_copy, quotation_status_label, render_email_modal, render_email_status,
+        status_filter_options,
     },
     documents_facts::{
         create_fields, draft_line_fields, format_date, line_fields, render_detail_facts,
@@ -43,6 +44,21 @@ pub(super) fn document_fields() -> &'static [RecordField] {
     doc_fields::ALL
 }
 
+fn external_notice(state: &DocState) -> String {
+    let Some(record) = state.record.as_ref() else {
+        return String::new();
+    };
+    let notice = crate::external::notice(record);
+    let Some(on) = record.external_on.as_deref().filter(|on| !on.is_empty()) else {
+        return notice;
+    };
+    notice.replacen(
+        &format!(" on {on}."),
+        &format!(" on {}.", format_date(state, on)),
+        1,
+    )
+}
+
 pub(super) fn render_view(state: &DocState) -> Result<Html> {
     let mut flash = NO_FLASH;
     if let Some((kind, msg)) = &state.flash {
@@ -78,8 +94,10 @@ pub(super) fn render_view(state: &DocState) -> Result<Html> {
                 items,
             })?;
         }
-        let can_edit_draft_lines =
-            state.manage && record.status == "draft" && matches!(state.kind, "quotation" | "order");
+        let can_edit_draft_lines = state.manage
+            && record.status == "draft"
+            && matches!(state.kind, "quotation" | "order")
+            && !crate::external::is_marked(record);
 
         if record.kind == "order" && record.status == "confirmed" {
             let has_available = record.facts["lines"].as_array().is_some_and(|lines| {
@@ -98,6 +116,10 @@ pub(super) fn render_view(state: &DocState) -> Result<Html> {
             if has_returnable {
                 return_link = format!("/commerce/sales-returns?order_number={}", record.code);
             }
+        }
+        if crate::external::is_marked(record) {
+            delivery_link.clear();
+            return_link.clear();
         }
 
         if let Some(lines) = record.facts["lines"].as_array() {
@@ -242,35 +264,7 @@ pub(super) fn render_view(state: &DocState) -> Result<Html> {
         search_placeholder,
     )];
     {
-        let statuses: &[(&str, &str)] = match state.kind {
-            "quotation" => &[
-                ("", "All statuses"),
-                ("draft", "Draft"),
-                ("sent", "Sent"),
-                ("accepted", "Accepted"),
-                ("rejected", "Rejected"),
-                ("expired", "Expired"),
-            ],
-            "delivery" => &[
-                ("", "All statuses"),
-                ("draft", "Draft"),
-                ("shipped", "Shipped"),
-                ("delivered", "Delivered"),
-                ("cancelled", "Cancelled"),
-            ],
-            "return" => &[
-                ("", "All statuses"),
-                ("draft", "Draft"),
-                ("received", "Received"),
-                ("cancelled", "Cancelled"),
-            ],
-            _ => &[
-                ("", "All statuses"),
-                ("draft", "Draft"),
-                ("confirmed", "Confirmed"),
-                ("cancelled", "Cancelled"),
-            ],
-        };
+        let statuses = status_filter_options(state.kind);
         let real_companies: Vec<_> = state
             .companies
             .iter()
@@ -310,7 +304,7 @@ pub(super) fn render_view(state: &DocState) -> Result<Html> {
         &[25, 50, 100],
     ))?;
 
-    let action_options = match state.kind {
+    let mut action_options = match state.kind {
         "quotation" => match state.record.as_ref().map(|r| r.status.as_str()) {
             Some("draft") => vec!["sent", "accepted", "rejected"],
             Some("sent") => vec!["accepted", "rejected", "expired"],
@@ -337,6 +331,13 @@ pub(super) fn render_view(state: &DocState) -> Result<Html> {
             _ => vec![],
         },
     };
+    if state
+        .record
+        .as_ref()
+        .is_some_and(crate::external::is_marked)
+    {
+        action_options.clear();
+    }
     let status_hint = if state.kind == "quotation"
         && state.record.as_ref().is_some_and(|r| r.status == "draft")
     {
@@ -610,6 +611,7 @@ pub(super) fn render_view(state: &DocState) -> Result<Html> {
         counter_sale,
         delivery_link,
         return_link,
+        external_notice: external_notice(state),
         invoice_notice: state.invoice_notice.clone(),
         invoice_pending: state.invoice_receiver_mounted
             && state.invoice_draft
@@ -738,6 +740,7 @@ struct View<'a> {
     record_id: String,
     delivery_link: String,
     return_link: String,
+    external_notice: String,
     invoice_notice: String,
     invoice_pending: bool,
     source_loaded: bool,

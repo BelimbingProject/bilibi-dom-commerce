@@ -223,11 +223,11 @@ fn quotation_list_schema() -> Value {
 }
 
 fn order_list_schema() -> Value {
-    list_schema(&["draft", "confirmed", "cancelled"])
+    list_schema(&["draft", "confirmed", "finished", "cancelled"])
 }
 
 fn delivery_list_schema() -> Value {
-    list_schema(&["draft", "shipped", "delivered", "cancelled"])
+    list_schema(&["draft", "shipped", "delivered", "finished", "cancelled"])
 }
 
 fn return_list_schema() -> Value {
@@ -243,6 +243,9 @@ fn record_output_schema(kind: &str, with_history: bool) -> Value {
         "kind": {"type": "string", "enum": [kind]},
         "company_id": {"type": "integer"},
         "status": {"type": "string"},
+        "external_source": {"type": "string"},
+        "external_reference": {"type": "string"},
+        "external_on": {"type": "string"},
         "facts": {"type": "object"},
         "url": {"type": "string"}
     });

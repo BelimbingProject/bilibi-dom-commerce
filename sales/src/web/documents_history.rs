@@ -77,7 +77,7 @@ pub(super) fn render_history(state: &DocState) -> Result<Html> {
             Circle::Edit
         } else {
             match to {
-                "accepted" | "confirmed" | "delivered" | "received" => Circle::Done,
+                "accepted" | "confirmed" | "delivered" | "received" | "finished" => Circle::Done,
                 "rejected" | "cancelled" | "expired" => Circle::Rejected,
                 _ => Circle::Edit,
             }

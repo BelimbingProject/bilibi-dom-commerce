@@ -370,8 +370,10 @@ fn order_delivery_summary(record: &Record) -> Option<&'static str> {
 }
 
 pub(super) fn render_detail_facts(state: &DocState, record: &Record) -> Result<Html> {
-    let editable_draft =
-        state.manage && record.status == "draft" && matches!(state.kind, "quotation" | "order");
+    let editable_draft = state.manage
+        && record.status == "draft"
+        && matches!(state.kind, "quotation" | "order")
+        && !crate::external::is_marked(record);
     let save_event = if state.kind == "quotation" {
         "save_quotation_field"
     } else {
@@ -674,7 +676,8 @@ pub(super) fn render_shipping_facts(state: &DocState, record: &Record) -> Result
     }
     let editable = state.manage
         && matches!(record.status.as_str(), "draft" | "confirmed")
-        && !state.fully_delivered;
+        && !state.fully_delivered
+        && !crate::external::is_marked(record);
     let ship_inline =
         |key: &'static str, label: &'static str, is_date: bool| -> Result<Fact<'static>> {
             let raw = if key == "container_count" {
@@ -742,7 +745,11 @@ pub(super) fn render_invoice_header_action(state: &DocState, record: &Record) ->
         && state.invoice_allowed
         && !state.invoice_draft
         && matches!(state.kind, "quotation" | "order")
-        && !matches!(record.status.as_str(), "rejected" | "expired" | "cancelled")
+        && !matches!(
+            record.status.as_str(),
+            "rejected" | "expired" | "cancelled" | "finished"
+        )
+        && !crate::external::is_marked(record)
     {
         return render(&Button {
             id: "create-invoice",

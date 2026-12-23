@@ -241,7 +241,6 @@ pub(crate) async fn commit_write(
         s,
         p.company,
         &p.kind,
-        &p.code,
         p.old,
         p.facts,
         p.shipping,
@@ -249,9 +248,11 @@ pub(crate) async fn commit_write(
         &p.target,
         &p.reason,
         p.quotation,
+        p.external,
     )
     .await?;
-    if record.kind == "order" && (created || changed) {
+    let loaded = crate::external::is_marked(&record);
+    if record.kind == "order" && (created || changed) && !loaded {
         let services = services()?;
         let name = if created {
             ORDER_CREATED
@@ -365,7 +366,7 @@ pub(crate) async fn commit_write(
                 .await?;
         }
     }
-    if record.kind == "order" && changed {
+    if record.kind == "order" && changed && !loaded {
         let services = services()?;
         let lines = record.facts["lines"]
             .as_array()
@@ -660,6 +661,9 @@ pub(crate) fn output_schema(action: &str) -> Value {
         "number": {"type": "string", "description": "User-facing document number for this document kind and company."},
         "code": {"type": "string", "description": "User-facing document number as text (same value as number)."},
         "revision": {"type": "integer"},
+        "external_source": {"type": "string"},
+        "external_reference": {"type": "string"},
+        "external_on": {"type": "string"},
         "kind": {"type": "string", "enum": ["quotation", "order", "delivery", "return"]},
         "status": {"type": "string"},
         "facts": {"type": "object"}

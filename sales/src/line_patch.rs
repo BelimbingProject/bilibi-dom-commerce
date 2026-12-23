@@ -435,6 +435,9 @@ async fn prepare_patch(
     if prepare::integer(v, "revision")? != old.revision {
         return Err(bilibi_agent_api::record_changed(old.revision));
     }
+    if kind == "order" && crate::external::is_marked(&old) {
+        return Err(crate::external::master("lines"));
+    }
     if old.status != "draft" {
         return Err(bilibi_agent_api::invalid(
             "status",
@@ -546,6 +549,7 @@ async fn prepare_patch(
         reason: String::new(),
         quotation: None,
         assigns_currency: None,
+        external: None,
     })
 }
 
@@ -574,7 +578,6 @@ pub(crate) async fn commit(
         s,
         p.company,
         &p.kind,
-        &p.code,
         p.old,
         p.facts,
         p.shipping,
@@ -582,6 +585,7 @@ pub(crate) async fn commit(
         &p.target,
         &p.reason,
         p.quotation,
+        None,
     )
     .await
     .map_err(Into::into)

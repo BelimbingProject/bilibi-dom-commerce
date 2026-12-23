@@ -13,7 +13,7 @@ use bilibi_tenancy::Scope;
 use bilibi_ui::{
     page::{
         Change as LiveChange, LiveState, MountFuture, Page, PageBody, PageFuture, PageRequest,
-        Subscription as LiveSubscription,
+        PanelSpec, Subscription as LiveSubscription,
     },
     Html,
 };
@@ -92,6 +92,41 @@ pub(crate) fn record_panels() -> bilibi_module_registry::Result<Vec<RecordPanel>
     }
     panels.sort_by(|a, b| a.embed.cmp(b.embed));
     Ok(panels)
+}
+
+fn select_panels(
+    available: &[RecordPanel],
+    record: &crate::Record,
+    admits: impl Fn(&RecordPanel) -> bool,
+) -> Vec<documents::DocPanel> {
+    let rec_kind = record_kind_for(&record.kind);
+    let hide_header_actions =
+        matches!(record.kind.as_str(), "order" | "delivery") && crate::external::is_marked(record);
+    let action_slot = header_action_slot(&record.kind);
+    available
+        .iter()
+        .filter(|&panel| {
+            panel.record_kind == rec_kind
+                && admits(panel)
+                && !(hide_header_actions && panel.slot == action_slot)
+        })
+        .map(|panel| documents::DocPanel {
+            slot: panel.slot,
+            spec: PanelSpec {
+                id: panel.id.clone(),
+                embed: panel.embed.into(),
+                path: [
+                    ("id".into(), record.id.to_string()),
+                    ("company_id".into(), record.company_id.to_string()),
+                    ("kind".into(), record.kind.clone()),
+                    ("status".into(), record.status.clone()),
+                    ("panel".into(), panel.id.clone()),
+                ]
+                .into(),
+                query: HashMap::new(),
+            },
+        })
+        .collect()
 }
 
 #[derive(Default)]
