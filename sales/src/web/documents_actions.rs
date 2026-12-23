@@ -751,13 +751,13 @@ impl DocState {
                         contract: key,
                     };
                     match self.contracts.preview(db, &call, input.clone()).await {
-                        Ok(review) if review["valid"] == true => {
+                        Ok(r) if r["valid"] == true => {
                             self.pending = Some((event.into(), key.into(), input));
                         }
-                        Ok(review) => {
-                            self.flash = Some((StatusKind::Error, review_refusal(&review)));
+                        Ok(r) => self.flash = Some((StatusKind::Error, review_refusal(&r))),
+                        Err(e) => {
+                            self.flash = Some((StatusKind::Error, contract_error_message(&e)));
                         }
-                        Err(e) => self.flash = Some((StatusKind::Error, e.to_string())),
                     }
                 }
             }

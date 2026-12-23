@@ -286,7 +286,7 @@ pub(super) fn review_refusal(review: &Value) -> String {
         .filter_map(Value::as_str)
         .collect::<Vec<_>>();
     if messages.is_empty() {
-        "This change is no longer available. Reload the record and try again.".into()
+        bilibi_ui::stale_record().into()
     } else {
         messages.join(" ")
     }
@@ -358,6 +358,10 @@ pub(super) fn contract_error_message(e: &bilibi_agent_api::Error) -> String {
             .cloned()
             .collect::<Vec<_>>()
             .join(" "),
+        bilibi_agent_api::Error::Forbidden | bilibi_agent_api::Error::Backend(Error::Forbidden) => {
+            bilibi_ui::forbidden("do that")
+        }
+        error if error.is_conflict() => bilibi_ui::stale_record().into(),
         other => other.to_string(),
     }
 }

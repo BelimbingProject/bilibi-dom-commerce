@@ -110,7 +110,7 @@ pub(super) fn create_fields(state: &DocState) -> Vec<Field> {
     if state.kind == "order" {
         fields.push(
             form_field(state, "quotation_number", "Accepted quotation number")
-                .hint("Leave blank to enter an order directly, because a quotation fills customer and lines."),
+                .hint("Leave blank to enter the order yourself."),
         );
     }
     fields

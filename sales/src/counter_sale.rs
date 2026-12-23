@@ -201,7 +201,7 @@ impl WriteHandler for CounterSale {
 pub(crate) const OPERATION: Operation = Operation {
     key: "commerce.sales.counter_sale.post",
     title: "Post a counter sale",
-    summary: "Record a day's counter or till sales by item in one step: create and confirm a sales order, then deliver it in full so stock is issued and the customer invoice is prepared through the existing paths.",
+    summary: "Record a day's counter sales by item: makes the order, delivers it and prepares the invoice.",
     keywords: &[
         "sales", "commerce", "counter", "till", "daily", "walk-in", "retail", "pos", "post",
     ],
