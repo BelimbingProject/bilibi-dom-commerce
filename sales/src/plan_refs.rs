@@ -397,11 +397,11 @@ async fn preview_dependent_delivery_create(
             "Choose a confirmed sales order.",
         ));
     }
-    let _ = crate::external::read_mark(c, s, v, company).await?;
+    let _ = crate::external::read_mark(v)?;
     if v.get("status").is_some() {
         return Err(bilibi_agent_api::invalid(
             "status",
-            "Save the delivery as a draft, then finish it with commerce.sales.external.finish.",
+            "A delivery is saved as a draft. The data load finishes it.",
         ));
     }
     validate_order_lines_shape(v)?;

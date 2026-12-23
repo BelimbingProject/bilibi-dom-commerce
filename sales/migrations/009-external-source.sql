@@ -30,13 +30,15 @@ BEGIN
   END IF;
 
   IF (NEW.facts, NEW.custom_fields) IS DISTINCT FROM (OLD.facts, OLD.custom_fields) THEN
-    IF NOT (OLD.status = 'draft' AND NEW.status = 'draft' AND OLD.kind IN ('quotation', 'order')) THEN
+    IF OLD.external_source IS NOT NULL
+       OR NOT (OLD.status = 'draft' AND NEW.status = 'draft' AND OLD.kind IN ('quotation', 'order')) THEN
       RAISE EXCEPTION 'Commerce document facts are immutable' USING ERRCODE = 'restrict_violation';
     END IF;
   END IF;
 
   IF NEW.shipping IS DISTINCT FROM OLD.shipping THEN
-    IF NOT (OLD.kind = 'order' AND OLD.status IN ('draft', 'confirmed') AND NEW.status NOT IN ('cancelled', 'finished')) THEN
+    IF OLD.external_source IS NOT NULL
+       OR NOT (OLD.kind = 'order' AND OLD.status IN ('draft', 'confirmed') AND NEW.status NOT IN ('cancelled', 'finished')) THEN
       RAISE EXCEPTION 'Commerce order shipping metadata is immutable' USING ERRCODE = 'restrict_violation';
     END IF;
   END IF;

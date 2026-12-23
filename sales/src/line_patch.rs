@@ -435,6 +435,9 @@ async fn prepare_patch(
     if prepare::integer(v, "revision")? != old.revision {
         return Err(bilibi_agent_api::record_changed(old.revision));
     }
+    if kind == "order" && crate::external::is_marked(&old) {
+        return Err(crate::external::master("lines"));
+    }
     if old.status != "draft" {
         return Err(bilibi_agent_api::invalid(
             "status",

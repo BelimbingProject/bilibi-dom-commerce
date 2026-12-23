@@ -206,7 +206,7 @@ inventory::submit! {
         provenance!(),
         &VocabularyContribution {
             domains: &["commerce"],
-            verbs: &["confirm", "fail", "load"],
+            verbs: &["confirm", "fail"],
             capabilities: &[
                 C::tenant(VIEW),
                 C::tenant(MANAGE),
@@ -214,7 +214,6 @@ inventory::submit! {
                 C::tenant(crate::SETTINGS_MANAGE),
                 C::tenant(crate::follow_up::MANAGE),
                 C::tenant(crate::quotation_mail_worker::MAIL_FAIL),
-                C::tenant(crate::external::LOAD),
             ],
             roles: &[
                 RoleDefinition {
@@ -240,16 +239,6 @@ inventory::submit! {
                 bilibi_authz::SystemPrincipalDefinition {
                     name: crate::quotation_mail_worker::MONITOR,
                     capabilities: &[crate::quotation_mail_worker::MAIL_FAIL],
-                },
-                bilibi_authz::SystemPrincipalDefinition {
-                    name: crate::external::LOADER,
-                    capabilities: &[
-                        MANAGE,
-                        crate::external::LOAD,
-                        bilibi_company::VIEW,
-                        bilibi_person::VIEW,
-                        bilibi_product::VIEW,
-                    ],
                 },
             ],
         },

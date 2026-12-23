@@ -1,24 +1,30 @@
 //! Sales orders and delivery orders loaded from another system.
 //!
-//! The loader sets the source mark on create. While the mark is present the
-//! other system is the master: status changes, release, cancel, invoicing and
-//! new delivery orders are refused, and finishing the record publishes none of
-//! the events Finance or Factory follow.
-use crate::{prepare, store, Record, MANAGE, MODULE};
-use bilibi_agent_api::{
-    Channels, Definitions, Error, Guide, Handler, Operation, OperationClient, OperationFuture,
-    WriteHandler, DEFINITIONS,
-};
+//! The loader sets the source mark through an in-code write port. No screen
+//! sets that mark or Finished, so those are not agent operations. While the
+//! mark is present the other system is the master: status changes, release,
+//! cancel, invoicing and new delivery orders are refused, and finishing the
+//! record publishes none of the events Finance or Factory follow.
+use crate::{operations, prepare, store, Record, MANAGE, MODULE};
+use bilibi_agent_api::{Error, OperationClient};
 use bilibi_database::MutationTransaction;
 use bilibi_module_registry::{Contribution, Provenance};
+use bilibi_ports::{answer, PortFuture, PortWriter, WritePort, WRITE_PORTS};
 use bilibi_tenancy::Scope;
 use serde_json::{json, Value};
 
-pub(crate) const LOAD: &str = "commerce.sales.external.load";
-pub(crate) const LOADER: &str = "commerce-sales-load";
-const FINISH: &str = "commerce.sales.external.finish";
-const EXTERNAL_GUIDE: &str = "The system principal commerce-sales-load holds commerce.sales.external.load and may pass external_source, external_reference, and external_on on commerce.sales.order.create (with optional status: \"confirmed\") and commerce.sales.delivery.create. Marked records cannot change status, be invoiced, or be cancelled here; finish an open marked order or delivery with commerce.sales.external.finish. There is no clear operation. A finished record is not Cancelled and does not publish order_confirmed, order_status_changed, or delivery_delivered.";
 const MASTER: &str = "This record was loaded from another system, which is the master. It cannot change status, be released, be cancelled, be invoiced, or gain a delivery order here.";
+const ORDER_PORT: &str = "commerce/sales.loaded_order";
+const DELIVERY_PORT: &str = "commerce/sales.loaded_delivery";
+const FINISH_PORT: &str = "commerce/sales.finish_loaded";
+
+tokio::task_local! {
+    static DOOR: ();
+}
+
+fn door_open() -> bool {
+    DOOR.try_with(|_| ()).is_ok()
+}
 
 #[derive(Clone, Debug)]
 pub(crate) struct Mark {
@@ -78,20 +84,15 @@ pub(crate) fn refuse_fields(v: &Value, context: &str) -> bilibi_agent_api::Resul
 }
 
 /// Reads the loader mark. Absent fields mean an ordinary create. Any one of
-/// the three requires all three and the load capability.
-pub(crate) async fn read_mark(
-    c: &dyn OperationClient,
-    scope: &Scope,
-    v: &Value,
-    company: i64,
-) -> bilibi_agent_api::Result<Option<Mark>> {
+/// the three requires all three, and only the in-code load door may send them.
+pub(crate) fn read_mark(v: &Value) -> bilibi_agent_api::Result<Option<Mark>> {
     let any = present(v, "external_source")
         || present(v, "external_reference")
         || present(v, "external_on");
     if !any {
         return Ok(None);
     }
-    if crate::authorize(c, scope, company, LOAD).await.is_err() {
+    if !door_open() {
         return Err(bilibi_agent_api::invalid(
             "external_source",
             "A person cannot record an external source. Use the data load.",
@@ -118,11 +119,10 @@ pub(crate) async fn read_mark(
 }
 
 /// Attaches a create-time mark. A marked source order can only gain a delivery
-/// that carries a mark of its own. `status: confirmed` is accepted on an order
-/// create with a mark and at least one line, and publishes no confirmation event.
-pub(crate) async fn apply_create(
-    c: &dyn OperationClient,
-    scope: &Scope,
+/// that carries a mark of its own, and a marked delivery needs a marked order.
+/// `status: confirmed` is accepted on an order create with a mark and at least
+/// one line, and publishes no confirmation event.
+pub(crate) fn apply_create(
     v: &Value,
     kind: &str,
     order_marked: bool,
@@ -131,14 +131,20 @@ pub(crate) async fn apply_create(
     if !matches!(kind, "order" | "delivery") {
         return Ok(());
     }
-    let mark = read_mark(c, scope, v, prepared.company).await?;
+    let mark = read_mark(v)?;
     if order_marked && mark.is_none() {
         return Err(master("order_id"));
+    }
+    if kind == "delivery" && mark.is_some() && !order_marked {
+        return Err(bilibi_agent_api::invalid(
+            "order_id",
+            "A delivery loaded from another system needs a sales order that was loaded too.",
+        ));
     }
     if kind == "delivery" && present(v, "status") {
         return Err(bilibi_agent_api::invalid(
             "status",
-            "Save the delivery as a draft, then finish it with commerce.sales.external.finish.",
+            "A delivery is saved as a draft. The data load finishes it.",
         ));
     }
     let Some(mark) = mark else {
@@ -202,8 +208,13 @@ async fn prepare_finish(
     v: &Value,
     lock: bool,
 ) -> bilibi_agent_api::Result<(i64, String, Record)> {
+    if !door_open() {
+        return Err(bilibi_agent_api::invalid(
+            "status",
+            "Only the data load can finish a record loaded from another system.",
+        ));
+    }
     let company = prepare::integer(v, "company_id")?;
-    crate::authorize(c, scope, company, LOAD).await?;
     crate::authorize(c, scope, company, MANAGE).await?;
     if !lock {
         bilibi_company::preview_writable_company(c, company, "company_id")?;
@@ -275,104 +286,100 @@ async fn finish_record(
     }))
 }
 
-struct ExternalFinish;
+fn operation_answer(result: bilibi_agent_api::Result<Value>) -> bilibi_database::Result<Value> {
+    match result {
+        Ok(value) => answer(&value),
+        Err(Error::InvalidInput(fields)) => {
+            let refused: Vec<Value> = fields
+                .into_iter()
+                .flat_map(|(field, messages)| {
+                    messages
+                        .into_iter()
+                        .map(move |message| json!({"field": field.clone(), "message": message}))
+                })
+                .collect();
+            answer(&json!({"refused": refused}))
+        }
+        Err(Error::Forbidden) => Err(bilibi_database::Error::Forbidden),
+        Err(Error::NotFound) => Err(bilibi_database::Error::NotFound),
+        Err(Error::Backend(error)) => Err(error),
+        Err(_) => Err(bilibi_database::Error::Internal),
+    }
+}
 
-impl WriteHandler for ExternalFinish {
-    fn owner(&self) -> &'static str {
-        MODULE
-    }
-    fn in_import_picker(&self) -> bool {
-        false
-    }
-    fn preview<'a>(
-        &'a self,
-        c: &'a dyn OperationClient,
-        s: &'a Scope,
-        v: &'a Value,
-    ) -> OperationFuture<'a> {
-        Box::pin(async move {
-            let (_, _, record) = prepare_finish(c, s, v, false).await?;
-            Ok(json!({
-                "id": record.id,
-                "number": record.code,
-                "status": "finished",
-                "external_source": record.external_source,
-            })
-            .into())
-        })
-    }
-    fn commit<'a>(
+struct LoadedOrder;
+impl PortWriter for LoadedOrder {
+    fn write<'a>(
         &'a self,
         tx: &'a mut MutationTransaction<'_>,
-        s: &'a Scope,
-        v: &'a Value,
-    ) -> OperationFuture<'a> {
-        Box::pin(async move { Ok(finish_record(tx, s, v).await?.into()) })
+        scope: &'a Scope,
+        body: Value,
+    ) -> PortFuture<'a> {
+        Box::pin(async move {
+            DOOR.scope((), async move {
+                operation_answer(operations::commit_write("order.create", tx, scope, &body).await)
+            })
+            .await
+        })
     }
 }
-
-fn input_schema() -> Value {
-    json!({
-        "type": "object",
-        "required": ["company_id", "revision", "kind"],
-        "properties": {
-            "company_id": {"type": "integer", "minimum": 1},
-            "id": {"type": "integer", "minimum": 1},
-            "number": {"type": "string", "maxLength": 32},
-            "revision": {"type": "integer", "minimum": 1},
-            "kind": {"type": "string", "enum": ["order", "delivery"]}
-        }
-    })
-}
-
-fn output_schema() -> Value {
-    json!({
-        "type": "object",
-        "required": ["id", "number", "record"],
-        "properties": {
-            "id": {"type": "integer"},
-            "number": {"type": "string"},
-            "record": {"type": "object"}
-        }
-    })
-}
-
 inventory::submit! {
     Contribution::new(
-        DEFINITIONS,
-        "commerce/sales.external",
+        WRITE_PORTS,
+        ORDER_PORT,
         Provenance { module: MODULE, source: file!(), line: line!() },
-        &Definitions {
-            operations: &[Operation {
-                key: FINISH,
-                title: "Finish a loaded order or delivery",
-                summary: "Mark a sales order or delivery order that was loaded from another system as finished. Does not publish the events that make Finance prepare an invoice or Factory move stock.",
-                keywords: &["sales", "order", "delivery", "external", "finished"],
-                capability: LOAD,
-                input: input_schema,
-                output: output_schema,
-                handler: Handler::SafeWrite(&ExternalFinish),
-                channels: Channels::Every,
-                step_up: &[],
-            }],
-            guides: &[Guide {
-                key: "commerce.sales.external",
-                title: "External source sales loads",
-                summary: "Load open sales orders and delivery orders from another system with external_source, external_reference, and external_on, and finish them with commerce.sales.external.finish.",
-                keywords: &[
-                    "commerce",
-                    "sales",
-                    "order",
-                    "delivery",
-                    "external",
-                    "external_source",
-                    "load",
-                    "finish",
-                    "finished",
-                ],
-                capability: MANAGE,
-                body: EXTERNAL_GUIDE,
-            }],
-        },
+        &WritePort { writer: &LoadedOrder },
+    )
+}
+
+struct LoadedDelivery;
+impl PortWriter for LoadedDelivery {
+    fn write<'a>(
+        &'a self,
+        tx: &'a mut MutationTransaction<'_>,
+        scope: &'a Scope,
+        body: Value,
+    ) -> PortFuture<'a> {
+        Box::pin(async move {
+            DOOR.scope((), async move {
+                operation_answer(
+                    operations::commit_write("delivery.create", tx, scope, &body).await,
+                )
+            })
+            .await
+        })
+    }
+}
+inventory::submit! {
+    Contribution::new(
+        WRITE_PORTS,
+        DELIVERY_PORT,
+        Provenance { module: MODULE, source: file!(), line: line!() },
+        &WritePort { writer: &LoadedDelivery },
+    )
+}
+
+struct FinishLoaded;
+impl PortWriter for FinishLoaded {
+    fn write<'a>(
+        &'a self,
+        tx: &'a mut MutationTransaction<'_>,
+        scope: &'a Scope,
+        body: Value,
+    ) -> PortFuture<'a> {
+        Box::pin(async move {
+            DOOR.scope((), async move {
+                operation_answer(finish_record(tx, scope, &body).await)
+            })
+            .await
+        })
+    }
+}
+inventory::submit! {
+    Contribution::new(
+        WRITE_PORTS,
+        FINISH_PORT,
+        Provenance { module: MODULE, source: file!(), line: line!() },
+        &WritePort { writer: &FinishLoaded },
     )
 }

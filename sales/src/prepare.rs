@@ -314,6 +314,12 @@ pub(crate) async fn prepare(
     if action == "order.update_shipping" {
         let old = p.old.as_ref().ok_or(Error::NotFound)?;
         shipping::check_editable_status(&old.status)?;
+        if crate::external::is_marked(old) {
+            return Err(bilibi_agent_api::invalid(
+                "shipping",
+                "Shipping details cannot be updated on a sales order loaded from another system.",
+            ));
+        }
         if old.status == "confirmed" && shipping::is_fully_delivered(c, scope, co, old).await? {
             return Err(bilibi_agent_api::invalid(
                 "status",
@@ -386,6 +392,9 @@ pub(crate) async fn prepare(
 
     if action.ends_with("update") {
         let old = p.old.as_ref().ok_or(Error::NotFound)?.clone();
+        if crate::external::is_marked(&old) {
+            return Err(crate::external::master("status"));
+        }
         if old.status != "draft" {
             return Err(bilibi_agent_api::invalid(
                 "status",
@@ -783,6 +792,6 @@ pub(crate) async fn prepare(
     p.custom_fields =
         custom::validate_and_merge(custom_fields, sql, tx, scope, kind, &patch, &Map::new())
             .await?;
-    crate::external::apply_create(c, scope, v, kind, false, &mut p).await?;
+    crate::external::apply_create(v, kind, false, &mut p)?;
     Ok(p)
 }

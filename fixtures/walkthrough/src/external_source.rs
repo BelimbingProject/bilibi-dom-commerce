@@ -7,13 +7,12 @@ use bilibi_agent_api::{
     plans::{PlannedOperation, Plans},
     Registry,
 };
-use bilibi_authz::{SystemAuthentication, SystemScope};
 use bilibi_database::{page_write, Db, Error, Result};
 use bilibi_module_registry::{
     contributions::{Embed, EmbedContext, EMBEDS},
     Contribution, Services,
 };
-use bilibi_tenancy::{Authentication, Scope};
+use bilibi_tenancy::Scope;
 use bilibi_ui::{
     download::{DownloadRequest, DownloadService},
     page::{LiveInput, LiveRequest, PageRequest, PageService, PanelSpec},
@@ -25,6 +24,10 @@ use std::collections::{BTreeSet, HashMap};
 const MASTER: &str = "This record was loaded from another system, which is the master. It cannot change status, be released, be cancelled, be invoiced, or gain a delivery order here.";
 const SOURCE: &str = "Previous ledger";
 const ON: &str = "2024-06-01";
+const LOADED_ORDER: &str = "commerce/sales.loaded_order";
+const LOADED_DELIVERY: &str = "commerce/sales.loaded_delivery";
+const FINISH_LOADED: &str = "commerce/sales.finish_loaded";
+const LOAD_ACTION: &str = "walkthrough.loaded-sales";
 
 fn line(description: &str) -> Value {
     json!({
@@ -37,17 +40,51 @@ fn line(description: &str) -> Value {
     })
 }
 
-async fn loader_scope(db: &mut Db, auth: &Authentication) -> Result<Scope> {
+fn port_message(answer: &Value, field: &str) -> String {
+    answer["refused"]
+        .as_array()
+        .and_then(|items| items.iter().find(|item| item["field"] == field))
+        .and_then(|item| item["message"].as_str())
+        .unwrap_or("")
+        .to_owned()
+}
+
+async fn load(
+    db: &mut Db,
+    services: &Services,
+    scope: &Scope,
+    port: &str,
+    body: &Value,
+) -> Result<Value> {
+    let ports = services.get::<bilibi_ports::Ports>(bilibi_ports::SERVICE)?;
+    let boundary = services.get::<bilibi_database::MutationBoundary>("base/database.mutations")?;
+    let mut tx = boundary
+        .begin(db.get_mut().await?, scope.mutation_context(LOAD_ACTION))
+        .await?;
+    let answer: Value = match ports.write(&mut tx, scope, port, body).await {
+        Ok(value) => value,
+        Err(error) => {
+            eprintln!("load {port} failed: {error:?}");
+            return Err(Error::Invalid);
+        }
+    };
+    if answer.get("refused").is_some() {
+        drop(tx);
+        db.release();
+        return Ok(answer);
+    }
+    tx.commit().await?;
+    Ok(answer)
+}
+
+async fn trigger_blocks(db: &mut Db, id: i64, sql: &str, message: &str) -> Result<bool> {
     let client = db.get().await?;
-    let identity = SystemScope::rehydrate(&**client, TENANT, Some("commerce-sales-load"))
-        .await
-        .map_err(|_| Error::Invalid)?;
-    let scope = auth
-        .for_system(&**client, &identity)
-        .await
-        .map_err(|_| Error::Invalid)?;
+    let changed = client.execute(sql, &[&TENANT, &id]).await;
     db.release();
-    Ok(scope)
+    Ok(match changed {
+        Err(error) => error.to_string().contains(message),
+        Ok(_) => false,
+    })
 }
 
 async fn preview(
@@ -276,10 +313,8 @@ pub async fn run(
     services: &Services,
     plans: &Plans,
     checking: &Checking,
-    auth: &Authentication,
     manager: &Scope,
 ) -> Result<()> {
-    let loader = loader_scope(db, auth).await?;
     let registry = services.get::<Registry>("base/agent_api.registry")?;
     let contracts = services.get::<PageContracts>(bilibi_agent_api::page::SERVICE)?;
     let pages = services.get::<PageService<Scope, Error>>("commerce/sales.pages")?;
@@ -289,31 +324,24 @@ pub async fn run(
 
     {
         let client = db.get().await?;
-        let external_guide = registry
-            .guide(&**client, &loader, "commerce.sales.external")
-            .await
-            .map_err(|_| Error::Invalid)?;
-        let manager_guide = registry
+        let finish = registry
+            .describe(&**client, manager, "commerce.sales.external.finish")
+            .await;
+        let guide = registry
             .guide(&**client, manager, "commerce.sales.external")
-            .await
-            .map_err(|_| Error::Invalid)?;
+            .await;
         let quotation_guide = registry
             .guide(&**client, manager, "commerce.sales.quotation")
             .await
             .map_err(|_| Error::Invalid)?;
-        let body = external_guide["body"].as_str().unwrap_or("");
+        let quotation_body = quotation_guide["body"].as_str().unwrap_or("");
         check(
-            body == manager_guide["body"].as_str().unwrap_or("")
-                && body.contains("commerce-sales-load")
-                && body.contains("commerce.sales.external.load")
-                && body.contains("external_source")
-                && body.contains("external_reference")
-                && body.contains("external_on")
-                && body.contains("commerce.sales.order.create")
-                && body.contains("commerce.sales.delivery.create")
-                && body.contains("commerce.sales.external.finish")
-                && !quotation_guide["body"].as_str().unwrap_or("").is_empty(),
-            "external source guide is registered separately from quotation guide and readable by loader and manager",
+            finish.is_err()
+                && guide.is_err()
+                && !quotation_body.is_empty()
+                && !quotation_body.contains("commerce.sales.external.finish")
+                && !quotation_body.contains("commerce.sales.external.load"),
+            "finish and the external guide are not agent operations, and the quotation guide does not describe them",
         )?;
     }
     db.release();
@@ -342,12 +370,12 @@ pub async fn run(
         "a person cannot set an external source on a sales order",
     )?;
 
-    let empty_confirmed = preview(
+    let empty_confirmed = load(
         db,
-        plans,
-        &loader,
-        "commerce.sales.order.create",
-        json!({
+        services,
+        manager,
+        LOADED_ORDER,
+        &json!({
             "company_id": COMPANY,
             "customer_kind": "company",
             "customer_code": "company_002",
@@ -361,9 +389,8 @@ pub async fn run(
     )
     .await?;
     check(
-        empty_confirmed["valid"] == false
-            && message(&empty_confirmed, "lines")
-                == "Add at least one line before confirming this sales order.",
+        port_message(&empty_confirmed, "lines")
+            == "Add at least one line before confirming this sales order.",
         "a confirmed loaded order without lines is refused",
     )?;
 
@@ -407,12 +434,12 @@ pub async fn run(
         "counter sale refuses external source fields and status on preview",
     )?;
 
-    let open = write(
+    let open = load(
         db,
-        plans,
-        &loader,
-        "commerce.sales.order.create",
-        json!({
+        services,
+        manager,
+        LOADED_ORDER,
+        &json!({
             "company_id": COMPANY,
             "customer_kind": "company",
             "customer_code": "company_002",
@@ -440,8 +467,9 @@ pub async fn run(
                 &open_subject,
             )
             .await?
-                == 0,
-        "a loader stores a confirmed order with the source mark and no confirmation event",
+                == 0
+            && event_count(checking, "commerce/sales.order_created", &open_subject).await? == 0,
+        "a loaded confirmed order keeps the source mark and publishes no create or confirmation event",
     )?;
 
     let open_page = render_detail(&pages, db, manager, "order", open_id).await?;
@@ -485,7 +513,9 @@ pub async fn run(
         "the sales order page refuses Cancel and Create draft invoice",
     )?;
 
-    for (who, label) in [(manager, "a person"), (&loader, "the loader")] {
+    {
+        let who = manager;
+        let label = "a person";
         let cancel = preview(
             db,
             plans,
@@ -529,12 +559,12 @@ pub async fn run(
         )?;
     }
 
-    let draft = write(
+    let draft = load(
         db,
-        plans,
-        &loader,
-        "commerce.sales.order.create",
-        json!({
+        services,
+        manager,
+        LOADED_ORDER,
+        &json!({
             "company_id": COMPANY,
             "customer_kind": "company",
             "customer_code": "company_002",
@@ -556,20 +586,63 @@ pub async fn run(
     )
     .await?;
     let draft_page = render_detail(&pages, db, manager, "order", draft_id).await?;
+    let draft_edit = preview(
+        db,
+        plans,
+        manager,
+        "commerce.sales.order.update",
+        json!({"company_id": COMPANY, "id": draft_id, "revision": 1, "reference": "changed"}),
+    )
+    .await?;
+    let draft_lines = preview(
+        db,
+        plans,
+        manager,
+        "commerce.sales.order.patch_lines",
+        json!({"company_id": COMPANY, "id": draft_id, "revision": 1, "changes": [{"action": "update", "line_number": 1, "description": "Changed"}]}),
+    )
+    .await?;
+    let draft_ship = preview(
+        db,
+        plans,
+        manager,
+        "commerce.sales.order.update_shipping",
+        json!({"company_id": COMPANY, "id": draft_id, "revision": 1, "vessel_voyage": "MV Example"}),
+    )
+    .await?;
     check(
         draft["record"]["status"] == "draft"
             && refused_master(&confirm, "status")
+            && refused_master(&draft_edit, "status")
+            && refused_master(&draft_lines, "lines")
+            && message(&draft_ship, "shipping")
+                == "Shipping details cannot be updated on a sales order loaded from another system."
             && !draft_page.contains("commerce-status-fold")
-            && !draft_page.contains(">Release<"),
-        "a loaded draft order cannot be confirmed or released",
+            && !draft_page.contains(">Release<")
+            && !draft_page.contains("data-editable=\"true\"")
+            && trigger_blocks(
+                db,
+                draft_id,
+                "UPDATE commerce_sales_documents SET facts = facts || '{\"note\":\"changed\"}'::jsonb WHERE tenant_id=$1 AND id=$2",
+                "Commerce document facts are immutable",
+            )
+            .await?
+            && trigger_blocks(
+                db,
+                draft_id,
+                "UPDATE commerce_sales_documents SET shipping = shipping || '{\"vessel_voyage\":\"MV Example\"}'::jsonb WHERE tenant_id=$1 AND id=$2",
+                "Commerce order shipping metadata is immutable",
+            )
+            .await?,
+        "a loaded draft order cannot be confirmed, released, edited, or have its facts or shipping changed",
     )?;
 
-    let delivery = write(
+    let delivery = load(
         db,
-        plans,
-        &loader,
-        "commerce.sales.delivery.create",
-        json!({
+        services,
+        manager,
+        LOADED_DELIVERY,
+        &json!({
             "company_id": COMPANY,
             "order_id": open_id,
             "external_source": SOURCE,
@@ -592,7 +665,7 @@ pub async fn run(
             && delivery_panels.iter().all(|panel| {
                 !delivery_action_panels.contains(&panel.id) && uses_standard_panel_path(panel)
             }),
-        "a loader can save a marked delivery, and the page hides the same actions and header action panels",
+        "the data load can save a marked delivery, and the page hides the same actions and header action panels",
     )?;
     let deliver_page = post_detail(
         &pages,
@@ -610,7 +683,9 @@ pub async fn run(
         deliver_page.contains(MASTER),
         "the delivery page refuses Delivered",
     )?;
-    for (who, label) in [(manager, "a person"), (&loader, "the loader")] {
+    {
+        let who = manager;
+        let label = "a person";
         let shipped = preview(
             db,
             plans,
@@ -643,42 +718,47 @@ pub async fn run(
         )?;
     }
 
-    let finish_denied = preview(
+    let agent_delivery = preview(
         db,
         plans,
         manager,
-        "commerce.sales.external.finish",
-        json!({"company_id": COMPANY, "id": delivery_id, "revision": 1, "kind": "delivery"}),
+        "commerce.sales.delivery.create",
+        json!({
+            "company_id": COMPANY,
+            "order_id": open_id,
+            "external_source": SOURCE,
+            "external_reference": "NO-AGENT",
+            "external_on": ON,
+        }),
     )
     .await?;
     check(
-        finish_denied["valid"] == false
-            && finish_denied["results"][0]["error"]["code"] == "missing_capability"
-            && finish_denied["results"][0]["error"]["capability"] == "commerce.sales.external.load",
-        "finishing a loaded record needs the load capability",
+        message(&agent_delivery, "external_source")
+            == "A person cannot record an external source. Use the data load.",
+        "an agent connection cannot mark a delivery",
     )?;
-    let finished_delivery = write(
+    let finished_delivery = load(
         db,
-        plans,
-        &loader,
-        "commerce.sales.external.finish",
-        json!({"company_id": COMPANY, "id": delivery_id, "revision": 1, "kind": "delivery"}),
+        services,
+        manager,
+        FINISH_LOADED,
+        &json!({"company_id": COMPANY, "id": delivery_id, "revision": 1, "kind": "delivery"}),
     )
     .await?;
-    let finished_order = write(
+    let finished_order = load(
         db,
-        plans,
-        &loader,
-        "commerce.sales.external.finish",
-        json!({"company_id": COMPANY, "id": open_id, "revision": 1, "kind": "order"}),
+        services,
+        manager,
+        FINISH_LOADED,
+        &json!({"company_id": COMPANY, "id": open_id, "revision": 1, "kind": "order"}),
     )
     .await?;
-    let finished_draft = write(
+    let finished_draft = load(
         db,
-        plans,
-        &loader,
-        "commerce.sales.external.finish",
-        json!({"company_id": COMPANY, "id": draft_id, "revision": 1, "kind": "order"}),
+        services,
+        manager,
+        FINISH_LOADED,
+        &json!({"company_id": COMPANY, "id": draft_id, "revision": 1, "kind": "order"}),
     )
     .await?;
     check(
@@ -828,17 +908,17 @@ pub async fn run(
         "updating shipping on a finished order says it is finished, not cancelled",
     )?;
 
-    let finish_again = preview(
+    let finish_again = load(
         db,
-        plans,
-        &loader,
-        "commerce.sales.external.finish",
-        json!({"company_id": COMPANY, "id": open_id, "revision": 2, "kind": "order"}),
+        services,
+        manager,
+        FINISH_LOADED,
+        &json!({"company_id": COMPANY, "id": open_id, "revision": 2, "kind": "order"}),
     )
     .await?;
     check(
-        finish_again["valid"] == false && !message(&finish_again, "status").is_empty(),
-        "finish preview refuses a record that is already finished",
+        !port_message(&finish_again, "status").is_empty(),
+        "the data load refuses a record that is already finished",
     )?;
 
     let quote = write(
@@ -868,7 +948,7 @@ pub async fn run(
     let quote_external = preview(
         db,
         plans,
-        &loader,
+        manager,
         "commerce.sales.order.create",
         json!({
             "company_id": COMPANY,
@@ -882,7 +962,7 @@ pub async fn run(
     let quote_status = preview(
         db,
         plans,
-        &loader,
+        manager,
         "commerce.sales.order.create",
         json!({
             "company_id": COMPANY,
@@ -914,17 +994,17 @@ pub async fn run(
     )
     .await?;
     let plain_id = plain["id"].as_i64().ok_or(Error::Invalid)?;
-    let finish_unmarked = preview(
+    let finish_unmarked = load(
         db,
-        plans,
-        &loader,
-        "commerce.sales.external.finish",
-        json!({"company_id": COMPANY, "id": plain_id, "revision": 1, "kind": "order"}),
+        services,
+        manager,
+        FINISH_LOADED,
+        &json!({"company_id": COMPANY, "id": plain_id, "revision": 1, "kind": "order"}),
     )
     .await?;
     check(
-        finish_unmarked["valid"] == false && !message(&finish_unmarked, "status").is_empty(),
-        "finish preview refuses an unmarked ordinary order",
+        !port_message(&finish_unmarked, "status").is_empty(),
+        "the data load refuses to finish an ordinary order",
     )?;
     let confirmed = write(
         db,
@@ -945,6 +1025,25 @@ pub async fn run(
             .await?
                 == 1,
         "an unmarked order still confirms and publishes the confirmation event",
+    )?;
+    let marked_delivery = load(
+        db,
+        services,
+        manager,
+        LOADED_DELIVERY,
+        &json!({
+            "company_id": COMPANY,
+            "order_id": plain_id,
+            "external_source": SOURCE,
+            "external_reference": "PLAIN-DO",
+            "external_on": ON,
+        }),
+    )
+    .await?;
+    check(
+        port_message(&marked_delivery, "order_id")
+            == "A delivery loaded from another system needs a sales order that was loaded too.",
+        "a marked delivery on an ordinary order is refused",
     )?;
     let ordinary_delivery = write(
         db,

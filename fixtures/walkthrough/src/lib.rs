@@ -984,7 +984,7 @@ pub async fn run(url: &str) -> Result<()> {
     .await?;
     unit_price::run(db, &services, &plans, &checking, &manager).await?;
     chaining::run(db, &registry, &plans, &checking, &manager, &outsider).await?;
-    external_source::run(db, &services, &plans, &checking, &auth, &manager).await?;
+    external_source::run(db, &services, &plans, &checking, &manager).await?;
 
     println!("ALL WALKTHROUGH CHECKS PASSED");
     Ok(())

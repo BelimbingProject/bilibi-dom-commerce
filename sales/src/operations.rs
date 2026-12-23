@@ -251,7 +251,8 @@ pub(crate) async fn commit_write(
         p.external,
     )
     .await?;
-    if record.kind == "order" && (created || changed) {
+    let loaded = crate::external::is_marked(&record);
+    if record.kind == "order" && (created || changed) && !loaded {
         let services = services()?;
         let name = if created {
             ORDER_CREATED
@@ -365,7 +366,7 @@ pub(crate) async fn commit_write(
                 .await?;
         }
     }
-    if record.kind == "order" && changed {
+    if record.kind == "order" && changed && !loaded {
         let services = services()?;
         let lines = record.facts["lines"]
             .as_array()
@@ -462,7 +463,7 @@ pub(crate) fn schema(action: &str) -> Value {
             "packing_number":{"type":"string","maxLength":64},
             "reference":{"type":"string","maxLength":200},
             "ship_to":{"type":"string","maxLength":1600},
-            "external_source":{"type":"string","maxLength":80,"description":"Name of the other system. Only a caller with commerce.sales.external.load can set this, together with external_reference and external_on."},
+            "external_source":{"type":"string","maxLength":80,"description":"Refused. A screen or an agent connection cannot record an external source."},
             "external_reference":{"type":"string","maxLength":200},
             "external_on":{"type":"string","maxLength":10,"description":"YYYY-MM-DD"},
             "lines":{"type":"array","items":{"type":"object","required":["order_line_number","quantity"],"properties":{"order_line_number":{"type":"integer","minimum":1},"quantity":{"type":"string","maxLength":30}}}}
@@ -540,7 +541,7 @@ pub(crate) fn schema(action: &str) -> Value {
         "quotation_number":{"type":"integer","minimum":1},
         "status":{"type":"string","enum":["sent","accepted","rejected","expired","confirmed","cancelled"]},
         "reason":{"type":"string","maxLength":500},
-        "external_source":{"type":"string","maxLength":80,"description":"Name of the other system. Only a caller with commerce.sales.external.load can set this on create, together with external_reference and external_on."},
+        "external_source":{"type":"string","maxLength":80,"description":"Refused. A screen or an agent connection cannot record an external source."},
         "external_reference":{"type":"string","maxLength":200},
         "external_on":{"type":"string","maxLength":10,"description":"YYYY-MM-DD"},
         "lines":{"type":"array","items":line},
@@ -655,7 +656,7 @@ pub(crate) fn schema(action: &str) -> Value {
     } else if action == "order.create" {
         schema["properties"]["status"]["enum"] = json!(["confirmed"]);
         schema["properties"]["status"]["description"] = json!(
-            "Optional initial status. Only 'confirmed' is accepted, and only together with external_source, external_reference and external_on by a caller with commerce.sales.external.load."
+            "Refused on this operation. A screen or an agent connection cannot set the initial status."
         );
     }
     if action == "quotation.update" {

@@ -94,8 +94,10 @@ pub(super) fn render_view(state: &DocState) -> Result<Html> {
                 items,
             })?;
         }
-        let can_edit_draft_lines =
-            state.manage && record.status == "draft" && matches!(state.kind, "quotation" | "order");
+        let can_edit_draft_lines = state.manage
+            && record.status == "draft"
+            && matches!(state.kind, "quotation" | "order")
+            && !crate::external::is_marked(record);
 
         if record.kind == "order" && record.status == "confirmed" {
             let has_available = record.facts["lines"].as_array().is_some_and(|lines| {

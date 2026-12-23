@@ -1,6 +1,7 @@
 //! Commerce sales: product-backed quotations, sales orders, deliveries,
 //! returns, trade terms, customer price tiers, shipping metadata and custom fields.
-//! All writes use the reviewed contracts in operations; pages and agents share that door.
+//! Pages and agents share the reviewed contracts in operations. Loading a record
+//! from another system, and finishing that record, are in-code write ports.
 mod catalog;
 mod companies;
 mod contributions;

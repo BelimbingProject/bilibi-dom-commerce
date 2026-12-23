@@ -51,7 +51,7 @@ Draft quotations and sales orders can be edited (header, lines, terms and custom
 
 Confirmation freezes the order for the event handoff. Cancellation remains available and publishes a separate status fact so a future consumer can reconcile a cancelled order. Cancelling an order does not reverse an invoice.
 
-A loader can mark a new sales order or delivery with the name, reference and date from the other system. While that mark is set, the page says where the record came from and that the other system is the master, and it offers no status change, invoice, release, cancel or new delivery. Finishing the record shows Finished, which is not Cancelled, and publishes no invoice or stock event.
+An extension loads an open sales order or delivery through an in-code write port. A screen or an agent connection cannot set the source mark or Finished. While that mark is set, the page says where the record came from and that the other system is the master, and it offers no status change, invoice, release, cancel, new delivery, or edit. Finishing the record shows Finished, which is not Cancelled, and publishes no invoice or stock event. A loaded order publishes no order-created event.
 
 Quotations and sales orders opt into `base/custom_fields` (`commerce_sales_quotation` and `commerce_sales_order`) so tenants and Extensions can add fields without modifying Commerce. The repository does not mount itself into a published Bilibi application.
 

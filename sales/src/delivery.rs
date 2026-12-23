@@ -280,15 +280,7 @@ pub(crate) async fn prepare(
             "Use up to 200 characters.",
         ));
     }
-    crate::external::apply_create(
-        c,
-        s,
-        v,
-        "delivery",
-        crate::external::is_marked(&order),
-        &mut p,
-    )
-    .await?;
+    crate::external::apply_create(v, "delivery", crate::external::is_marked(&order), &mut p)?;
     Ok(p)
 }
 async fn confirmed_order(c: &dyn OperationClient, s: &Scope, co: i64, id: i64) -> Result<Record> {
