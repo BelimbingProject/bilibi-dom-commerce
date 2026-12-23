@@ -130,8 +130,8 @@ An extension that brings in orders and deliveries already open in another system
 
 | Port | What the caller sends | Answer |
 | --- | --- | --- |
-| `commerce/sales.loaded_order` | The same fields as `commerce.sales.order.create`, plus `external_source`, `external_reference` and `external_on` together. Optional `status: confirmed`, which needs at least one line. | `{id, number, record}`, or `{refused: [{field, message}]}` |
-| `commerce/sales.loaded_delivery` | The same fields as `commerce.sales.delivery.create`, plus the three external fields. The sales order must already carry a source mark. A marked delivery on an ordinary order is refused. | The same shape |
+| `commerce/sales.loaded_order` | The same fields as `commerce.sales.order.create` (no `quotation_id` or `quotation_number`), plus required `external_source`, `external_reference` and `external_on`. Optional `status: confirmed`, which needs at least one line. | `{id, number, record}`, or `{refused: [{field, message}]}` |
+| `commerce/sales.loaded_delivery` | The same fields as `commerce.sales.delivery.create`, plus the three required external fields. The sales order must already carry a source mark. A marked delivery on an ordinary order is refused. | The same shape |
 | `commerce/sales.finish_loaded` | `company_id`, current `revision`, `kind` (`order` or `delivery`), and `id` or `number`. An open marked order is `draft` or `confirmed`. An open marked delivery is `draft` or `shipped`. | `{id, number, record}` with status `finished`, or `{refused: [{field, message}]}` |
 
 The caller needs `commerce.sales.manage` at the selling company. A correctable refusal is an answer and writes nothing. Any other port error ends the caller's write.

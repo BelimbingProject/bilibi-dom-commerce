@@ -79,10 +79,12 @@ async fn load(
 
 async fn trigger_blocks(db: &mut Db, id: i64, sql: &str, message: &str) -> Result<bool> {
     let client = db.get().await?;
-    let changed = client.execute(sql, &[&TENANT, &id]).await;
+    let changed = (&**client).execute(sql, &[&TENANT, &id]).await;
     db.release();
     Ok(match changed {
-        Err(error) => error.to_string().contains(message),
+        Err(error) => error
+            .as_db_error()
+            .is_some_and(|db_err| db_err.message().contains(message)),
         Ok(_) => false,
     })
 }
@@ -389,8 +391,7 @@ pub async fn run(
     .await?;
     check(
         person["valid"] == false
-            && message(&person, "external_source")
-                == "A person cannot record an external source. Use the data load.",
+            && message(&person, "external_source") == "is not a field of this operation",
         "a person cannot set an external source on a sales order",
     )?;
 
@@ -777,8 +778,8 @@ pub async fn run(
     )
     .await?;
     check(
-        message(&agent_delivery, "external_source")
-            == "A person cannot record an external source. Use the data load.",
+        agent_delivery["valid"] == false
+            && message(&agent_delivery, "external_source") == "is not a field of this operation",
         "an agent connection cannot mark a delivery",
     )?;
     let finished_delivery = load(
