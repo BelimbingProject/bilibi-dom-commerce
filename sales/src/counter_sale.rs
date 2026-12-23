@@ -23,14 +23,9 @@ const DELIVERY_DELIVERED: &str = "delivery.transition";
 fn counter_schema() -> Value {
     let mut schema = schema(ORDER_POSTED);
     if let Some(properties) = schema["properties"].as_object_mut() {
-        // A counter sale always starts a new order. It cannot copy a quotation
-        // or carry an external source.
+        // A counter sale always starts a new order; it cannot copy a quotation.
         properties.remove("quotation_id");
         properties.remove("quotation_number");
-        properties.remove("external_source");
-        properties.remove("external_reference");
-        properties.remove("external_on");
-        properties.remove("status");
     }
     schema["required"] = json!([
         "company_id",

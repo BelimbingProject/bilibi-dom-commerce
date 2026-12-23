@@ -57,6 +57,7 @@ impl DocState {
             if self.manage
                 && record.status == "draft"
                 && matches!(self.kind, "quotation" | "order")
+                && !crate::external::is_marked(&record)
                 && self.editing_line.is_none()
             {
                 let mut errors = self.customer_errors();

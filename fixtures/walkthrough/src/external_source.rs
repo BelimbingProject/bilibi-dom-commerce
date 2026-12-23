@@ -343,6 +343,30 @@ pub async fn run(
                 && !quotation_body.contains("commerce.sales.external.load"),
             "finish and the external guide are not agent operations, and the quotation guide does not describe them",
         )?;
+        for key in [
+            "commerce.sales.order.create",
+            "commerce.sales.delivery.create",
+            "commerce.sales.counter_sale.post",
+        ] {
+            let described = registry
+                .describe(&**client, manager, key)
+                .await
+                .map_err(|_| Error::Invalid)?;
+            let properties = described["input"]["properties"].as_object();
+            check(
+                properties.is_some_and(|props| {
+                    [
+                        "external_source",
+                        "external_reference",
+                        "external_on",
+                        "status",
+                    ]
+                    .iter()
+                    .all(|field| !props.contains_key(*field))
+                }),
+                &format!("{key} input schema does not advertise external source fields or status"),
+            )?;
+        }
     }
     db.release();
 
@@ -368,6 +392,25 @@ pub async fn run(
             && message(&person, "external_source")
                 == "A person cannot record an external source. Use the data load.",
         "a person cannot set an external source on a sales order",
+    )?;
+
+    let unmarked_load_order = load(
+        db,
+        services,
+        manager,
+        LOADED_ORDER,
+        &json!({
+            "company_id": COMPANY,
+            "customer_kind": "company",
+            "customer_code": "company_002",
+            "currency_code": "MYR",
+            "lines": [line("Missing external mark")],
+        }),
+    )
+    .await?;
+    check(
+        !port_message(&unmarked_load_order, "external_source").is_empty(),
+        "the loaded order write port refuses an order without external source fields",
     )?;
 
     let empty_confirmed = load(
@@ -620,6 +663,7 @@ pub async fn run(
             && !draft_page.contains("commerce-status-fold")
             && !draft_page.contains(">Release<")
             && !draft_page.contains("data-editable=\"true\"")
+            && !draft_page.contains("doc-customer-form")
             && trigger_blocks(
                 db,
                 draft_id,
@@ -971,12 +1015,24 @@ pub async fn run(
         }),
     )
     .await?;
+    let quote_loaded = load(
+        db,
+        services,
+        manager,
+        LOADED_ORDER,
+        &json!({
+            "company_id": COMPANY,
+            "quotation_id": quote_id,
+        }),
+    )
+    .await?;
     check(
         quote_external["valid"] == false
             && !message(&quote_external, "external_source").is_empty()
             && quote_status["valid"] == false
-            && !message(&quote_status, "status").is_empty(),
-        "an order created from a quotation refuses external source fields and status",
+            && !message(&quote_status, "status").is_empty()
+            && !port_message(&quote_loaded, "quotation_id").is_empty(),
+        "an order created from a quotation refuses external source fields, status, and the loaded order port",
     )?;
 
     let plain = write(
@@ -1040,10 +1096,22 @@ pub async fn run(
         }),
     )
     .await?;
+    let unmarked_load_delivery = load(
+        db,
+        services,
+        manager,
+        LOADED_DELIVERY,
+        &json!({
+            "company_id": COMPANY,
+            "order_id": plain_id,
+        }),
+    )
+    .await?;
     check(
         port_message(&marked_delivery, "order_id")
-            == "A delivery loaded from another system needs a sales order that was loaded too.",
-        "a marked delivery on an ordinary order is refused",
+            == "A delivery loaded from another system needs a sales order that was loaded too."
+            && !port_message(&unmarked_load_delivery, "external_source").is_empty(),
+        "the loaded delivery write port refuses an unmarked order or omitted external source fields",
     )?;
     let ordinary_delivery = write(
         db,

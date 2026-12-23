@@ -237,7 +237,7 @@ pub(crate) async fn preview_dependent_write(
     }
     match action {
         "order.create" => preview_dependent_order_create(c, s, company, v).await,
-        "delivery.create" => preview_dependent_delivery_create(c, s, company, v).await,
+        "delivery.create" => preview_dependent_delivery_create(c, s, company, v),
         "return.create" => preview_dependent_return_create(c, company, v),
         "order.update_shipping" => preview_dependent_update_shipping(c, company, v),
         "quotation.update" | "order.update" => {
@@ -308,7 +308,7 @@ async fn preview_dependent_order_create(
     company: i64,
     v: &Value,
 ) -> Result<Value> {
-    crate::external::refuse_fields(v, "an order created from a quotation")?;
+    crate::external::refuse_quotation_order(v)?;
     if v["quotation_number"].as_i64().is_some() {
         return Err(bilibi_agent_api::invalid(
             "quotation_id",
@@ -378,7 +378,7 @@ async fn preview_dependent_order_create(
     }))
 }
 
-async fn preview_dependent_delivery_create(
+fn preview_dependent_delivery_create(
     c: &dyn OperationClient,
     s: &Scope,
     company: i64,

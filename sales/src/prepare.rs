@@ -592,7 +592,7 @@ pub(crate) async fn prepare(
     if kind == "order"
         && (v["quotation_id"].as_i64().is_some() || v["quotation_number"].as_i64().is_some())
     {
-        crate::external::refuse_fields(v, "an order created from a quotation")?;
+        crate::external::refuse_quotation_order(v)?;
         if v.get("customer_code").is_some_and(|x| !x.is_null())
             || v.get("lines").is_some_and(|x| !x.is_null())
         {

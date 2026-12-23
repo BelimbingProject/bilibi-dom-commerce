@@ -677,7 +677,8 @@ impl DocState {
             if !self.custom_defs.is_empty() {
                 let editable = self.manage
                     && record.status == "draft"
-                    && matches!(self.kind, "quotation" | "order");
+                    && matches!(self.kind, "quotation" | "order")
+                    && !crate::external::is_marked(record);
                 custom_ui::render_detail_facts(
                     &self.custom_fields,
                     &self.records,

@@ -463,9 +463,6 @@ pub(crate) fn schema(action: &str) -> Value {
             "packing_number":{"type":"string","maxLength":64},
             "reference":{"type":"string","maxLength":200},
             "ship_to":{"type":"string","maxLength":1600},
-            "external_source":{"type":"string","maxLength":80,"description":"Refused. A screen or an agent connection cannot record an external source."},
-            "external_reference":{"type":"string","maxLength":200},
-            "external_on":{"type":"string","maxLength":10,"description":"YYYY-MM-DD"},
             "lines":{"type":"array","items":{"type":"object","required":["order_line_number","quantity"],"properties":{"order_line_number":{"type":"integer","minimum":1},"quantity":{"type":"string","maxLength":30}}}}
         }});
     }
@@ -541,9 +538,6 @@ pub(crate) fn schema(action: &str) -> Value {
         "quotation_number":{"type":"integer","minimum":1},
         "status":{"type":"string","enum":["sent","accepted","rejected","expired","confirmed","cancelled"]},
         "reason":{"type":"string","maxLength":500},
-        "external_source":{"type":"string","maxLength":80,"description":"Refused. A screen or an agent connection cannot record an external source."},
-        "external_reference":{"type":"string","maxLength":200},
-        "external_on":{"type":"string","maxLength":10,"description":"YYYY-MM-DD"},
         "lines":{"type":"array","items":line},
         "shipping":shipping::schema(),
         "custom":custom::schema()
@@ -606,10 +600,6 @@ pub(crate) fn schema(action: &str) -> Value {
                 "quotation_number",
                 "shipping",
                 "custom",
-                "external_source",
-                "external_reference",
-                "external_on",
-                "status",
             ],
             &["company_id"],
         ),
@@ -653,11 +643,6 @@ pub(crate) fn schema(action: &str) -> Value {
         } else {
             schema["properties"]["status"]["enum"] = json!(["confirmed", "cancelled"]);
         }
-    } else if action == "order.create" {
-        schema["properties"]["status"]["enum"] = json!(["confirmed"]);
-        schema["properties"]["status"]["description"] = json!(
-            "Refused on this operation. A screen or an agent connection cannot set the initial status."
-        );
     }
     if action == "quotation.update" {
         schema["properties"]["lines"]["description"] = json!(

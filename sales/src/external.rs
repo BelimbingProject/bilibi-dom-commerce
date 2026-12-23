@@ -83,13 +83,29 @@ pub(crate) fn refuse_fields(v: &Value, context: &str) -> bilibi_agent_api::Resul
     Ok(())
 }
 
-/// Reads the loader mark. Absent fields mean an ordinary create. Any one of
-/// the three requires all three, and only the in-code load door may send them.
+pub(crate) fn refuse_quotation_order(v: &Value) -> bilibi_agent_api::Result<()> {
+    if door_open() {
+        let field = if v["quotation_id"].as_i64().is_some() {
+            "quotation_id"
+        } else {
+            "quotation_number"
+        };
+        return Err(bilibi_agent_api::invalid(
+            field,
+            "A loaded sales order cannot be created from a quotation.",
+        ));
+    }
+    refuse_fields(v, "an order created from a quotation")
+}
+
+/// Reads the loader mark. Outside the in-code load door, absent fields mean an
+/// ordinary create and any present field is refused; inside it, all three are
+/// required.
 pub(crate) fn read_mark(v: &Value) -> bilibi_agent_api::Result<Option<Mark>> {
     let any = present(v, "external_source")
         || present(v, "external_reference")
         || present(v, "external_on");
-    if !any {
+    if !any && !door_open() {
         return Ok(None);
     }
     if !door_open() {
@@ -206,7 +222,6 @@ async fn prepare_finish(
     c: &dyn OperationClient,
     scope: &Scope,
     v: &Value,
-    lock: bool,
 ) -> bilibi_agent_api::Result<(i64, String, Record)> {
     if !door_open() {
         return Err(bilibi_agent_api::invalid(
@@ -216,10 +231,7 @@ async fn prepare_finish(
     }
     let company = prepare::integer(v, "company_id")?;
     crate::authorize(c, scope, company, MANAGE).await?;
-    if !lock {
-        bilibi_company::preview_writable_company(c, company, "company_id")?;
-    }
-    bilibi_company::require_writable(c, scope, company, lock)
+    bilibi_company::require_writable(c, scope, company, true)
         .await
         .map_err(writable)?;
     let kind = kind_of(v)?.to_owned();
@@ -260,7 +272,7 @@ async fn finish_record(
     scope: &Scope,
     v: &Value,
 ) -> bilibi_agent_api::Result<Value> {
-    let (company, kind, old) = prepare_finish(tx.sql(), scope, v, true).await?;
+    let (company, kind, old) = prepare_finish(tx.sql(), scope, v).await?;
     let facts = old.facts.clone();
     let shipping = old.shipping.clone();
     let custom_fields = old.custom_fields.clone();
