@@ -79,7 +79,7 @@ async fn load(
 
 async fn trigger_blocks(db: &mut Db, id: i64, sql: &str, message: &str) -> Result<bool> {
     let client = db.get().await?;
-    let changed = (&**client).execute(sql, &[&TENANT, &id]).await;
+    let changed = client.execute(sql, &[&TENANT, &id]).await;
     db.release();
     Ok(match changed {
         Err(error) => error
