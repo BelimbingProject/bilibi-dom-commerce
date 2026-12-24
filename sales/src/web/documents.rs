@@ -98,7 +98,6 @@ pub(super) struct DocState {
     pub(super) create_custom_html: Vec<Html>,
     pub(super) detail_custom_facts: Vec<(String, String, Html)>,
     pub(super) pickers: Vec<Html>,
-    pub(super) line_picker: Html,
     pub(super) customer_picker: Html,
     pub(super) customer_display: Html,
     pub(super) directory: Arc<bilibi_principal_directory::PrincipalDirectory>,
@@ -132,10 +131,6 @@ pub(super) struct DocState {
     pub(super) confirm: bool,
     pub(super) editing: bool,
     pub(super) previewing: bool,
-    /// When `Some(idx)` (or `Some(usize::MAX)` for new line) on a draft detail page, shows the line editor.
-    pub(super) editing_line: Option<usize>,
-    pub(super) line_form: HashMap<String, String>,
-    pub(super) line_errors: BTreeMap<String, Vec<String>>,
     /// Grid lines the last save refused, and the revision they were typed on.
     pub(super) refused_lines: Option<(i64, Vec<Value>)>,
     pub(super) form: HashMap<String, String>,
@@ -204,7 +199,6 @@ impl DocState {
                 .filter(|_| id.is_none() && !matches!(k, "delivery" | "return"))
                 .cloned(),
             pickers: Vec::new(),
-            line_picker: Html::EMPTY,
             customer_picker: Html::EMPTY,
             customer_display: Html::EMPTY,
             directory: p.directory.clone(),
@@ -260,9 +254,6 @@ impl DocState {
             confirm: false,
             editing: preload_order,
             previewing: false,
-            editing_line: None,
-            line_form: HashMap::new(),
-            line_errors: BTreeMap::new(),
             refused_lines: None,
             form: q
                 .get("order_number")
@@ -654,7 +645,6 @@ impl DocState {
         self.customer_surface(db, s).await?;
         self.fill_product_lines(db, s).await?;
         self.product_pickers(db, s).await?;
-        self.draft_line_picker(db, s).await?;
         self.contact_picker_load(db, s).await?;
         self.contact_detail_load(db, s).await?;
         self.name_actors(db, s).await?;

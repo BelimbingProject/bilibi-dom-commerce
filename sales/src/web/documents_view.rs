@@ -6,8 +6,8 @@ use super::{
         status_filter_options,
     },
     documents_facts::{
-        create_fields, draft_line_fields, format_date, line_fields, render_detail_facts,
-        render_shipping_facts, shipping_create_fields,
+        create_fields, format_date, line_fields, render_detail_facts, render_shipping_facts,
+        shipping_create_fields,
     },
     format_money, format_price, format_quantity, header_action_slot, path_for_kind, render,
     title_case, title_for_kind,
@@ -140,18 +140,6 @@ pub(super) fn render_view(state: &DocState) -> Result<Html> {
                     state.places,
                 )?;
             }
-        }
-        if can_edit_draft_lines
-            && state.editing_line.is_none()
-            && !matches!(state.kind, "quotation" | "order")
-        {
-            lines_card_actions.push(&render(&Button {
-                id: "add-draft-line",
-                button_type: "button",
-                event: "add_draft_line",
-                body: Html::text("+ Line"),
-                ..Button::default()
-            })?);
         }
         history = super::documents_history::render_history(state)?;
     } else {
@@ -621,20 +609,6 @@ pub(super) fn render_view(state: &DocState) -> Result<Html> {
         is_detail: state.id.is_some(),
         manage: state.manage,
         editing: state.editing,
-        editing_line: state.editing_line.is_some(),
-        draft_line_title: if state.editing_line == Some(usize::MAX) {
-            "Add line"
-        } else {
-            "Edit line"
-        },
-        line_picker: state.line_picker.clone(),
-        draft_line_fields: draft_line_fields(state),
-        line_errors: state
-            .line_errors
-            .iter()
-            .filter(|(key, _)| !super::documents_pickers::shows_beside_field(key))
-            .flat_map(|(_, messages)| messages.clone())
-            .collect(),
         flash,
         fields: create_fields(state),
         customer_picker: state.customer_picker.clone(),
@@ -747,11 +721,6 @@ struct View<'a> {
     is_detail: bool,
     manage: bool,
     editing: bool,
-    editing_line: bool,
-    draft_line_title: &'a str,
-    line_picker: Html,
-    draft_line_fields: Vec<Field>,
-    line_errors: Vec<String>,
     flash: FlashMap<'a>,
     fields: Vec<Field>,
     customer_picker: Html,
