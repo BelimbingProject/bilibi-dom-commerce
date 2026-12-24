@@ -223,44 +223,6 @@ pub(super) fn line_fields(state: &DocState) -> Vec<Vec<Field>> {
         .collect()
 }
 
-pub(super) fn draft_line_fields(state: &DocState) -> Vec<Field> {
-    if state.editing_line.is_none() {
-        return Vec::new();
-    }
-    let has_product = state.line_form.contains_key("product");
-    [
-        ("description", "Description"),
-        ("quantity", "Quantity"),
-        ("unit", "Unit"),
-        ("unit_price", "Unit price"),
-        ("tax_code", "Tax code"),
-        ("tax_rate", "Tax rate (%)"),
-    ]
-    .into_iter()
-    .map(|(k, label)| {
-        let mut f = Field::in_form("line", k)
-            .label(label)
-            .value(state.line_form.get(k).cloned().unwrap_or_default())
-            .errors(state.line_errors.get(k).cloned().unwrap_or_default());
-        if k == "tax_code" {
-            if let Some(codes) = &state.tax_codes {
-                let current = state.line_form.get(k).map(String::as_str).unwrap_or("");
-                f = f
-                    .kind(InputKind::Select)
-                    .value(if current.is_empty() { "NONE" } else { current })
-                    .options(tax_code_choices(codes, current));
-            }
-        } else if k == "tax_rate" && state.tax_codes.is_some() {
-            f = f.hint("Leave blank to use the tax code rate.");
-        }
-        if has_product && ["description", "unit"].contains(&k) {
-            f = f.readonly();
-        }
-        f
-    })
-    .collect()
-}
-
 pub(super) fn format_date(state: &DocState, raw: &str) -> String {
     raw.parse::<jiff::civil::Date>()
         .map(|d| state.display.render_date(d))

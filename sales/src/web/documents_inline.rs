@@ -1,6 +1,6 @@
 //! Inline detail-page editing helpers for header fields, shipping metadata, and custom fields.
 use super::{contract_error_message, custom_ui, documents::DocState, render};
-use crate::{contributions::PAGES, custom, prepare::text, Record};
+use crate::{contributions::PAGES, custom, prepare::text};
 use bilibi_agent_api::page::Call;
 use bilibi_database::{Db, Error, Result};
 use bilibi_tenancy::Scope;
@@ -562,25 +562,5 @@ impl DocState {
             }
         }
         Ok(())
-    }
-
-    pub(super) fn read_draft_lines_array(record: &Record) -> Vec<Value> {
-        record.facts["lines"]
-            .as_array()
-            .cloned()
-            .unwrap_or_default()
-            .into_iter()
-            .map(|l| {
-                json!({
-                    "product_id": l["product_id"],
-                    "description": l["description"],
-                    "quantity": l["quantity"],
-                    "unit": l["unit"],
-                    "unit_price": l["unit_price"],
-                    "tax_code": l["tax_code"],
-                    "tax_rate": l["tax_rate"],
-                })
-            })
-            .collect()
     }
 }

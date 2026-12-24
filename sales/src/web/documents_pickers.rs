@@ -58,7 +58,6 @@ impl DocState {
                 && record.status == "draft"
                 && matches!(self.kind, "quotation" | "order")
                 && !crate::external::is_marked(&record)
-                && self.editing_line.is_none()
             {
                 let mut errors = self.customer_errors();
                 if let CommitStatus::Error(msg) = self.statuses.get("customer") {
@@ -378,52 +377,6 @@ impl DocState {
         Ok(())
     }
 
-    pub(super) async fn pick_draft_line_product(
-        &mut self,
-        db: &mut Db,
-        scope: &Scope,
-        raw: &str,
-    ) -> Result<()> {
-        let Some(record) = &self.record else {
-            return Ok(());
-        };
-        let id_str = raw.strip_prefix("product:").ok_or(Error::Invalid)?;
-        let c = db.get().await?;
-        self.records
-            .check(&**c, scope, "product", id_str)
-            .await?
-            .map_err(|_| Error::Forbidden)?;
-        let id = id_str.parse::<i64>().map_err(|_| Error::Invalid)?;
-        self.line_form
-            .insert("product".into(), format!("product:{id}"));
-        let qty = self
-            .line_form
-            .get("quantity")
-            .and_then(|s| Decimal::from_str(s.trim()).ok())
-            .filter(|d| *d > Decimal::ZERO)
-            .unwrap_or(Decimal::ONE);
-        let (name, unit, price) = self
-            .resolve_product_defaults(
-                db,
-                scope,
-                record.company_id,
-                id,
-                text(&record.facts, "customer_kind"),
-                text(&record.facts, "customer_code"),
-                text(&record.facts, "currency_code"),
-                text(&record.facts, "price_on"),
-                qty,
-            )
-            .await?;
-        self.line_form.insert("description".into(), name);
-        self.line_form.insert("unit".into(), unit);
-        if let Some(p) = price {
-            self.line_form.insert("unit_price".into(), p);
-            self.line_errors.remove("unit_price");
-        }
-        Ok(())
-    }
-
     pub(super) async fn fill_product_lines(&mut self, db: &mut Db, scope: &Scope) -> Result<()> {
         if self.editing && matches!(self.kind, "quotation" | "order") {
             let Some(company) = self.writing_company(scope) else {
@@ -431,11 +384,6 @@ impl DocState {
             };
             for index in 0..self.line_count {
                 self.fill_one_line(db, scope, company, index).await?;
-            }
-        }
-        if self.editing_line.is_some() {
-            if let Some(record) = self.record.clone() {
-                self.fill_draft_line(db, scope, &record).await?;
             }
         }
         Ok(())
@@ -502,70 +450,6 @@ impl DocState {
         Ok(())
     }
 
-    async fn fill_draft_line(
-        &mut self,
-        db: &mut Db,
-        scope: &Scope,
-        record: &crate::Record,
-    ) -> Result<()> {
-        let Some(id) = self
-            .line_form
-            .get("product")
-            .and_then(|value| value.strip_prefix("product:"))
-            .and_then(|id| id.parse::<i64>().ok())
-            .filter(|id| *id > 0)
-        else {
-            return Ok(());
-        };
-        let needs_unit = self.line_form.get("unit").is_none_or(|v| v.is_empty());
-        let needs_description = self
-            .line_form
-            .get("description")
-            .is_none_or(|v| v.is_empty());
-        let needs_price = self
-            .line_form
-            .get("unit_price")
-            .is_none_or(|v| v.is_empty());
-        if !needs_unit && !needs_description && !needs_price {
-            return Ok(());
-        }
-        let quantity = self
-            .line_form
-            .get("quantity")
-            .and_then(|s| Decimal::from_str(s.trim()).ok())
-            .filter(|d| *d > Decimal::ZERO)
-            .unwrap_or(Decimal::ONE);
-        let (name, unit, price) = self
-            .resolve_product_defaults(
-                db,
-                scope,
-                record.company_id,
-                id,
-                text(&record.facts, "customer_kind"),
-                text(&record.facts, "customer_code"),
-                text(&record.facts, "currency_code"),
-                text(&record.facts, "price_on"),
-                quantity,
-            )
-            .await?;
-        if needs_description {
-            self.line_form.insert("description".into(), name);
-        }
-        if needs_unit {
-            self.line_form.insert("unit".into(), unit);
-        }
-        if needs_price {
-            if let Some(price) = price {
-                self.line_form.insert("unit_price".into(), price);
-                self.line_errors.remove("unit_price");
-            } else {
-                self.line_errors
-                    .insert("unit_price".into(), vec![NO_PRICE.into()]);
-            }
-        }
-        Ok(())
-    }
-
     pub(super) async fn product_pickers(&mut self, db: &mut Db, scope: &Scope) -> Result<()> {
         self.pickers.clear();
         if !self.editing || matches!(self.kind, "delivery" | "return") {
@@ -620,85 +504,6 @@ impl DocState {
         }
         Ok(())
     }
-
-    pub(super) async fn draft_line_picker(&mut self, db: &mut Db, scope: &Scope) -> Result<()> {
-        self.line_picker = Html::EMPTY;
-        if self.editing_line.is_none() || self.record.is_none() {
-            return Ok(());
-        }
-        let query = self
-            .line_form
-            .get("product_search")
-            .cloned()
-            .unwrap_or_default();
-        let chosen = self.line_form.get("product").cloned();
-        let mut selected = None;
-        if let Some(value) = chosen.as_deref() {
-            if let Some(id) = value
-                .strip_prefix("product:")
-                .and_then(|id| id.parse::<i64>().ok())
-                .filter(|id| *id > 0)
-            {
-                let resolved = self
-                    .records
-                    .resolve(db, scope, &[Reference::new("product", id.to_string())])
-                    .await?;
-                if let Some(record) = resolved.first() {
-                    selected = Some((value, record.pill("draft-line-product-chosen", self.framed)));
-                }
-            }
-        }
-        let hits = if selected.is_none() && !query.is_empty() {
-            self.records.search(db, scope, &["product"], &query).await?
-        } else {
-            vec![]
-        };
-        self.line_picker = render(&RecordPicker::new(
-            "draft-line-product",
-            "line",
-            "product",
-            "Product (optional)",
-            &query,
-            &self.records.picker_hits(&hits),
-            selected,
-            ("pick_draft_line_product", "clear_draft_line_product"),
-            self.line_errors.get("product").cloned().unwrap_or_default(),
-        ))?;
-        Ok(())
-    }
-}
-
-pub(super) fn place_line_errors(
-    fields: BTreeMap<String, Vec<String>>,
-) -> BTreeMap<String, Vec<String>> {
-    let mut placed = BTreeMap::new();
-    for (key, messages) in fields {
-        let field = key.rsplit('.').next().unwrap_or(key.as_str());
-        let label = line_label(field);
-        let slot = if field == "product_id" {
-            "product".to_owned()
-        } else if label.is_some() {
-            field.to_owned()
-        } else {
-            key
-        };
-        let label = label.or_else(|| header_label(&slot));
-        let sentences: Vec<String> = messages
-            .iter()
-            .map(|message| {
-                label
-                    .map(|label| bilibi_ui::error_sentence(label, message))
-                    .unwrap_or_else(|| message.clone())
-            })
-            .collect();
-        let entry = placed.entry(slot).or_insert_with(Vec::new);
-        for sentence in sentences {
-            if !entry.contains(&sentence) {
-                entry.push(sentence);
-            }
-        }
-    }
-    placed
 }
 
 pub(super) fn place_errors(fields: BTreeMap<String, Vec<String>>) -> BTreeMap<String, Vec<String>> {

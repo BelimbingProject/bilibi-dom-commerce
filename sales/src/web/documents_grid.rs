@@ -396,7 +396,6 @@ impl DocState {
         match self.contracts.submit(db, &call, input).await {
             Ok(_) => {
                 self.flash = None;
-                self.line_errors.clear();
                 self.refused_lines = None;
             }
             Err(bilibi_agent_api::Error::InvalidInput(fields)) => {
@@ -406,7 +405,6 @@ impl DocState {
                     .cloned()
                     .collect::<Vec<_>>()
                     .join(" ");
-                self.line_errors = fields;
                 self.refused_lines = Some((record.revision, lines));
                 let msg = if details.is_empty() {
                     "Some line values could not be saved. Check the grid values.".into()
