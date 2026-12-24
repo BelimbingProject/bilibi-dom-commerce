@@ -327,6 +327,8 @@ pub(super) fn review_refusal(review: &Value) -> String {
     }
 }
 
+/// Every `form[…]` field as posted. Nothing is counted or clipped here: a long
+/// order has several fields per line, and the owner names a text that is too long.
 pub(super) fn posted(v: &Value) -> HashMap<String, String> {
     v.as_object()
         .into_iter()
@@ -338,11 +340,7 @@ pub(super) fn posted(v: &Value) -> HashMap<String, String> {
                 .strip_prefix("form[")?
                 .strip_suffix(']')?;
             let value = if let Some(s) = val.as_str() {
-                if key == "ship_to" {
-                    s.to_owned()
-                } else {
-                    s.chars().take(1024).collect()
-                }
+                s.to_owned()
             } else {
                 val.as_array()?
                     .iter()
@@ -354,7 +352,6 @@ pub(super) fn posted(v: &Value) -> HashMap<String, String> {
             };
             Some((key.to_owned(), value))
         })
-        .take(810)
         .collect()
 }
 
