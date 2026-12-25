@@ -120,12 +120,11 @@ pub(crate) fn resolve(
         .map_err(|_| bilibi_database::Error::Internal)?;
 
     // First pass: parse explicit amounts so one omitted amount can take the remainder.
-    struct Draft<'a> {
+    struct Draft {
         method: &'static str,
         amount: Option<Decimal>,
         tendered: Option<Decimal>,
         reference: Option<String>,
-        raw: &'a Value,
     }
     let mut drafts = Vec::with_capacity(list.len());
     let mut explicit_sum = Decimal::ZERO;
@@ -164,7 +163,6 @@ pub(crate) fn resolve(
             amount,
             tendered,
             reference,
-            raw: item,
         });
     }
     if omitted_count > 1 {
@@ -185,12 +183,9 @@ pub(crate) fn resolve(
         let remaining = (order_total - explicit_sum).max(Decimal::ZERO);
         let amount = match draft.amount {
             Some(a) => a,
-            None => {
-                let _ = draft.raw;
-                places
-                    .check(remaining)
-                    .map_err(|_| bilibi_database::Error::Internal)?
-            }
+            None => places
+                .check(remaining)
+                .map_err(|_| bilibi_database::Error::Internal)?,
         };
         if order_total > Decimal::ZERO && amount <= Decimal::ZERO {
             return Err(bilibi_agent_api::invalid(
