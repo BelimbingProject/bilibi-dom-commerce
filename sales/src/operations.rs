@@ -466,15 +466,26 @@ pub(crate) async fn preview_on_tx(
 }
 pub(crate) fn schema(action: &str) -> Value {
     if action == "delivery.create" {
+        let lot_item = json!({"type":"object","required":["lot_code","quantity"],"properties":{"lot_code":{"type":"string","maxLength":255},"quantity":{"type":"string","maxLength":30}}});
         return json!({"type":"object","required":["company_id"],"properties":{
             "company_id":{"type":"integer","minimum":1},
             "order_id":{"type":"integer","minimum":1},
             "order_number":{"type":"integer","minimum":1},
             "packing_list_id":{"type":"integer","minimum":1},
             "packing_number":{"type":"string","maxLength":64},
+            "packing_chunk":{"type":"integer","minimum":1},
             "reference":{"type":"string","maxLength":200},
             "ship_to":{"type":"string","maxLength":1600},
-            "lines":{"type":"array","items":{"type":"object","required":["order_line_number","quantity"],"properties":{"order_line_number":{"type":"integer","minimum":1},"quantity":{"type":"string","maxLength":30}}}}
+            "lines":{"type":"array","items":{"type":"object","required":["order_line_number","quantity"],"properties":{"order_line_number":{"type":"integer","minimum":1},"quantity":{"type":"string","maxLength":30},"lot_code":{"type":"string","maxLength":255,"nullable":true,"description":"Optional lot code for the full line quantity (omit to issue oldest lot first)."},"lots":{"type":"array","nullable":true,"description":"Optional multi-lot or partial-lot allocations (pass either lot_code or lots, not both).","items":lot_item}}}}
+        }});
+    }
+    if action == "delivery.update" {
+        let lot_item = json!({"type":"object","required":["lot_code","quantity"],"properties":{"lot_code":{"type":"string","maxLength":255},"quantity":{"type":"string","maxLength":30}}});
+        return json!({"type":"object","required":["company_id","id","revision","lines"],"properties":{
+            "company_id":{"type":"integer","minimum":1},
+            "id":{"type":"integer","minimum":1,"description":"Internal delivery ID. Supports same-plan {\"$ref\":\"N.id\"}."},
+            "revision":{"type":"integer","minimum":1},
+            "lines":{"type":"array","items":{"type":"object","properties":{"line_number":{"type":"integer","minimum":1,"description":"1-based delivery line number (or pass order_line_number)."},"order_line_number":{"type":"integer","minimum":1,"description":"1-based source sales order line number when line_number is omitted."},"lot_code":{"type":"string","maxLength":255,"nullable":true,"description":"Single lot code for the full line quantity, or null/empty to revert to oldest lot first."},"lots":{"type":"array","nullable":true,"description":"Explicit lot allocations for the line, or [] to revert to oldest lot first.","items":lot_item}}}}
         }});
     }
     if action == "delivery.transition" {
@@ -734,6 +745,12 @@ macro_rules! op {
 inventory::submit! {Contribution::new(DEFINITIONS,"commerce/sales.operations",Provenance{module:MODULE,source:file!(),line:line!()},&Definitions{
 operations:&[
 op!("commerce.sales.delivery.create","Create a delivery order","delivery.create"),
+op!(
+    "commerce.sales.delivery.update",
+    "Update delivery lots",
+    "Set, change or clear lot allocations on a draft or shipped delivery order without changing line quantities (omitting or clearing lots issues oldest lot first).",
+    "delivery.update"
+),
 op!("commerce.sales.delivery.transition","Ship, deliver or cancel a delivery order","delivery.transition"),
 op!("commerce.sales.return.create","Create a sales return order","return.create"),
 op!("commerce.sales.return.transition","Receive or cancel a sales return order","return.transition"),

@@ -66,6 +66,12 @@
 {% for ctrl in custom_controls %}{{ ctrl }}{% endfor %}
 {% endcall %}
 {% endif %}
+{% if kind == "delivery" || kind == "return" %}
+{% for line_html in source_lines %}
+{% let heading_id = "line-heading-{}"|format(loop.index) %}{% let line_heading = "Line {}"|format(loop.index) %}
+{% call forms::section(labelledby=heading_id,heading=line_heading) %}{{ line_html }}{% endcall %}
+{% endfor %}
+{% else %}
 {% for row in lines %}
 {% let heading_id = "line-heading-{}"|format(loop.index) %}{% let line_heading = "Line {}"|format(loop.index) %}
 {% call forms::section(labelledby=heading_id,heading=line_heading,description=line_description) %}
@@ -73,6 +79,7 @@
 {% call forms::field_row(fields=row) %}{% endcall %}
 {% endcall %}
 {% endfor %}
+{% endif %}
 <div class="flex flex-wrap items-center gap-2">
 {% if (kind == "quotation" || kind == "order") && line_count < 100 %}{% call ui::button(button_type="submit",name="intent",value="add_line") %}+ Line{% endcall %}{% endif %}
 {% if counter_sale %}{% call ui::button(button_type="submit",name="intent",value="post_counter_sale",working="Posting…") %}Post counter sale{% endcall %}{% endif %}
@@ -86,5 +93,6 @@
 {% endif %}
 {{ confirmation }}
 {{ email_modal }}
+{{ lot_modal }}
 {% endcall %}
 </div>

@@ -152,7 +152,7 @@ pub(crate) fn accepts_for(action: &str) -> &'static [(&'static str, &'static str
             &[("id", records::ORDER_KIND)]
         }
         "delivery.create" | "return.create" => &[("order_id", records::ORDER_KIND)],
-        "delivery.transition" => &[("id", records::DELIVERY_KIND)],
+        "delivery.update" | "delivery.transition" => &[("id", records::DELIVERY_KIND)],
         "return.transition" => &[("id", records::RETURN_KIND)],
         _ => &[],
     }
@@ -238,6 +238,7 @@ pub(crate) async fn preview_dependent_write(
     match action {
         "order.create" => preview_dependent_order_create(c, s, company, v).await,
         "delivery.create" => preview_dependent_delivery_create(c, s, company, v),
+        "delivery.update" => preview_dependent_delivery_update(c, company, v),
         "return.create" => preview_dependent_return_create(c, company, v),
         "order.update_shipping" => preview_dependent_update_shipping(c, company, v),
         "quotation.update" | "order.update" => {
@@ -406,11 +407,20 @@ fn preview_dependent_delivery_create(
         ));
     }
     validate_order_lines_shape(v)?;
+    crate::delivery::validate_request_lots(company, v)?;
+    let packing_chunk_val = v.get("packing_chunk").filter(|x| !x.is_null());
     match (
         v.get("packing_list_id").filter(|x| !x.is_null()),
         v.get("packing_number").filter(|x| !x.is_null()),
     ) {
-        (None, None) => {}
+        (None, None) => {
+            if packing_chunk_val.is_some() {
+                return Err(bilibi_agent_api::invalid(
+                    "packing_list_id",
+                    "Packing list references are recorded automatically from warehouse packing.",
+                ));
+            }
+        }
         (Some(_), None) | (None, Some(_)) => {
             return Err(bilibi_agent_api::invalid(
                 "packing_list_id",
@@ -426,6 +436,9 @@ fn preview_dependent_delivery_create(
             }
             let _ = prepare::integer(v, "packing_list_id")?;
             let _ = prepare::required(v, "packing_number", 64)?;
+            if packing_chunk_val.is_some() {
+                let _ = prepare::integer(v, "packing_chunk")?;
+            }
         }
     }
     let ship_to = prepare::text(v, "ship_to");
@@ -445,6 +458,37 @@ fn preview_dependent_delivery_create(
         "status": "draft",
         "ship_to": ship_to,
         "reference": reference,
+    }))
+}
+
+fn preview_dependent_delivery_update(
+    c: &dyn OperationClient,
+    company: i64,
+    v: &Value,
+) -> Result<Value> {
+    let step = ref_step(v, "id")?;
+    let expected_rev = prepare::integer(v, "revision")?;
+    let current_rev = tracked_revision(c, step);
+    if expected_rev != current_rev {
+        return Err(bilibi_agent_api::record_changed(current_rev));
+    }
+    let current_status = tracked_status(c, step);
+    if !matches!(current_status, "draft" | "shipped") {
+        return Err(bilibi_agent_api::invalid(
+            "status",
+            "Lots can only be changed before the delivery order is marked delivered.",
+        ));
+    }
+    crate::external::refuse_fields(v, "delivery.update")?;
+    crate::delivery::validate_update_shape(company, v, None)?;
+    let next_rev = current_rev + 1;
+    set_tracked_state(c, step, next_rev, current_status, current_status);
+    Ok(json!({
+        "company_id": company,
+        "kind": "delivery",
+        "status": current_status,
+        "revision": next_rev,
+        "lines": v["lines"],
     }))
 }
 

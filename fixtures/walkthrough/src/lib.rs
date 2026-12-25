@@ -20,6 +20,7 @@ use tokio_postgres::Transaction;
 mod chaining;
 mod contracts;
 mod counter_sale;
+mod delivery_lots;
 mod duplicate;
 mod external_source;
 mod line_patch;
@@ -660,9 +661,17 @@ pub async fn run(url: &str) -> Result<()> {
         dlv_lines.len() == 2
             && dlv_lines[0]["order_line_number"].as_i64() == Some(1)
             && dlv_lines[0]["quantity"].as_str() == Some("5")
+            && dlv_lines[0]["lots"]
+                == json!([
+                    {"lot_code": "LOT-A", "quantity": "3"},
+                    {"lot_code": "LOT-B", "quantity": "2"}
+                ])
+            && dlv_lines[0].get("lot_code").is_none()
             && dlv_lines[1]["order_line_number"].as_i64() == Some(2)
-            && dlv_lines[1]["quantity"].as_str() == Some("4"),
-        "multi-lot/multi-package lines aggregate cleanly per order line (line 1 = 5, line 2 = 4)",
+            && dlv_lines[1]["quantity"].as_str() == Some("4")
+            && dlv_lines[1]["lots"] == json!([{"lot_code": "LOT-C", "quantity": "4"}])
+            && dlv_lines[1]["lot_code"].as_str() == Some("LOT-C"),
+        "multi-lot/multi-package lines aggregate and preserve packed lot allocations per order line",
     )?;
     let hist = sales.history(db, &manager, COMPANY, delivery_id_1).await?;
     check(
@@ -878,16 +887,154 @@ pub async fn run(url: &str) -> Result<()> {
         }),
     )
     .await?;
-    let delivered_events: i64 = checking
-        .query_one(
-            "SELECT count(*) FROM base_events WHERE tenant_id=$1 AND name='commerce/sales.delivery_delivered' AND subject=$2",
+    let delivered_rows = checking
+        .query(
+            "SELECT payload FROM base_events WHERE tenant_id=$1 AND name='commerce/sales.delivery_delivered' AND subject=$2 ORDER BY id ASC",
             &[&TENANT, &format!("delivery:{delivery_id_1}")],
         )
-        .await?
-        .get(0);
+        .await?;
     check(
-        delivered_events == 2,
+        delivered_rows.len() == 2,
         "staff delivery transition emits 2 commerce/sales.delivery_delivered v1 events",
+    )?;
+    let ev1: Value = delivered_rows[0].get(0);
+    let ev2: Value = delivered_rows[1].get(0);
+    check(
+        ev1["lines"][0]["lots"]
+            == json!([
+                {"lot_code": "LOT-A", "quantity": "3"},
+                {"lot_code": "LOT-B", "quantity": "2"}
+            ])
+            && ev2["lines"][0]["lot_code"].as_str() == Some("LOT-C")
+            && ev2["lines"][0]["lots"] == json!([{"lot_code": "LOT-C", "quantity": "4"}]),
+        "delivery_delivered v1 events preserve packed multi-lot and single-lot facts",
+    )?;
+
+    // Draft delivery lot override & clearing via commerce.sales.delivery.update (while keeping quantities immutable).
+    let lot_order = write(
+        db,
+        &plans,
+        &manager,
+        "commerce.sales.order.create",
+        json!({
+            "company_id": COMPANY,
+            "customer_kind": "company",
+            "customer_code": "company_002",
+            "currency_code": "MYR",
+            "reference": "SO-LOT-EDIT",
+            "lines": [{
+                "description": "Lot-editable item",
+                "quantity": "6",
+                "unit": "ctn",
+                "unit_price": "20.00",
+                "tax_code": "ZERO",
+                "tax_rate": "0"
+            }]
+        }),
+    )
+    .await?;
+    let lot_order_id = lot_order["id"].as_i64().ok_or(Error::Invalid)?;
+    write(
+        db,
+        &plans,
+        &manager,
+        "commerce.sales.order.transition",
+        json!({
+            "company_id": COMPANY,
+            "id": lot_order_id,
+            "revision": 1,
+            "status": "confirmed"
+        }),
+    )
+    .await?;
+    let lot_dlv = write(
+        db,
+        &plans,
+        &manager,
+        "commerce.sales.delivery.create",
+        json!({
+            "company_id": COMPANY,
+            "order_id": lot_order_id,
+            "lines": [{"order_line_number": 1, "quantity": "4", "lot_code": "LOT-INIT"}]
+        }),
+    )
+    .await?;
+    let lot_dlv_id = lot_dlv["id"].as_i64().ok_or(Error::Invalid)?;
+    check(
+        lot_dlv["record"]["facts"]["lines"][0]["lot_code"] == "LOT-INIT"
+            && lot_dlv["record"]["facts"]["lines"][0]["lots"]
+                == json!([{"lot_code": "LOT-INIT", "quantity": "4"}]),
+        "delivery.create accepts optional lot_code",
+    )?;
+    let lot_dlv_upd = write(
+        db,
+        &plans,
+        &manager,
+        "commerce.sales.delivery.update",
+        json!({
+            "company_id": COMPANY,
+            "id": lot_dlv_id,
+            "revision": 1,
+            "lines": [{
+                "line_number": 1,
+                "lots": [
+                    {"lot_code": "LOT-X", "quantity": "1.5"},
+                    {"lot_code": "LOT-Y", "quantity": "2.5"}
+                ]
+            }]
+        }),
+    )
+    .await?;
+    check(
+        lot_dlv_upd["record"]["revision"] == 2
+            && lot_dlv_upd["record"]["facts"]["lines"][0]
+                .get("lot_code")
+                .is_none()
+            && lot_dlv_upd["record"]["facts"]["lines"][0]["lots"]
+                == json!([
+                    {"lot_code": "LOT-X", "quantity": "1.5"},
+                    {"lot_code": "LOT-Y", "quantity": "2.5"}
+                ]),
+        "delivery.update replaces draft lot allocations and increments revision",
+    )?;
+    // DB trigger refuses changing draft delivery quantity while permitting lot updates.
+    {
+        let client = db.get().await?;
+        let qty_tamper = client
+            .execute(
+                "UPDATE commerce_sales_documents SET facts = jsonb_set(facts, '{lines,0,quantity}', '\"5\"') WHERE tenant_id=$1 AND id=$2",
+                &[&TENANT, &lot_dlv_id],
+            )
+            .await
+            .is_err();
+        check(
+            qty_tamper,
+            "database snapshot trigger still refuses changing draft delivery quantities",
+        )?;
+    }
+    db.release();
+    let lot_dlv_cleared = write(
+        db,
+        &plans,
+        &manager,
+        "commerce.sales.delivery.update",
+        json!({
+            "company_id": COMPANY,
+            "id": lot_dlv_id,
+            "revision": 2,
+            "lines": [{"line_number": 1, "lots": []}]
+        }),
+    )
+    .await?;
+    check(
+        lot_dlv_cleared["record"]["revision"] == 3
+            && lot_dlv_cleared["record"]["facts"]["lines"][0]
+                .get("lot_code")
+                .is_none()
+            && lot_dlv_cleared["record"]["facts"]["lines"][0]
+                .get("lots")
+                .is_none(),
+        "delivery.update clears lot allocations back to default oldest-first",
     )?;
 
     // A walkthrough account that holds no Commerce capability.
@@ -985,6 +1132,10 @@ pub async fn run(url: &str) -> Result<()> {
     unit_price::run(db, &services, &plans, &checking, &manager).await?;
     chaining::run(db, &registry, &plans, &checking, &manager, &outsider).await?;
     external_source::run(db, &services, &plans, &checking, &manager).await?;
+    delivery_lots::run(
+        db, &pool, &services, &plans, &sales, &boundary, &queue, &checking, &manager,
+    )
+    .await?;
 
     println!("ALL WALKTHROUGH CHECKS PASSED");
     Ok(())

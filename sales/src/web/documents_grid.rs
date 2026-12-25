@@ -145,17 +145,23 @@ pub(super) fn render_lines_worksheet(
 }
 
 pub(super) fn render_lines_table(
-    kind: &str,
+    state: &DocState,
     record: &Record,
     lines: &[Value],
-    places: u32,
 ) -> Result<Html> {
+    let kind = state.kind;
+    let places = state.places;
+    let editable_delivery_lots = kind == "delivery"
+        && state.manage
+        && matches!(record.status.as_str(), "draft" | "shipped")
+        && !crate::external::is_marked(record);
     let columns: &[(&str, &str, &str, bool)] = match kind {
         "delivery" => &[
             ("description", "Description", "Description", false),
-            ("ordered_quantity", "Ordered", "Ordered", true),
-            ("quantity", "Delivery quantity", "Delivery qty", true),
+            ("quantity", "Delivery quantity", "Qty", true),
             ("unit", "Unit", "Unit", false),
+            ("lot", "Lot", "Lot", false),
+            ("ordered_quantity", "Ordered", "Ordered", true),
         ],
         "return" => &[
             ("description", "Description", "Description", false),
@@ -208,6 +214,13 @@ pub(super) fn render_lines_table(
         .map(|(i, l)| {
             let mut row = FlexRow::new(i.to_string());
             for &(k, _, _, _) in columns {
+                if k == "lot" {
+                    row = row.slot(
+                        k,
+                        super::documents_lots::render_delivery_lot_cell(l, editable_delivery_lots)?,
+                    );
+                    continue;
+                }
                 let raw = text(l, k);
                 // Render full multiline descriptions as a slot rather than
                 // `Cell::text` (which emits `.truncate` and clamps to two lines
@@ -264,6 +277,7 @@ pub(super) fn render_lines_table(
             "total",
             "delivered_quantity",
         ],
+        "delivery" => &["description", "quantity", "lot", "unit"],
         _ => &[],
     };
     if !phone_cols.is_empty() {
