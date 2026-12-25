@@ -1,12 +1,13 @@
 //! Browser events and 1-tap post/undo submission for the Sales orders Counter tab.
 use super::{
     contract_error_message,
-    counter::{BasketItem, LastCounterSale, RestorableLine},
+    counter::{BasketItem, LastCounterSale},
     documents::DocState,
     posted,
 };
 use crate::{contributions::PAGES, prepare::text};
 use bilibi_agent_api::page::Call;
+use bilibi_currency::Places;
 use bilibi_database::{Db, Error, Result};
 use bilibi_party_ids::{OrganisationId, PartyId, PersonId};
 use bilibi_tenancy::Scope;
@@ -14,6 +15,12 @@ use bilibi_ui::StatusKind;
 use rust_decimal::Decimal;
 use serde_json::{json, Value};
 use std::str::FromStr;
+
+fn parse_price(raw: &str) -> Option<Decimal> {
+    Decimal::from_str(&raw.trim().replace(',', ""))
+        .ok()
+        .filter(|p| *p >= Decimal::ZERO && p.scale() <= 4)
+}
 
 impl DocState {
     pub(super) async fn handle_counter_event(
@@ -29,6 +36,9 @@ impl DocState {
                 let form = posted(v);
                 if let Some(co) = form.get("company_id").and_then(|s| s.parse::<i64>().ok()) {
                     if co > 0 {
+                        if self.counter.company_id != Some(co) {
+                            self.counter.last_sale = None;
+                        }
                         self.company_touched = true;
                         self.list.filters.insert("company".into(), co.to_string());
                         self.counter.basket.clear();
@@ -148,13 +158,7 @@ impl DocState {
                         let cleaned = p_raw.trim().replace(',', "");
                         if cleaned != item.price_input.trim().replace(',', "") {
                             item.price_overridden = true;
-                            if cleaned.is_empty() {
-                                item.unit_price = None;
-                            } else if let Ok(p) = Decimal::from_str(&cleaned) {
-                                if p >= Decimal::ZERO && p.scale() <= 4 {
-                                    item.unit_price = Some(p);
-                                }
-                            }
+                            item.unit_price = parse_price(&cleaned);
                         }
                         item.price_input = p_raw.clone();
                     }
@@ -261,12 +265,12 @@ impl DocState {
             .counter
             .basket
             .iter()
-            .find(|item| item.unit_price.is_none() || item.price_input.trim().is_empty())
+            .find(|item| item.unit_price.is_none() || parse_price(&item.price_input).is_none())
         {
             self.flash = Some((
                 StatusKind::Error,
                 format!(
-                    "Enter a price for {} before completing the sale.",
+                    "Enter a valid price for {} before completing the sale.",
                     item.name
                 ),
             ));
@@ -325,11 +329,27 @@ impl DocState {
             return Ok(());
         }
 
+        let total = self.counter.total;
         let tenders = if mode == "split" {
-            let mut first = json!({ "method": first_method });
+            let second_dec = Decimal::from_str(second_amt)
+                .ok()
+                .and_then(|amount| Places::new(self.counter.places).check(amount).ok())
+                .filter(|amount| *amount > Decimal::ZERO && *amount < total);
+            let Some(second_dec) = second_dec else {
+                self.counter.payment_open = true;
+                self.flash = Some((
+                    StatusKind::Error,
+                    "Enter a second amount above zero and below the sale total.".into(),
+                ));
+                return Ok(());
+            };
+            let mut first = json!({
+                "method": first_method,
+                "amount": (total - second_dec).to_string(),
+            });
             let mut second = json!({
                 "method": second_method,
-                "amount": second_amt,
+                "amount": second_dec.to_string(),
             });
             if let Some(ref handed) = cash_handed {
                 if first_method == "cash" {
@@ -339,7 +359,11 @@ impl DocState {
                 }
             }
             if let Some(ref r) = pay_ref {
-                second["reference"] = json!(r);
+                if second_method == "cash" && first_method != "cash" {
+                    first["reference"] = json!(r);
+                } else {
+                    second["reference"] = json!(r);
+                }
             }
             vec![first, second]
         } else {
@@ -348,7 +372,7 @@ impl DocState {
                 "qr" => "qr",
                 _ => "cash",
             };
-            let mut single = json!({ "method": method });
+            let mut single = json!({ "method": method, "amount": total.to_string() });
             if let Some(ref handed) = cash_handed {
                 single["tendered_amount"] = json!(handed);
             }
@@ -407,23 +431,6 @@ impl DocState {
                         r.to_owned()
                     }
                 };
-                let restorable: Vec<RestorableLine> = self
-                    .counter
-                    .basket
-                    .iter()
-                    .enumerate()
-                    .map(|(i, b)| RestorableLine {
-                        product_id: b.product_id,
-                        name: b.name.clone(),
-                        unit: b.unit.clone(),
-                        quantity: b.quantity,
-                        unit_price: Decimal::from_str(text(&facts["lines"][i], "unit_price")).ok(),
-                        price_overridden: b.price_overridden,
-                        tax_code: b.tax_code.clone(),
-                        tax_rate: b.tax_rate,
-                    })
-                    .collect();
-
                 self.counter.last_sale = Some(LastCounterSale {
                     company_id: company,
                     order_id,
@@ -434,7 +441,6 @@ impl DocState {
                     receipt_url,
                     undone_return_id: None,
                     undone_return_number: String::new(),
-                    lines: restorable,
                 });
                 self.counter.basket.clear();
                 self.counter.cash_received.clear();
@@ -495,32 +501,6 @@ impl DocState {
                 if let Some(ref mut stored) = self.counter.last_sale {
                     stored.undone_return_id = ret_id;
                     stored.undone_return_number = ret_num;
-                }
-                if self.counter.basket.is_empty() {
-                    self.counter.basket = last
-                        .lines
-                        .iter()
-                        .map(|l| {
-                            let mut item = BasketItem {
-                                product_id: l.product_id,
-                                name: l.name.clone(),
-                                unit: l.unit.clone(),
-                                quantity: l.quantity,
-                                quantity_input: l.quantity.normalize().to_string(),
-                                unit_price: None,
-                                price_overridden: l.price_overridden,
-                                price_input: String::new(),
-                                tax_code: l.tax_code.clone(),
-                                tax_rate: l.tax_rate,
-                                net: Decimal::ZERO,
-                                tax: Decimal::ZERO,
-                                total: Decimal::ZERO,
-                            };
-                            item.set_price(l.unit_price, self.counter.places);
-                            item
-                        })
-                        .collect();
-                    self.counter.recalculate();
                 }
                 self.flash = None;
             }

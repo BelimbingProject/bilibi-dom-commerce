@@ -479,24 +479,93 @@ pub(crate) async fn run(
         "a named customer's counter sale takes their price tier and splits across card and QR",
     )?;
 
-    checking
-        .execute(
-            "UPDATE commerce_sales_counter_configs SET walk_in_customer_kind='person', walk_in_customer_id=999999999 WHERE tenant_id=$1 AND company_id=$2",
-            &[&TENANT, &COMPANY],
-        )
-        .await?;
-    let fallback = write(
+    write(
+        db,
+        plans,
+        manager,
+        "commerce.sales.price_tier.create",
+        json!({
+            "company_id": COMPANY,
+            "target_kind": "customer",
+            "customer_kind": "person",
+            "customer_code": "walk_in",
+            "product_id": product_id,
+            "currency_code": "MYR",
+            "unit_price": "6.00"
+        }),
+    )
+    .await?;
+    let walk_in_sale = |amount: &str| {
+        json!({
+            "company_id": COMPANY,
+            "currency_code": "MYR",
+            "lines": [{"product_id": product_id, "quantity": "1", "tax_code": "ZERO", "tax_rate": "0"}],
+            "tenders": [{"method": "card", "amount": amount}]
+        })
+    };
+    let walk_in_tiered = write(
         db,
         plans,
         manager,
         "commerce.sales.counter_sale.post",
-        json!({
-            "company_id": COMPANY,
-            "currency_code": "MYR",
-            "lines": [{"description": "Tea", "quantity": "1", "unit": "cup", "unit_price": "3.00"}]
-        }),
+        walk_in_sale("6.00"),
     )
     .await?;
+    check(
+        walk_in_tiered["order"]["facts"]["customer_id"].as_i64() == Some(walk_in_id)
+            && walk_in_tiered["order"]["facts"]["total"] == "6.00",
+        "a sale with no chosen customer takes the walk-in customer's price tier",
+    )?;
+
+    let mismatched = plans
+        .preview(
+            db,
+            &crate::Held(manager),
+            &[PlannedOperation {
+                key: "commerce.sales.counter_sale.post".into(),
+                input: walk_in_sale("7.25"),
+            }],
+        )
+        .await
+        .map_err(|_| bilibi_database::Error::Invalid)?;
+    check(
+        mismatched["valid"] == false
+            && mismatched["results"][0]["error"]["fields"]["tenders"][0].is_string(),
+        "a tender amount that differs from the resolved total is refused",
+    )?;
+
+    checking
+        .execute(
+            "UPDATE persons SET retired_at=now() WHERE tenant_id=$1 AND id=$2",
+            &[&TENANT, &walk_in_id],
+        )
+        .await?;
+    let unavailable = plans
+        .preview(
+            db,
+            &crate::Held(manager),
+            &[PlannedOperation {
+                key: "commerce.sales.counter_sale.post".into(),
+                input: walk_in_sale("6.00"),
+            }],
+        )
+        .await
+        .map_err(|_| bilibi_database::Error::Invalid)?;
+    let refused_post = write(
+        db,
+        plans,
+        manager,
+        "commerce.sales.counter_sale.post",
+        walk_in_sale("6.00"),
+    )
+    .await;
+    let walk_ins: i64 = checking
+        .query_one(
+            "SELECT count(*) FROM persons WHERE tenant_id=$1 AND name='Walk-in customer'",
+            &[&TENANT],
+        )
+        .await?
+        .get(0);
     let kept: i64 = checking
         .query_one(
             "SELECT walk_in_customer_id FROM commerce_sales_counter_configs WHERE tenant_id=$1 AND company_id=$2",
@@ -505,14 +574,16 @@ pub(crate) async fn run(
         .await?
         .get(0);
     check(
-        fallback["order"]["facts"]["customer_id"].as_i64() == Some(walk_in_id)
-            && kept == 999_999_999,
-        "an unavailable configured walk-in customer is not overwritten by the fallback",
+        unavailable["results"][0]["error"]["fields"]["customer_code"][0].is_string()
+            && refused_post.is_err()
+            && walk_ins == 1
+            && kept == walk_in_id,
+        "a retired walk-in customer refuses the sale without creating or configuring another",
     )?;
     checking
         .execute(
-            "UPDATE commerce_sales_counter_configs SET walk_in_customer_id=$3 WHERE tenant_id=$1 AND company_id=$2",
-            &[&TENANT, &COMPANY, &walk_in_id],
+            "UPDATE persons SET retired_at=NULL WHERE tenant_id=$1 AND id=$2",
+            &[&TENANT, &walk_in_id],
         )
         .await?;
 

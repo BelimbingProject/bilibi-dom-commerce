@@ -44,18 +44,6 @@ pub(super) struct BasketItem {
     pub total: Decimal,
 }
 
-#[derive(Clone)]
-pub(super) struct RestorableLine {
-    pub product_id: i64,
-    pub name: String,
-    pub unit: String,
-    pub quantity: Decimal,
-    pub unit_price: Option<Decimal>,
-    pub price_overridden: bool,
-    pub tax_code: Option<String>,
-    pub tax_rate: Decimal,
-}
-
 impl BasketItem {
     pub(super) fn set_price(&mut self, price: Option<Decimal>, places: u32) {
         self.unit_price = price;
@@ -76,7 +64,6 @@ pub(super) struct LastCounterSale {
     pub receipt_url: String,
     pub undone_return_id: Option<i64>,
     pub undone_return_number: String,
-    pub lines: Vec<RestorableLine>,
 }
 
 pub(super) struct CounterState {
@@ -91,6 +78,7 @@ pub(super) struct CounterState {
     pub tax_loaded_company: Option<i64>,
     pub company_default_tax: Option<String>,
     pub walk_in_label: String,
+    pub walk_in_customer: Option<(String, i64)>,
     pub customer: Option<String>,
     pub customer_kind: String,
     pub customer_code: String,
@@ -130,6 +118,7 @@ impl CounterState {
             tax_loaded_company: None,
             company_default_tax: None,
             walk_in_label: DEFAULT_WALK_IN_NAME.into(),
+            walk_in_customer: None,
             customer: None,
             customer_kind: String::new(),
             customer_code: String::new(),
@@ -161,6 +150,16 @@ impl CounterState {
         } else {
             "orders"
         };
+    }
+
+    fn pricing_customer(&self) -> Option<(String, i64)> {
+        self.customer
+            .as_deref()
+            .and_then(|chosen| chosen.split_once(':'))
+            .filter(|(kind, _)| matches!(*kind, "company" | "person"))
+            .and_then(|(kind, id)| Some((kind.to_owned(), id.parse::<i64>().ok()?)))
+            .filter(|(_, id)| *id > 0)
+            .or_else(|| self.walk_in_customer.clone())
     }
 
     pub(super) fn recalculate(&mut self) {
@@ -297,10 +296,12 @@ impl DocState {
                 counter_settings::default_tax_code(&**client, scope, co)
                     .await
                     .unwrap_or(None);
-            self.counter.walk_in_label = counter_settings::configured_walk_in(&**client, scope, co)
+            let walk_in = counter_settings::effective_walk_in(&**client, scope, co)
                 .await
                 .ok()
-                .flatten()
+                .flatten();
+            self.counter.walk_in_customer = walk_in.as_ref().map(|w| (w.kind.clone(), w.id));
+            self.counter.walk_in_label = walk_in
                 .map(|w| w.name)
                 .unwrap_or_else(|| DEFAULT_WALK_IN_NAME.into());
         }
@@ -317,10 +318,10 @@ impl DocState {
 
         let shelf = {
             let client = db.get().await?;
-            let today_str = prepare::today(&**client, scope, co).await?;
-            let today = today_str
-                .parse::<bilibi_product::Date>()
-                .map_err(|_| Error::Internal)?;
+            let today = prepare::today(&**client, scope, co).await?;
+            let pricing = self.counter.pricing_customer();
+            let kind = pricing.as_ref().map(|(kind, _)| kind.as_str());
+            let customer_id = pricing.as_ref().map(|(_, id)| *id);
             let (rows, _) = self
                 .products
                 .list(
@@ -342,17 +343,20 @@ impl DocState {
                 let price = if self.counter.currency_code.is_empty() {
                     None
                 } else {
-                    self.products
-                        .price(
-                            &**client,
-                            scope,
-                            prod.id,
-                            co,
-                            &self.counter.currency_code,
-                            today,
-                        )
-                        .await?
-                        .map(|p| p.amount)
+                    catalog::resolve_unit_price(
+                        &**client,
+                        scope,
+                        co,
+                        kind,
+                        customer_id,
+                        prod.id,
+                        &self.counter.currency_code,
+                        Decimal::ONE,
+                        &today,
+                        &self.products,
+                    )
+                    .await
+                    .map_err(|_| Error::Internal)?
                 };
                 let rule = rules_map.get(&prod.id);
                 let raw_tax = rule
@@ -369,12 +373,6 @@ impl DocState {
                 });
             }
             if !self.counter.currency_code.is_empty() {
-                let tier = self
-                    .counter
-                    .customer
-                    .as_deref()
-                    .and_then(|chosen| chosen.split_once(':'))
-                    .and_then(|(kind, id)| Some((kind, id.parse::<i64>().ok()?)));
                 for item in self
                     .counter
                     .basket
@@ -385,12 +383,12 @@ impl DocState {
                         &**client,
                         scope,
                         co,
-                        tier.map(|(kind, _)| kind),
-                        tier.map(|(_, id)| id),
+                        kind,
+                        customer_id,
                         item.product_id,
                         &self.counter.currency_code,
                         item.quantity,
-                        &today_str,
+                        &today,
                         &self.products,
                     )
                     .await

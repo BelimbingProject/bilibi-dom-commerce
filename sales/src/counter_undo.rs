@@ -1,7 +1,7 @@
 //! One-tap full reversal of a posted counter sale (`commerce.sales.counter_sale.undo`).
 //!
 //! Creates and receives a sales return for every delivered line (so Factory
-//! restores stock through `commerce/sales.return_received` v1), marks the
+//! restores stock through `commerce/sales.return_received` v2), marks the
 //! counter sale undone (`undone_return_id`) while preserving every order,
 //! delivery, return and receipt number in append-only history, and records
 //! `commerce/sales.counter_sale_undone` v1 so Finance reverses the invoice and

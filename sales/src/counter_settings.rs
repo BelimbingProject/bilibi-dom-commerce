@@ -25,6 +25,9 @@ pub(crate) const DEFAULT_TAX_CODE_SETTING: &str = "commerce.sales.default_tax_co
 pub(crate) const DEFAULT_WALK_IN_CODE: &str = "walk_in";
 pub(crate) const DEFAULT_WALK_IN_NAME: &str = "Walk-in customer";
 
+const WALK_IN_UNAVAILABLE_MSG: &str =
+    "Choose a customer on this sale, or set an active walk-in customer for this company.";
+
 pub(crate) const CONFIG_GET_OP: &str = "commerce.sales.counter_config.get";
 pub(crate) const CONFIG_SAVE_OP: &str = "commerce.sales.counter_config.save";
 
@@ -116,7 +119,7 @@ pub(crate) async fn default_tax_code(
     Ok(tax::code_key(resolved.value.as_str()))
 }
 
-pub(crate) async fn configured_walk_in(
+async fn configured_walk_in(
     c: &dyn OperationClient,
     scope: &Scope,
     company: i64,
@@ -209,6 +212,53 @@ async fn has_walk_in_config_row(
     .is_some())
 }
 
+async fn default_walk_in_code_taken(c: &dyn OperationClient, scope: &Scope) -> Result<bool> {
+    Ok(!services()?
+        .parties
+        .parties_by_codes(c, scope, &[DEFAULT_WALK_IN_CODE.to_owned()])
+        .await?
+        .is_empty())
+}
+
+enum WalkIn {
+    Configured(VerifiedCustomer),
+    Unrecorded(VerifiedCustomer),
+    Unavailable,
+    Missing,
+}
+
+async fn find_walk_in(c: &dyn OperationClient, scope: &Scope, company: i64) -> Result<WalkIn> {
+    if has_walk_in_config_row(c, scope.tenant(), company).await? {
+        return Ok(configured_walk_in(c, scope, company)
+            .await?
+            .map_or(WalkIn::Unavailable, WalkIn::Configured));
+    }
+    if let Some(existing) = existing_default_walk_in(c, scope).await? {
+        return Ok(WalkIn::Unrecorded(existing));
+    }
+    Ok(if default_walk_in_code_taken(c, scope).await? {
+        WalkIn::Unavailable
+    } else {
+        WalkIn::Missing
+    })
+}
+
+/// The existing customer a counter sale without a chosen customer is sold to.
+pub(crate) async fn effective_walk_in(
+    c: &dyn OperationClient,
+    scope: &Scope,
+    company: i64,
+) -> Result<Option<VerifiedCustomer>> {
+    Ok(match find_walk_in(c, scope, company).await? {
+        WalkIn::Configured(customer) | WalkIn::Unrecorded(customer) => Some(customer),
+        WalkIn::Unavailable | WalkIn::Missing => None,
+    })
+}
+
+fn walk_in_unavailable() -> Error {
+    bilibi_agent_api::invalid("customer_code", WALK_IN_UNAVAILABLE_MSG)
+}
+
 async fn persist_walk_in_config(
     tx: &mut MutationTransaction<'_>,
     tenant: i64,
@@ -274,13 +324,13 @@ pub(crate) async fn preview_walk_in(
     scope: &Scope,
     company: i64,
 ) -> Result<(Option<VerifiedCustomer>, String)> {
-    if let Some(configured) = configured_walk_in(c, scope, company).await? {
-        let code = configured.code.clone();
-        return Ok((Some(configured), code));
-    }
-    if let Some(existing) = existing_default_walk_in(c, scope).await? {
-        let code = existing.code.clone();
-        return Ok((Some(existing), code));
+    match find_walk_in(c, scope, company).await? {
+        WalkIn::Configured(customer) | WalkIn::Unrecorded(customer) => {
+            let code = customer.code.clone();
+            return Ok((Some(customer), code));
+        }
+        WalkIn::Unavailable => return Err(walk_in_unavailable()),
+        WalkIn::Missing => {}
     }
     let input = PersonInput {
         name: DEFAULT_WALK_IN_NAME.into(),
@@ -288,22 +338,10 @@ pub(crate) async fn preview_walk_in(
         email: None,
         phone: None,
     };
-    let preview = bilibi_person::preview_person(c, scope, &input)
+    bilibi_person::preview_person(c, scope, &input)
         .await
-        .map_err(|err| match err {
-            bilibi_person::WriteError::Backend(bilibi_database::Error::Forbidden) => {
-                bilibi_agent_api::invalid(
-                    "customer_code",
-                    "No walk-in customer is configured for this company yet. Choose a customer or ask an administrator to set a walk-in customer.",
-                )
-            }
-            bilibi_person::WriteError::Backend(other) => other.into(),
-            _ => bilibi_agent_api::invalid(
-                "customer_code",
-                "Could not prepare the default walk-in customer.",
-            ),
-        })?;
-    Ok((None, preview.code))
+        .map_err(map_person_error)?;
+    Ok((None, DEFAULT_WALK_IN_CODE.to_owned()))
 }
 
 /// Resolve a walk-in `VerifiedCustomer` during `prepare::prepare` preview
@@ -329,16 +367,15 @@ pub(crate) async fn resolve_or_create_walk_in(
     scope: &Scope,
     company: i64,
 ) -> Result<VerifiedCustomer> {
-    if let Some(configured) = configured_walk_in(tx.sql(), scope, company).await? {
-        return Ok(configured);
-    }
-    let unset = !has_walk_in_config_row(tx.sql(), scope.tenant(), company).await?;
-    if let Some(existing) = existing_default_walk_in(tx.sql(), scope).await? {
-        if unset {
+    match find_walk_in(tx.sql(), scope, company).await? {
+        WalkIn::Configured(customer) => return Ok(customer),
+        WalkIn::Unrecorded(existing) => {
             persist_walk_in_config(tx, scope.tenant(), company, &existing.kind, existing.id)
                 .await?;
+            return Ok(existing);
         }
-        return Ok(existing);
+        WalkIn::Unavailable => return Err(walk_in_unavailable()),
+        WalkIn::Missing => {}
     }
     let input = PersonInput {
         name: DEFAULT_WALK_IN_NAME.into(),
@@ -346,49 +383,32 @@ pub(crate) async fn resolve_or_create_walk_in(
         email: None,
         phone: None,
     };
-    let custom = PersonCustom::new();
-    let created = match bilibi_person::create_person_with_code(
+    let created = bilibi_person::create_person_with_code(
         tx,
         scope,
         &input,
         Some(DEFAULT_WALK_IN_CODE),
-        &custom,
+        &PersonCustom::new(),
     )
     .await
-    {
-        Ok(person) => person,
-        Err(bilibi_person::WriteError::Validation(_)) => {
-            bilibi_person::create_person_with_code(tx, scope, &input, None, &custom)
-                .await
-                .map_err(map_person_error)?
-        }
-        Err(err) => return Err(map_person_error(err)),
-    };
+    .map_err(map_person_error)?;
     let customer = VerifiedCustomer {
         kind: "person".into(),
         id: created.id.get(),
         code: created.code,
         name: created.name,
     };
-    if unset {
-        persist_walk_in_config(tx, scope.tenant(), company, &customer.kind, customer.id).await?;
-    }
+    persist_walk_in_config(tx, scope.tenant(), company, &customer.kind, customer.id).await?;
     Ok(customer)
 }
 
 fn map_person_error(err: bilibi_person::WriteError) -> Error {
     match err {
         bilibi_person::WriteError::Backend(bilibi_database::Error::Forbidden) => {
-            bilibi_agent_api::invalid(
-                "customer_code",
-                "No walk-in customer is configured for this company yet. Choose a customer or ask an administrator to set a walk-in customer.",
-            )
+            walk_in_unavailable()
         }
         bilibi_person::WriteError::Backend(other) => other.into(),
-        _ => bilibi_agent_api::invalid(
-            "customer_code",
-            "Could not create the default walk-in customer.",
-        ),
+        _ => walk_in_unavailable(),
     }
 }
 
