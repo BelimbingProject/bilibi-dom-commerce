@@ -127,7 +127,7 @@ pub(crate) async fn apply(
     let reason = reason.to_owned();
     tx.mutate(move |sql|Box::pin(async move {
         let r = if let Some(before) = &old {
-            if before.status == "draft" && target == "draft" {
+            if before.status == target && (target == "draft" || (kind == "delivery" && target == "shipped")) {
                 let q = format!(
                     "UPDATE commerce_sales_documents SET facts=$4,shipping=$5,custom_fields=$6,revision=revision+1 WHERE tenant_id=$1 AND company_id=$2 AND id=$3 RETURNING {COLS}"
                 );

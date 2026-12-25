@@ -1,0 +1,110 @@
+-- psql -X -f packing-lot-upgrade.sql on a disposable PostgreSQL database.
+-- Exercise the real migrations, including 011's incorrect intermediate result.
+\set ON_ERROR_STOP on
+BEGIN;
+CREATE SCHEMA packing_lot_upgrade;
+SET LOCAL search_path = packing_lot_upgrade;
+SET LOCAL plpgsql.check_asserts = on;
+CREATE TABLE base_events (
+  id bigint PRIMARY KEY, tenant_id bigint, event_key text, publisher text,
+  name text, version integer, payload jsonb, erased_at timestamptz
+);
+\ir ../../sales/migrations/001-sales.sql
+\ir ../../sales/migrations/002-deliveries.sql
+\ir ../../sales/migrations/003-core-products.sql
+\ir ../../sales/migrations/004-com-exp-1.sql
+\ir ../../sales/migrations/005-packing-deliveries.sql
+\ir ../../sales/migrations/006-quotation-mail.sql
+\ir ../../sales/migrations/007-invoice-link.sql
+\ir ../../sales/migrations/008-invoice-failure.sql
+\ir ../../sales/migrations/009-external-source.sql
+\ir ../../sales/migrations/010-retail-counter.sql
+
+-- Two warehouse lots, same 120 characters. The last packed unit only
+-- partly fits. The second line was explicitly assigned by staff.
+INSERT INTO commerce_sales_documents (id, tenant_id, company_id, kind, number, status, facts)
+SELECT n, 1, 2, 'delivery', n, CASE WHEN n IN (2,8) THEN 'shipped' WHEN n=3 THEN 'delivered' ELSE 'draft' END,
+       jsonb_build_object('order_id', 55, 'packing_list_id', n, 'lines',
+         '[{"order_line_number":1,"quantity":"1.5"},
+           {"order_line_number":2,"quantity":"1","lot_code":"EXPLICIT"}]'::jsonb)
+FROM generate_series(1, 8) n;
+
+INSERT INTO commerce_sales_packing_intakes
+  (id, tenant_id, company_id, packing_list_id, packing_number, sales_order_id,
+   part_count, parts_received, status, delivery_id)
+SELECT n, 1, 2, n, n::text, 55, 2, 2,
+       CASE WHEN n > 8 THEN 'ready' ELSE 'created' END,
+       CASE WHEN n < 8 THEN n END
+FROM generate_series(1, 13) n;
+
+INSERT INTO commerce_sales_packing_parts
+  (tenant_id, company_id, intake_id, part_index, event_id, event_key,
+   source_order_line_number, lot_code, quantity)
+SELECT 1, 2, n, k, n*10+k, 'pack:'||(n*10+k), 1,
+       CASE n WHEN 7 THEN 'SHORT' WHEN 9 THEN repeat('界',255)
+              WHEN 8 THEN repeat('界',119)||' ' ELSE repeat('界',120) END, 1
+FROM generate_series(1, 13) n CROSS JOIN generate_series(1, 2) k;
+
+INSERT INTO base_events
+SELECT event_id, CASE WHEN intake_id = 5 THEN 99 ELSE 1 END, event_key,
+       'supply_chain/warehouse', 'supply_chain/warehouse.packing_completed', 1,
+       jsonb_build_object('company_id', 2, 'packing_list_id', intake_id, 'sales_order_id', 55,
+         'part_index', part_index, 'part_count', 2,
+         'line', jsonb_build_object('source_order_line_number', 1,
+           'quantity', CASE WHEN intake_id = 10 THEN '2' ELSE '1.0000' END,
+           'lot_code', CASE WHEN intake_id IN (6,9) THEN lot_code
+                            WHEN part_index = 1 THEN lot_code||'X' ELSE lot_code||'Y' END))
+FROM commerce_sales_packing_parts WHERE intake_id NOT IN (4,7);
+UPDATE base_events SET erased_at = now() WHERE id IN (121,122);
+UPDATE base_events SET event_key = 'other' WHERE id = 131;
+UPDATE base_events SET publisher = 'other' WHERE id = 132;
+
+\ir ../../sales/migrations/011-draft-delivery-lots.sql
+DO $$
+BEGIN
+  ASSERT (SELECT facts #>> '{lines,0,lot_code}' = repeat('界',120)
+             AND facts #>> '{lines,0,lots,0,quantity}' = '1.5'
+          FROM commerce_sales_documents WHERE id = 1), '011 should reproduce the collision';
+END $$;
+-- A real installation could have edited these lots after 011.
+UPDATE commerce_sales_documents SET revision = revision + 1,
+  facts = jsonb_set(facts, '{lines,0}', '{"order_line_number":1,"quantity":"1.5","lot_code":"MANUAL"}')
+WHERE id = 2;
+CREATE TEMP TABLE before_repair AS SELECT id, facts FROM commerce_sales_documents;
+
+\ir ../../sales/migrations/012-verify-packing-lots.sql
+DO $$
+DECLARE
+  prefix text := repeat('界',120);
+BEGIN
+  ASSERT (SELECT facts #> '{lines,0,lots}' = jsonb_build_array(
+            jsonb_build_object('lot_code', prefix||'X', 'quantity', '1'),
+            jsonb_build_object('lot_code', prefix||'Y', 'quantity', '0.5'))
+          AND facts #> '{lines,0,lot_code}' IS NULL AND revision = 2
+          AND facts #>> '{lines,1,lot_code}' = 'EXPLICIT' AND NOT packing_lot_review
+          FROM commerce_sales_documents WHERE id = 1), 'split in part order within reserved quantity';
+  ASSERT (SELECT array_agg(id ORDER BY id) = ARRAY[2,3,4,5]::bigint[]
+          FROM commerce_sales_documents WHERE packing_lot_review), 'manual, settled, missing and foreign evidence';
+  ASSERT NOT EXISTS (SELECT FROM commerce_sales_documents d JOIN before_repair b USING (id)
+                     WHERE d.id NOT IN (1,8) AND d.facts <> b.facts), 'preserve all other allocations and history';
+  ASSERT (SELECT count(*) = 10 FROM commerce_sales_packing_parts
+          WHERE intake_id IN (4,5,10,12,13) AND lot_code IS NULL AND legacy_lot_code = prefix),
+         'missing, foreign or mismatched evidence must stop intake';
+  ASSERT (SELECT count(*) = 2 FROM commerce_sales_packing_parts
+          WHERE intake_id = 6 AND lot_code = prefix), 'a genuine 120-character lot is valid';
+  ASSERT (SELECT count(*) = 2 FROM commerce_sales_packing_parts
+          WHERE intake_id = 9 AND lot_code = repeat('界',255)), 'keep full warehouse codes';
+  ASSERT (SELECT count(DISTINCT lot_code) = 2 FROM commerce_sales_packing_parts
+          WHERE intake_id = 11), 'ready intakes recover both lots';
+  ASSERT (SELECT facts #>> '{lines,0,lots,1,lot_code}' = repeat('界',119)||' Y'
+          AND status = 'shipped' AND NOT packing_lot_review
+          FROM commerce_sales_documents WHERE id = 8), 'shipped delivery linked by packing list';
+  BEGIN
+    UPDATE commerce_sales_packing_parts SET lot_code = '' WHERE intake_id = 10;
+    RAISE EXCEPTION 'an empty correction must not release a held intake';
+  EXCEPTION WHEN check_violation THEN NULL;
+  END;
+  ASSERT (SELECT bool_and(legacy_lot_code IS NULL AND lot_code = 'SHORT')
+          FROM commerce_sales_packing_parts WHERE intake_id = 7), 'short codes stay untouched';
+END $$;
+ROLLBACK;

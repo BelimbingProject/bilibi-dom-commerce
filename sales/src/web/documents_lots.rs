@@ -561,12 +561,12 @@ impl DocState {
                    FROM commerce_sales_documents d \
                    CROSS JOIN LATERAL jsonb_array_elements(CASE WHEN jsonb_typeof(d.facts->'lines')='array' THEN d.facts->'lines' ELSE '[]'::jsonb END) AS line \
                    CROSS JOIN LATERAL jsonb_array_elements(CASE WHEN jsonb_typeof(line->'lots')='array' THEN line->'lots' ELSE '[]'::jsonb END) AS lot_elem \
-                   WHERE d.tenant_id=$1 AND d.company_id=$2 AND d.kind='delivery' AND d.status<>'cancelled' \
+                   WHERE d.tenant_id=$1 AND d.company_id=$2 AND d.kind='delivery' AND d.status<>'cancelled' AND NOT d.packing_lot_review \
                    UNION ALL \
                    SELECT COALESCE(p.product_id, 0), btrim(p.lot_code), p.id \
                    FROM commerce_sales_packing_parts p \
                    WHERE p.tenant_id=$1 AND p.company_id=$2 AND p.lot_code IS NOT NULL \
-                     AND char_length(btrim(p.lot_code)) BETWEEN 1 AND 127 \
+                     AND char_length(btrim(p.lot_code)) BETWEEN 1 AND 255 \
                  ) known \
                  WHERE lot_code IS NOT NULL AND lot_code <> '' \
                  ORDER BY sort_id DESC \

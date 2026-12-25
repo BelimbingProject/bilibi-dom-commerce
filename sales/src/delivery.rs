@@ -432,6 +432,19 @@ pub(crate) async fn prepare(
         let to = required(v, "status", 20)?;
         crate::transitions::check_delivery(&old.status, &to)?;
         if to != "cancelled" {
+            if c.query_opt(
+                "SELECT id FROM commerce_sales_documents \
+                 WHERE tenant_id=$1 AND company_id=$2 AND id=$3 AND packing_lot_review",
+                &[&s.tenant(), &p.company, &old.id],
+            )
+            .await?
+            .is_some()
+            {
+                return Err(bilibi_agent_api::invalid(
+                    "status",
+                    "Ask your administrator to check the lot codes against the packing list before dispatch.",
+                ));
+            }
             confirmed_order(c, s, p.company, integer(&old.facts, "order_id")?).await?;
         }
         p.reason = if to == "cancelled" {
