@@ -366,7 +366,7 @@ inventory::submit! {
                     "commerce.sales.order.list",
                     "List sales orders",
                     "List sales orders for a selling company, optionally filtered by search text or status.",
-                    &["sales", "commerce", "order", "list"],
+                    &["sales", "commerce", "order", "list", "open orders", "what have customers ordered"],
                     order_list_schema,
                     "order",
                     "list"

@@ -681,7 +681,7 @@ pub(crate) const OPERATION: Operation = Operation {
     key: "commerce.sales.quotation.send_email",
     title: "Email a quotation",
     summary: "Queue an email to the customer with the quotation PDF attached. Automatically marks a draft quotation as sent; allows resending an already-sent quotation.",
-    keywords: &["sales", "commerce", "quotation", "quote", "email", "send", "mail", "pdf"],
+    keywords: &["sales", "commerce", "quotation", "quote", "email", "send", "mail", "pdf", "send a quote"],
     capability: MANAGE,
     input: input_schema,
     output: output_schema,

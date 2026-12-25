@@ -689,10 +689,10 @@ pub(crate) fn output_schema(action: &str) -> Value {
     })
 }
 macro_rules! op {
-    ($key:literal,$title:literal,$action:literal) => {
-        op!($key, $title, $title, $action)
+    ($key:literal,$title:literal,$action:literal $(, say: [$($say:literal),+])?) => {
+        op!($key, $title, $title, $action $(, say: [$($say),+])?)
     };
-    ($key:literal,$title:literal,$summary:literal,$action:literal) => {
+    ($key:literal,$title:literal,$summary:literal,$action:literal $(, say: [$($say:literal),+])?) => {
         Operation {
             key: $key,
             title: $title,
@@ -704,6 +704,7 @@ macro_rules! op {
                 "order",
                 "return",
                 "catalog",
+                $($($say),+)?
             ],
             capability: MANAGE,
             input: || schema($action),
@@ -720,7 +721,7 @@ op!("commerce.sales.delivery.create","Create a delivery order","delivery.create"
 op!("commerce.sales.delivery.transition","Ship, deliver or cancel a delivery order","delivery.transition"),
 op!("commerce.sales.return.create","Create a sales return order","return.create"),
 op!("commerce.sales.return.transition","Receive or cancel a sales return order","return.transition"),
-op!("commerce.sales.quotation.create","Create a quotation","quotation.create"),
+op!("commerce.sales.quotation.create","Create a quotation","quotation.create", say: ["quote a customer", "give a price", "prepare a proposal"]),
 crate::duplicate::OPERATION,
 op!(
     "commerce.sales.quotation.update",
@@ -736,7 +737,7 @@ op!(
     "Update a quotation's status manually (for example mark as sent, accepted, rejected or expired). Setting status to 'sent' only flips the status and does NOT email the customer; use commerce.sales.quotation.send_email to email the quotation PDF.",
     "quotation.transition"
 ),
-op!("commerce.sales.order.create","Create a sales order","order.create"),
+op!("commerce.sales.order.create","Create a sales order","order.create", say: ["customer placed an order", "sell something"]),
 crate::duplicate::COPY_ORDER_TO_QUOTATION,
 op!(
     "commerce.sales.order.update",
