@@ -71,37 +71,21 @@ Commerce subscribes to `supply_chain/warehouse.packing_completed` (version 1) as
 
 Each packed-line event is staged idempotently per packing list in `commerce_sales_packing_intakes` and `commerce_sales_packing_parts`. Packing lists without a `sales_order_id` or without order-line references are acknowledged without creating a delivery. Once all `part_count` parts arrive for a sales order's packing list, the subscriber hands off to the `commerce/sales/packing-delivery` queue worker running as the `commerce-sales` system principal (grant `commerce-sales` `commerce.sales.manage` and `domain-events` `events.delivery.deliver` on Automation access). The worker aggregates packed quantities and packed `lot_code` allocations per `source_order_line_number`, bounds each line (in `part_index` order) to the order's open available quantity, skips cleanly if the order is cancelled or has zero open quantity, splits oversized packing lists (>100 lots, >100 lines, or >64 KB delivery event payload) across bounded `packing_chunk` drafts in a single transaction, and commits `draft` delivery order(s) through `commerce.sales.delivery.create` recording `packing_list_id`, `packing_number` and per-line `lots`. Staff still review and transition the draft through shipped and delivered (or mark it delivered directly), so Factory stock deduction and Finance invoicing follow the existing path.
 
-#### Upgrading packed lots through 012
+#### Check older packing lists for shortened lot codes
 
-Before 011, or immediately if it already ran, check each company on a restored copy. Bind the tenant and company IDs. Pause dispatch, packing jobs and inventory posting or retries for the affected lists until checked. An older subscriber kept only the first 120 characters. A real lot can have exactly that code.
+New packing and delivery records accept complete lot codes up to 255 characters. Older packing records may contain only the first 120 characters. Before migration 011, or now if it already ran, bind the tenant and company IDs and run this read-only check.
 
 ```sql
 SELECT i.packing_list_id, i.status, i.delivery_id, p.intake_id, p.part_index,
-       p.event_id, p.event_key, p.source_order_line_number, p.quantity
+       p.source_order_line_number, p.quantity, p.lot_code, p.event_id, p.event_key
 FROM commerce_sales_packing_parts p
 JOIN commerce_sales_packing_intakes i
-  ON (i.tenant_id,i.company_id,i.id) = (p.tenant_id,p.company_id,p.intake_id)
+  ON (i.tenant_id, i.company_id, i.id) = (p.tenant_id, p.company_id, p.intake_id)
 WHERE p.tenant_id = $1 AND p.company_id = $2 AND char_length(p.lot_code) = 120
 ORDER BY p.intake_id, p.part_index;
 ```
 
-Run the normal migration batch through 012 before restarting workers. Keep 011 applied. Migration 012 checks the original warehouse event and restores complete codes up to 255 characters. It rebuilds matching draft and shipped allocations in packing order, including partial quantities. It preserves the old code in `legacy_lot_code`. Check unresolved parts and flagged deliveries separately, including all chunks. A suspected copied code can require review on any delivery, including one linked to another packing list. Settled deliveries with verified allocations stay out of the review list.
-
-```sql
-SELECT intake_id, part_index, event_id, source_order_line_number, quantity, legacy_lot_code
-FROM commerce_sales_packing_parts
-WHERE tenant_id = $1 AND company_id = $2 AND legacy_lot_code IS NOT NULL AND lot_code IS NULL;
-
-SELECT id, number, status, revision, facts->>'packing_list_id' AS packing_list_id, facts->'lines' AS lines
-FROM commerce_sales_documents
-WHERE tenant_id = $1 AND company_id = $2 AND packing_lot_review;
-```
-
-- **Open intake.** The worker stops with `verify_packing_lot` before creating any draft. Match the warehouse packing list, order, part, product, line and quantity to the original document. In the upgrade repair transaction, set only that part's `lot_code` to its verified full code, matching tenant, company, intake, part index, event ID and the saved `legacy_lot_code` where `lot_code IS NULL`. Keep the evidence. Retry the cancelled packing job once every part is verified.
-- **Draft or shipped.** Verify every allocation against the warehouse document or the original lot record. Correct lots through `commerce.sales.delivery.update`. Clearing lots can issue the oldest stock. After verifying the saved lines, the upgrade operator can clear `packing_lot_review` on that delivery only, matching tenant, company, ID, status and the reviewed revision. A changed revision needs a fresh check. Cancellation remains available.
-- **Delivered or already posted.** Preserve delivery and event history. Compare outstanding deductions and posted quantities and costs by lot in Inventory before resuming posting or retries. Use Inventory's audited correction for any discrepancies. A Commerce upgrade cannot reverse an issue.
-
-Run [the upgrade walkthrough](../fixtures/walkthrough/packing-lot-upgrade.sql) with `psql -X -f fixtures/walkthrough/packing-lot-upgrade.sql` on a disposable database.
+A genuine lot can be exactly 120 characters long. Compare each result with the original warehouse packing event or packing list before dispatch, stock issue or retry. Check any delivery that used the same code and reconcile posted issues by lot. This check does not change records or block posting.
 
 ## Record references
 

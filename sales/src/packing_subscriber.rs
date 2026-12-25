@@ -502,8 +502,7 @@ async fn process_intake(
     let part_rows = tx
         .sql()
         .query(
-            "SELECT source_order_line_number, lot_code, quantity::text, \
-                    legacy_lot_code IS NOT NULL AND lot_code IS NULL AS needs_review \
+            "SELECT source_order_line_number, lot_code, quantity::text \
              FROM commerce_sales_packing_parts \
              WHERE tenant_id=$1 AND company_id=$2 AND intake_id=$3 \
              ORDER BY part_index",
@@ -513,10 +512,6 @@ async fn process_intake(
 
     let mut packed_by_line: BTreeMap<i64, Vec<(Option<String>, Decimal)>> = BTreeMap::new();
     for prow in part_rows {
-        // Never turn an unverified legacy prefix into an oldest-stock issue.
-        if prow.try_get::<_, bool>("needs_review")? {
-            return Ok(Outcome::Cancel("verify_packing_lot"));
-        }
         let Some(line_no) = prow.try_get::<_, Option<i32>>(0)? else {
             continue;
         };
@@ -739,7 +734,7 @@ fn opt_lot_code(value: Option<&Value>) -> Result<Option<String>> {
     if raw.is_empty() {
         return Ok(None);
     }
-    if raw.chars().count() > 255 || raw.chars().any(char::is_control) {
+    if !crate::delivery_lots::valid_lot_code(raw) {
         return Err(Error::Invalid);
     }
     Ok(Some(raw.to_owned()))

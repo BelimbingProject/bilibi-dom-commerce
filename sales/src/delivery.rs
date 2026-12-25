@@ -96,8 +96,7 @@ pub(crate) async fn progress(
 }
 fn validate_lot_code(raw: &str, label: &str) -> Result<String> {
     let trimmed = raw.trim();
-    let count = trimmed.chars().count();
-    if !(1..=255).contains(&count) || trimmed.chars().any(char::is_control) {
+    if !crate::delivery_lots::valid_lot_code(trimmed) {
         return Err(bilibi_agent_api::invalid(
             "lines",
             format!("{label}: enter a lot code up to 255 characters."),
@@ -432,19 +431,6 @@ pub(crate) async fn prepare(
         let to = required(v, "status", 20)?;
         crate::transitions::check_delivery(&old.status, &to)?;
         if to != "cancelled" {
-            if c.query_opt(
-                "SELECT id FROM commerce_sales_documents \
-                 WHERE tenant_id=$1 AND company_id=$2 AND id=$3 AND packing_lot_review",
-                &[&s.tenant(), &p.company, &old.id],
-            )
-            .await?
-            .is_some()
-            {
-                return Err(bilibi_agent_api::invalid(
-                    "status",
-                    "Ask your administrator to verify the lot codes before dispatch.",
-                ));
-            }
             confirmed_order(c, s, p.company, integer(&old.facts, "order_id")?).await?;
         }
         p.reason = if to == "cancelled" {

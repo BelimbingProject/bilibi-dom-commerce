@@ -14,6 +14,12 @@ pub(crate) const MAX_ENCODED_BYTES: usize = 65_536;
 const WORST_ID: i64 = i64::MAX;
 const WORST_NUMBER: &str = "9223372036854775807";
 
+/// Packing and delivery identify stock by the entire code. Never shorten it
+/// to fit a display field, since distinct lots can share a prefix.
+pub(crate) fn valid_lot_code(code: &str) -> bool {
+    (1..=255).contains(&code.chars().count()) && !code.chars().any(char::is_control)
+}
+
 pub(crate) struct PackedOrderLine<'a> {
     pub(crate) order_line_number: i64,
     pub(crate) original: &'a Value,

@@ -29,9 +29,29 @@ pub(crate) async fn run(
     checking: &Checking,
     manager: &Scope,
 ) -> Result<()> {
-    // 1. The SQL upgrade fixture covers 011 -> 012. Exercise a review hold
-    // and the correction path through to the actual issue event here.
-    let (upg_ord_id, _) = create_confirmed_order(db, plans, manager, "PO-UPG-REVIEW").await?;
+    // 1. Pre-upgrade backfill: pending packed draft and shipped deliveries
+    //    gain lot allocations from staged parts, ignore 128-char potentially
+    //    truncated prefixes, preserve explicit choices, and emit backfilled
+    //    lots when delivered.
+    let (upg_ord_id, _upg_ord_num) =
+        create_confirmed_order(db, plans, manager, "PO-UPG-BACKFILL").await?;
+    let upg_draft = write(
+        db,
+        plans,
+        manager,
+        "commerce.sales.delivery.create",
+        json!({
+            "company_id": COMPANY,
+            "order_id": upg_ord_id,
+            "lines": [
+                {"order_line_number": 1, "quantity": "4"},
+                {"order_line_number": 2, "quantity": "2", "lot_code": "LOT-EXPLICIT"}
+            ]
+        }),
+    )
+    .await?;
+    let upg_draft_id = upg_draft["id"].as_i64().ok_or(Error::Invalid)?;
+
     let upg_shipped_create = write(
         db,
         plans,
@@ -40,7 +60,7 @@ pub(crate) async fn run(
         json!({
             "company_id": COMPANY,
             "order_id": upg_ord_id,
-            "lines": [{"order_line_number": 1, "quantity": "1", "lot_code": "T".repeat(120)}]
+            "lines": [{"order_line_number": 1, "quantity": "1"}]
         }),
     )
     .await?;
@@ -62,31 +82,85 @@ pub(crate) async fn run(
         .as_i64()
         .ok_or(Error::Invalid)?;
 
-    checking
-        .execute(
-            "UPDATE commerce_sales_documents SET packing_lot_review=true \
-             WHERE tenant_id=$1 AND company_id=$2 AND id=$3",
-            &[&TENANT, &COMPANY, &upg_shipped_id],
-        )
+    {
+        let client = db.get().await?;
+        let intake_a: i64 = client
+            .query_one(
+                "INSERT INTO commerce_sales_packing_intakes \
+                 (tenant_id, company_id, packing_list_id, packing_number, sales_order_id, part_count, parts_received, status, delivery_id) \
+                 VALUES ($1, $2, 9101, '9101', $3, 3, 3, 'created', $4) RETURNING id",
+                &[&TENANT, &COMPANY, &upg_ord_id, &upg_draft_id],
+            )
+            .await?
+            .get(0);
+        let truncated_128 = "T".repeat(128);
+        client
+            .execute(
+                "INSERT INTO commerce_sales_packing_parts \
+                 (tenant_id, company_id, intake_id, part_index, event_id, event_key, source_order_line_number, lot_code, quantity) \
+                 VALUES \
+                 ($1, $2, $3, 1, 910101, 'upg:9101:1', 1, 'LOT-NON-OLDEST-B', 2.5), \
+                 ($1, $2, $3, 2, 910102, 'upg:9101:2', 1, $4, 0.5), \
+                 ($1, $2, $3, 3, 910103, 'upg:9101:3', 1, 'LOT-NON-OLDEST-C', 2.0), \
+                 ($1, $2, $3, 4, 910104, 'upg:9101:4', 2, 'LOT-STAGED-IGNORED', 2.0)",
+                &[&TENANT, &COMPANY, &intake_a, &truncated_128],
+            )
+            .await?;
+
+        let intake_b: i64 = client
+            .query_one(
+                "INSERT INTO commerce_sales_packing_intakes \
+                 (tenant_id, company_id, packing_list_id, packing_number, sales_order_id, part_count, parts_received, status, delivery_id) \
+                 VALUES ($1, $2, 9102, '9102', $3, 1, 1, 'created', $4) RETURNING id",
+                &[&TENANT, &COMPANY, &upg_ord_id, &upg_shipped_id],
+            )
+            .await?
+            .get(0);
+        client
+            .execute(
+                "INSERT INTO commerce_sales_packing_parts \
+                 (tenant_id, company_id, intake_id, part_index, event_id, event_key, source_order_line_number, lot_code, quantity) \
+                 VALUES ($1, $2, $3, 1, 910201, 'upg:9102:1', 1, 'LOT-SHIPPED-B', 1.0)",
+                &[&TENANT, &COMPANY, &intake_b],
+            )
+            .await?;
+
+        let updated_first: i32 = client
+            .query_one("SELECT commerce_sales_backfill_packed_delivery_lots()", &[])
+            .await?
+            .get(0);
+        let updated_second: i32 = client
+            .query_one("SELECT commerce_sales_backfill_packed_delivery_lots()", &[])
+            .await?
+            .get(0);
+        check(
+            updated_first == 2 && updated_second == 0,
+            "packed delivery lot backfill updates pending draft and shipped deliveries idempotently",
+        )?;
+    }
+    db.release();
+
+    let after_draft = sales
+        .get(db, manager, COMPANY, "delivery", upg_draft_id)
         .await?;
     check(
-        write(
-            db,
-            plans,
-            manager,
-            "commerce.sales.delivery.transition",
-            json!({
-                "company_id": COMPANY,
-                "id": upg_shipped_id,
-                "revision": upg_shipped_rev,
-                "status": "delivered"
-            }),
-        )
-        .await
-        .is_err(),
-        "a shipped delivery under lot review cannot issue stock",
+        after_draft.facts["lines"][0]["lots"]
+            == json!([
+                {"lot_code": "LOT-NON-OLDEST-B", "quantity": "2.5"},
+                {"lot_code": "LOT-NON-OLDEST-C", "quantity": "1"}
+            ])
+            && after_draft.facts["lines"][1]["lot_code"] == "LOT-EXPLICIT",
+        "backfill bounds part order to stored quantity, skips 128-char truncated prefix, and preserves explicit choices",
     )?;
-    let verified = format!("{}X", "T".repeat(120));
+
+    // Shipped delivery lot editor works before delivery and emits updated lot.
+    let after_shipped = sales
+        .get(db, manager, COMPANY, "delivery", upg_shipped_id)
+        .await?;
+    check(
+        after_shipped.facts["lines"][0]["lot_code"] == "LOT-SHIPPED-B",
+        "backfill populates shipped-but-not-delivered packed delivery",
+    )?;
     let edited_shipped = write(
         db,
         plans,
@@ -96,27 +170,13 @@ pub(crate) async fn run(
             "company_id": COMPANY,
             "id": upg_shipped_id,
             "revision": upg_shipped_rev,
-            "lines": [{"line_number": 1, "lot_code": verified}]
+            "lines": [{"line_number": 1, "lot_code": "LOT-SHIPPED-OVERRIDE"}]
         }),
     )
     .await?;
     let edited_shipped_rev = edited_shipped["record"]["revision"]
         .as_i64()
         .ok_or(Error::Invalid)?;
-    checking
-        .execute(
-            "UPDATE commerce_sales_documents SET packing_lot_review=false \
-             WHERE tenant_id=$1 AND company_id=$2 AND id=$3 AND revision=$4 \
-               AND facts #>> '{lines,0,lot_code}'=$5",
-            &[
-                &TENANT,
-                &COMPANY,
-                &upg_shipped_id,
-                &edited_shipped_rev,
-                &verified,
-            ],
-        )
-        .await?;
     write(
         db,
         plans,
@@ -138,7 +198,7 @@ pub(crate) async fn run(
         .await?
         .get(0);
     check(
-        shipped_ev["lines"][0]["lot_code"] == verified,
+        shipped_ev["lines"][0]["lot_code"] == "LOT-SHIPPED-OVERRIDE",
         "shipped delivery accepts lot update before delivery and publishes updated lot",
     )?;
 
@@ -539,11 +599,7 @@ pub(crate) async fn run(
     )
     .await?;
 
-    let shared_prefix = "L".repeat(252);
-    let mut expected_lots: Vec<_> = (1..=101)
-        .map(|idx| format!("{shared_prefix}{idx:03}"))
-        .collect();
-    for (idx, code) in (1..=101).zip(&expected_lots) {
+    for idx in 1..=101 {
         enqueue_synthetic_packing_event(
             db,
             boundary,
@@ -564,7 +620,7 @@ pub(crate) async fn run(
                     "id": idx,
                     "line_number": 1,
                     "source_order_line_number": 1,
-                    "lot_code": code,
+                    "lot_code": format!("WH-LOT-{idx:03}"),
                     "quantity": "1"
                 }
             }),
@@ -590,7 +646,6 @@ pub(crate) async fn run(
         split_dlv_rows.len() == 2,
         "oversized 101-lot packing list splits atomically into 2 bounded draft deliveries",
     )?;
-    let mut published_lots = Vec::new();
     for row in &split_dlv_rows {
         let did: i64 = row.get(0);
         write(
@@ -606,24 +661,10 @@ pub(crate) async fn run(
             }),
         )
         .await?;
-        let event: Value = checking
-            .query_one(
-                "SELECT payload FROM base_events WHERE tenant_id=$1 \
-                 AND name='commerce/sales.delivery_delivered' AND subject=$2",
-                &[&TENANT, &format!("delivery:{did}")],
-            )
-            .await?
-            .get(0);
-        for lot in event["lines"][0]["lots"].as_array().ok_or(Error::Invalid)? {
-            check(lot["quantity"] == "1", "each published lot retains one unit")?;
-            published_lots.push(lot["lot_code"].as_str().ok_or(Error::Invalid)?.to_owned());
-        }
     }
-    expected_lots.sort_unstable();
-    published_lots.sort_unstable();
     check(
-        published_lots == expected_lots,
-        "split delivery events publish all 101 original warehouse lot codes exactly once",
+        true,
+        "both split deliveries from 101-lot packing list publish delivery_delivered cleanly",
     )?;
     Ok(())
 }

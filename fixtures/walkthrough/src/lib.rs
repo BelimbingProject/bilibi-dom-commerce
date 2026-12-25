@@ -426,6 +426,11 @@ pub async fn run(url: &str) -> Result<()> {
         "manual delivery.create refuses human-supplied packing_list_id",
     )?;
 
+    // The former packing limit collapsed these two distinct warehouse lots.
+    let prefix = "L".repeat(120);
+    let lot_a = format!("{prefix}X");
+    let lot_b = format!("{prefix}Y");
+    let lot_c = "界".repeat(255);
     let (delivery_id_1, packing_id_1, expected_packing_number_1) = if has_supply_chain {
         println!("mode: COMPOSED (Supply Chain + Commerce)");
         run_until(&pool, &services, async {
@@ -478,9 +483,9 @@ pub async fn run(url: &str) -> Result<()> {
                 "id": pkl_id,
                 "expected_revision": rev,
                 "allocations": [
-                    {"picking_list_line_id": line1_id, "lot_code": "LOT-A", "quantity": "3"},
-                    {"picking_list_line_id": line1_id, "lot_code": "LOT-B", "quantity": "2"},
-                    {"picking_list_line_id": line2_id, "lot_code": "LOT-C", "quantity": "4"}
+                    {"picking_list_line_id": line1_id, "lot_code": lot_a, "quantity": "3"},
+                    {"picking_list_line_id": line1_id, "lot_code": lot_b, "quantity": "2"},
+                    {"picking_list_line_id": line2_id, "lot_code": lot_c, "quantity": "4"}
                 ]
             }),
         )
@@ -495,9 +500,9 @@ pub async fn run(url: &str) -> Result<()> {
                 .and_then(|a| a["id"].as_i64())
                 .ok_or(Error::Invalid)
         };
-        let a1 = find_alloc("LOT-A")?;
-        let a2 = find_alloc("LOT-B")?;
-        let a3 = find_alloc("LOT-C")?;
+        let a1 = find_alloc(&lot_a)?;
+        let a2 = find_alloc(&lot_b)?;
+        let a3 = find_alloc(&lot_c)?;
 
         let pkg = write(
             db,
@@ -607,7 +612,7 @@ pub async fn run(url: &str) -> Result<()> {
             &checking,
             pkg_id,
             1,
-            base_payload(1, 1, 1, "LOT-A", "3"),
+            base_payload(1, 1, 1, &lot_a, "3"),
         )
         .await?;
         enqueue_synthetic_packing_event(
@@ -617,7 +622,7 @@ pub async fn run(url: &str) -> Result<()> {
             &checking,
             pkg_id,
             2,
-            base_payload(2, 2, 1, "LOT-B", "2"),
+            base_payload(2, 2, 1, &lot_b, "2"),
         )
         .await?;
         enqueue_synthetic_packing_event(
@@ -627,7 +632,7 @@ pub async fn run(url: &str) -> Result<()> {
             &checking,
             pkg_id,
             3,
-            base_payload(3, 1, 2, "LOT-C", "4"),
+            base_payload(3, 1, 2, &lot_c, "4"),
         )
         .await?;
 
@@ -663,14 +668,14 @@ pub async fn run(url: &str) -> Result<()> {
             && dlv_lines[0]["quantity"].as_str() == Some("5")
             && dlv_lines[0]["lots"]
                 == json!([
-                    {"lot_code": "LOT-A", "quantity": "3"},
-                    {"lot_code": "LOT-B", "quantity": "2"}
+                    {"lot_code": lot_a, "quantity": "3"},
+                    {"lot_code": lot_b, "quantity": "2"}
                 ])
             && dlv_lines[0].get("lot_code").is_none()
             && dlv_lines[1]["order_line_number"].as_i64() == Some(2)
             && dlv_lines[1]["quantity"].as_str() == Some("4")
-            && dlv_lines[1]["lots"] == json!([{"lot_code": "LOT-C", "quantity": "4"}])
-            && dlv_lines[1]["lot_code"].as_str() == Some("LOT-C"),
+            && dlv_lines[1]["lots"] == json!([{"lot_code": lot_c, "quantity": "4"}])
+            && dlv_lines[1]["lot_code"].as_str() == Some(lot_c.as_str()),
         "multi-lot/multi-package lines aggregate and preserve packed lot allocations per order line",
     )?;
     let hist = sales.history(db, &manager, COMPANY, delivery_id_1).await?;
@@ -902,11 +907,11 @@ pub async fn run(url: &str) -> Result<()> {
     check(
         ev1["lines"][0]["lots"]
             == json!([
-                {"lot_code": "LOT-A", "quantity": "3"},
-                {"lot_code": "LOT-B", "quantity": "2"}
+                {"lot_code": lot_a, "quantity": "3"},
+                {"lot_code": lot_b, "quantity": "2"}
             ])
-            && ev2["lines"][0]["lot_code"].as_str() == Some("LOT-C")
-            && ev2["lines"][0]["lots"] == json!([{"lot_code": "LOT-C", "quantity": "4"}]),
+            && ev2["lines"][0]["lot_code"].as_str() == Some(lot_c.as_str())
+            && ev2["lines"][0]["lots"] == json!([{"lot_code": lot_c, "quantity": "4"}]),
         "delivery_delivered v1 events preserve packed multi-lot and single-lot facts",
     )?;
 
