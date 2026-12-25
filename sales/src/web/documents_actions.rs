@@ -9,9 +9,7 @@ use bilibi_database::{Db, Error, Result};
 use bilibi_grid::PageColumns;
 use bilibi_tenancy::Scope;
 use bilibi_ui::{params, StatusKind};
-use rust_decimal::Decimal;
 use serde_json::{json, Value};
-use std::str::FromStr;
 
 impl DocState {
     pub(super) fn input(&self, s: &Scope) -> Value {
@@ -26,6 +24,7 @@ impl DocState {
                 || k == "contact"
                 || k.ends_with("_search")
                 || k.starts_with("line_")
+                || k.starts_with("dl_")
                 || k.starts_with("cf_")
                 || val.is_empty()
             {
@@ -56,19 +55,9 @@ impl DocState {
             v["order_number"] = json!(self
                 .form
                 .get("order_number")
-                .and_then(|v| v.parse::<i64>().ok())
+                .and_then(|v| v.trim().parse::<i64>().ok())
                 .unwrap_or(0));
-            let lines = (0..self.line_count)
-                .filter_map(|i| {
-                    let quantity = self.form.get(&format!("line_{i}_quantity"))?.trim();
-                    if quantity.is_empty() || Decimal::from_str(quantity).is_ok_and(|q| q.is_zero())
-                    {
-                        return None;
-                    }
-                    Some(json!({"order_line_number": i + 1, "quantity": quantity}))
-                })
-                .collect::<Vec<_>>();
-            v["lines"] = json!(lines);
+            v["lines"] = json!(self.build_source_lines_input(company));
             return v;
         }
         if self.kind == "quotation" {
@@ -239,6 +228,12 @@ impl DocState {
         {
             return Ok(());
         }
+        if self
+            .handle_lot_modal_event(db, scope, credential, event, v)
+            .await?
+        {
+            return Ok(());
+        }
         if event.starts_with("pick_product_") || event.starts_with("clear_product_") {
             if self.editing {
                 self.flash = None;
@@ -315,6 +310,15 @@ impl DocState {
                     .map(|i| self.form.get(&format!("line_{i}_tax_code")).cloned())
                     .collect();
                 self.apply_posted_form(v);
+                if matches!(self.kind, "delivery" | "return") {
+                    let wanted_co = self.writing_company(scope);
+                    let wanted_num = self.form.get("order_number").map(|s| s.trim());
+                    if self.source.as_ref().is_some_and(|r| {
+                        Some(r.company_id) != wanted_co || wanted_num != Some(r.code.as_str())
+                    }) {
+                        self.source = None;
+                    }
+                }
                 self.apply_customer_choice(db, scope).await?;
                 if let Some(codes) = self.tax_codes.as_deref() {
                     for (i, prev) in prev_codes.iter().enumerate() {
@@ -402,6 +406,15 @@ impl DocState {
             }
             "create_quotation" | "create_order" | "create_delivery" | "create_return" => {
                 self.apply_posted_form(v);
+                if matches!(self.kind, "delivery" | "return") {
+                    let wanted_co = self.writing_company(scope);
+                    let wanted_num = self.form.get("order_number").map(|s| s.trim());
+                    if self.source.as_ref().is_some_and(|r| {
+                        Some(r.company_id) != wanted_co || wanted_num != Some(r.code.as_str())
+                    }) {
+                        self.source = None;
+                    }
+                }
                 self.apply_customer_choice(db, scope).await?;
                 self.fill_product_lines(db, scope).await?;
                 if matches!(self.kind, "delivery" | "return") && text(v, "intent") == "load_order" {
@@ -409,9 +422,17 @@ impl DocState {
                     self.source_requested = true;
                     return Ok(());
                 }
+                if self.kind == "delivery"
+                    && self.handle_create_lot_split_intent(scope, text(v, "intent"))
+                {
+                    return Ok(());
+                }
+                let current_co = self.writing_company(scope);
                 if matches!(self.kind, "delivery" | "return")
                     && self.source.as_ref().is_none_or(|r| {
-                        self.form.get("order_number").map(String::as_str) != Some(r.code.as_str())
+                        Some(r.company_id) != current_co
+                            || self.form.get("order_number").map(|s| s.trim())
+                                != Some(r.code.as_str())
                     })
                 {
                     self.source = None;

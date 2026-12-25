@@ -135,54 +135,7 @@ pub(super) fn shipping_create_fields(state: &DocState) -> Vec<Field> {
 
 pub(super) fn line_fields(state: &DocState) -> Vec<Vec<Field>> {
     if matches!(state.kind, "delivery" | "return") {
-        let Some(lines) = state
-            .source
-            .as_ref()
-            .and_then(|r| r.facts["lines"].as_array())
-        else {
-            return Vec::new();
-        };
-        return lines
-            .iter()
-            .enumerate()
-            .filter_map(|(i, line)| {
-                let qty_key = if state.kind == "delivery" {
-                    "available"
-                } else {
-                    "returnable"
-                };
-                if state.kind == "return"
-                    && Decimal::from_str(text(line, qty_key)).is_ok_and(|q| q <= Decimal::ZERO)
-                {
-                    return None;
-                }
-                let label = format!("{} ({})", text(line, "description"), text(line, "unit"));
-                let hint = if state.kind == "delivery" {
-                    format!(
-                        "Ordered {}, shipped {}, delivered {}, remaining {}, available {} (blank or 0 skips).",
-                        text(line, "quantity"),
-                        text(line, "shipped"),
-                        text(line, "delivered"),
-                        text(line, "remaining"),
-                        text(line, "available")
-                    )
-                } else {
-                    format!(
-                        "Ordered {}, delivered {}, returned {}, returnable {} (blank or 0 skips).",
-                        text(line, "quantity"),
-                        text(line, "delivered"),
-                        text(line, "returned"),
-                        text(line, "returnable")
-                    )
-                };
-                Some(vec![form_field(
-                    state,
-                    &format!("line_{i}_quantity"),
-                    &label,
-                )
-                .hint(hint)])
-            })
-            .collect();
+        return Vec::new();
     }
     (0..state.line_count)
         .map(|i| {
@@ -362,21 +315,21 @@ pub(super) fn render_detail_facts(state: &DocState, record: &Record) -> Result<H
             Fact {
                 title: "Sales order number",
                 id: "order_number",
-                value: Html::text(&{
-                    let raw = text(&record.facts, "order_number");
-                    if raw.is_empty() {
-                        String::new()
-                    } else {
-                        format!("#{raw}")
-                    }
-                }),
-            },
-            Fact {
-                title: "Reference",
-                id: "reference",
-                value: Html::text(text(&record.facts, "reference")),
+                value: super::documents_lots::render_source_order_link(
+                    state.framed,
+                    record.facts["order_id"].as_i64(),
+                    text(&record.facts, "order_number"),
+                )?,
             },
         ];
+        let reference = text(&record.facts, "reference");
+        if !reference.is_empty() {
+            facts.push(Fact {
+                title: "Reference",
+                id: "reference",
+                value: Html::text(reference),
+            });
+        }
         if state.kind == "delivery" {
             let packing = format_packing_label(&record.facts);
             if !packing.is_empty() {

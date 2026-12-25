@@ -12,6 +12,7 @@ mod counter_undo;
 mod custom;
 mod delivery;
 mod delivery_layout;
+mod delivery_lots;
 mod duplicate;
 mod external;
 mod follow_up;
@@ -111,7 +112,7 @@ impl Record {
 /// which authorize and validate on the audited transaction they receive.
 #[derive(Clone)]
 pub struct Sales {
-    ports: Arc<Ports>,
+    pub(crate) ports: Arc<Ports>,
 }
 
 impl Sales {

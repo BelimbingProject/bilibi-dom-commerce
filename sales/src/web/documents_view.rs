@@ -133,12 +133,7 @@ pub(super) fn render_view(state: &DocState) -> Result<Html> {
                 )?;
                 lines_card_actions = super::documents_grid::render_tax_codes_strip(tc)?;
             } else {
-                body = super::documents_grid::render_lines_table(
-                    state.kind,
-                    record,
-                    lines,
-                    state.places,
-                )?;
+                body = super::documents_grid::render_lines_table(state, record, lines)?;
             }
         }
         history = super::documents_history::render_history(state)?;
@@ -545,6 +540,10 @@ pub(super) fn render_view(state: &DocState) -> Result<Html> {
         Some(record) => render_email_modal(state, record)?,
         None => Html::EMPTY,
     };
+    let lot_modal = match &state.record {
+        Some(record) => super::documents_lot_modal::render_lot_modal(state, record)?,
+        None => Html::EMPTY,
+    };
     let status_submit_label = if state.kind == "quotation"
         && action_options.as_slice() == ["sent"]
         && state.record.as_ref().is_some_and(|r| r.status == "draft")
@@ -652,10 +651,10 @@ pub(super) fn render_view(state: &DocState) -> Result<Html> {
         shipping_open,
         custom_controls: state.create_custom_html.clone(),
         lines: line_fields(state),
+        source_lines: state.source_line_controls.clone(),
         pickers: state.pickers.clone(),
         line_description: match state.kind {
-            "delivery" => "Choose the quantity for this delivery.",
-            "return" => "Choose the quantity to return from delivered lines.",
+            "delivery" | "return" => "",
             _ => "Choose a product to fill in its details and price, or type a description.",
         },
         line_count: state.line_count,
@@ -680,6 +679,7 @@ pub(super) fn render_view(state: &DocState) -> Result<Html> {
         confirmation,
         email_status_html,
         email_modal,
+        lot_modal,
         header_panels,
         bottom_panels,
         errors: state
@@ -726,6 +726,7 @@ struct View<'a> {
     shipping_open: bool,
     custom_controls: Vec<Html>,
     lines: Vec<Vec<Field>>,
+    source_lines: Vec<Html>,
     pickers: Vec<Html>,
     line_count: usize,
     line_description: &'a str,
@@ -746,6 +747,7 @@ struct View<'a> {
     confirmation: Html,
     email_status_html: Html,
     email_modal: Html,
+    lot_modal: Html,
     header_panels: Html,
     bottom_panels: Html,
     errors: Vec<String>,

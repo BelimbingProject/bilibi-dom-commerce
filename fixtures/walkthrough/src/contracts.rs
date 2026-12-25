@@ -108,6 +108,7 @@ pub(crate) async fn run(
             "commerce.sales.order.update",
             "commerce.sales.order.patch_lines",
             "commerce.sales.order.transition",
+            "commerce.sales.delivery.update",
             "commerce.sales.delivery.transition",
             "commerce.sales.return.transition",
         ] {

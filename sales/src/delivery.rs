@@ -1,6 +1,10 @@
 //! Delivery quantities are reserved from draft onward. All callers hold the
 //! company write lock before preparing a delivery or changing its source order.
 use crate::{
+    delivery_lots::{
+        apply_lots_to_line, validate_delivery_facts_publishable,
+        validate_preview_line_lots_publishable, MAX_MEMBERS,
+    },
     prepare::{decimal, integer, required, text, Prepared},
     store, Record,
 };
@@ -90,7 +94,241 @@ pub(crate) async fn progress(
     }
     Ok(())
 }
+fn validate_lot_code(raw: &str, label: &str) -> Result<String> {
+    let trimmed = raw.trim();
+    let count = trimmed.chars().count();
+    if !(1..=255).contains(&count) || trimmed.chars().any(char::is_control) {
+        return Err(bilibi_agent_api::invalid(
+            "lines",
+            format!("{label}: enter a lot code up to 255 characters."),
+        ));
+    }
+    Ok(trimmed.to_owned())
+}
+
+fn parse_line_lots(
+    request: &Value,
+    line_quantity: Decimal,
+    label: &str,
+) -> Result<Vec<(String, Decimal)>> {
+    let single = match request.get("lot_code") {
+        None | Some(Value::Null) => None,
+        Some(Value::String(s)) if s.trim().is_empty() => None,
+        Some(Value::String(s)) => Some(validate_lot_code(s, label)?),
+        Some(_) => {
+            return Err(bilibi_agent_api::invalid(
+                "lines",
+                format!("{label}: enter a lot code as text."),
+            ));
+        }
+    };
+    let array = match request.get("lots") {
+        None | Some(Value::Null) => None,
+        Some(Value::Array(items)) => Some(items),
+        Some(_) => {
+            return Err(bilibi_agent_api::invalid(
+                "lines",
+                format!("{label}: supply lots as a list of lot allocations."),
+            ));
+        }
+    };
+    if single.is_some() && array.is_some_and(|items| !items.is_empty()) {
+        return Err(bilibi_agent_api::invalid(
+            "lines",
+            format!("{label}: pass either lot_code or lots on a line, not both."),
+        ));
+    }
+    if let Some(code) = single {
+        return Ok(vec![(code, line_quantity.normalize())]);
+    }
+    let Some(items) = array.filter(|items| !items.is_empty()) else {
+        return Ok(Vec::new());
+    };
+    if items.len() > MAX_MEMBERS {
+        return Err(bilibi_agent_api::invalid(
+            "lines",
+            format!(
+                "{label}: allocate at most {MAX_MEMBERS} lots per delivery line; split larger shipments across another delivery order."
+            ),
+        ));
+    }
+    let mut seen = BTreeSet::new();
+    let mut parsed = Vec::with_capacity(items.len());
+    let mut sum = Decimal::ZERO;
+    for item in items {
+        let raw_code = item
+            .get("lot_code")
+            .and_then(Value::as_str)
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+            .ok_or_else(|| {
+                bilibi_agent_api::invalid(
+                    "lines",
+                    format!("{label}: enter a lot code for every lot allocation."),
+                )
+            })?;
+        let code = validate_lot_code(raw_code, label)?;
+        if !seen.insert(code.clone()) {
+            return Err(bilibi_agent_api::invalid(
+                "lines",
+                format!("{label}: list lot {code} only once."),
+            ));
+        }
+        let qty = decimal(item, "quantity", true).map_err(|_| {
+            bilibi_agent_api::invalid(
+                "lines",
+                format!("{label}: enter a positive quantity for lot {code}."),
+            )
+        })?;
+        sum += qty;
+        parsed.push((code, qty.normalize()));
+    }
+    if sum > line_quantity {
+        return Err(bilibi_agent_api::invalid(
+            "lines",
+            format!(
+                "{label}: lot quantities ({}) cannot exceed the delivery quantity ({}).",
+                sum.normalize(),
+                line_quantity.normalize()
+            ),
+        ));
+    }
+    Ok(parsed)
+}
+
+pub(crate) fn validate_request_lots(company: i64, v: &Value) -> Result<()> {
+    let Some(selected) = v.get("lines").and_then(Value::as_array) else {
+        return Ok(());
+    };
+    let reference = text(v, "reference");
+    let part_count = selected.len().max(1);
+    for (idx, request) in selected.iter().enumerate() {
+        let n = integer(request, "order_line_number")?;
+        let quantity = decimal(request, "quantity", true)?;
+        let label = format!("Order line {n}");
+        let lots = parse_line_lots(request, quantity, &label)?;
+        validate_preview_line_lots_publishable(
+            company,
+            reference,
+            idx + 1,
+            part_count,
+            (idx + 1) as i64,
+            n,
+            quantity,
+            &lots,
+            &label,
+        )?;
+    }
+    Ok(())
+}
+
+pub(crate) fn validate_update_shape(
+    company: i64,
+    v: &Value,
+    known_lines: Option<&[(i64, i64, Decimal)]>,
+) -> Result<()> {
+    let patches = v
+        .get("lines")
+        .and_then(Value::as_array)
+        .filter(|a| !a.is_empty() && a.len() <= MAX_MEMBERS)
+        .ok_or_else(|| {
+            bilibi_agent_api::invalid("lines", "Choose between 1 and 100 delivery lines.")
+        })?;
+    let part_count = known_lines.map_or(patches.len(), |k| k.len()).max(1);
+    let mut touched = BTreeSet::new();
+    let mut seen_line = BTreeSet::new();
+    let mut seen_order_line = BTreeSet::new();
+    for (idx, patch) in patches.iter().enumerate() {
+        let has_ln = patch.get("line_number").is_some_and(|x| !x.is_null());
+        let has_oln = patch.get("order_line_number").is_some_and(|x| !x.is_null());
+        if !has_ln && !has_oln {
+            return Err(bilibi_agent_api::invalid(
+                "lines",
+                "Specify line_number or order_line_number for each delivery line.",
+            ));
+        }
+        let wanted_ln = if has_ln {
+            Some(integer(patch, "line_number")?)
+        } else {
+            None
+        };
+        let wanted_oln = if has_oln {
+            Some(integer(patch, "order_line_number")?)
+        } else {
+            None
+        };
+        let (line_no, order_line_no, line_qty, label) = if let Some(known) = known_lines {
+            let pos = known
+                .iter()
+                .position(|(ln, oln, _)| {
+                    wanted_ln.is_none_or(|w| *ln == w) && wanted_oln.is_none_or(|w| *oln == w)
+                })
+                .ok_or_else(|| {
+                    bilibi_agent_api::invalid("lines", "Choose a line from this delivery order.")
+                })?;
+            if !touched.insert(pos) {
+                return Err(bilibi_agent_api::invalid(
+                    "lines",
+                    "List each delivery line only once.",
+                ));
+            }
+            let (ln, oln, qty) = known[pos];
+            (ln, oln, qty, format!("Line {ln}"))
+        } else if let Some(ln) = wanted_ln {
+            if !seen_line.insert(ln) {
+                return Err(bilibi_agent_api::invalid(
+                    "lines",
+                    "List each delivery line only once.",
+                ));
+            }
+            (
+                ln,
+                wanted_oln.unwrap_or(ln),
+                Decimal::from(999_999_999),
+                format!("Line {ln}"),
+            )
+        } else {
+            let oln = wanted_oln.unwrap_or(1);
+            if !seen_order_line.insert(oln) {
+                return Err(bilibi_agent_api::invalid(
+                    "lines",
+                    "List each delivery line only once.",
+                ));
+            }
+            (
+                (idx + 1) as i64,
+                oln,
+                Decimal::from(999_999_999),
+                format!("Order line {oln}"),
+            )
+        };
+        if known_lines.is_some() && patch.get("quantity").is_some_and(|q| !q.is_null()) {
+            let req_qty = decimal(patch, "quantity", true)?;
+            if req_qty.normalize() != line_qty.normalize() {
+                return Err(bilibi_agent_api::invalid(
+                    "lines",
+                    "Delivery quantities cannot be changed. Cancel and replace the delivery order to change quantities.",
+                ));
+            }
+        }
+        let lots = parse_line_lots(patch, line_qty, &label)?;
+        validate_preview_line_lots_publishable(
+            company,
+            "",
+            idx + 1,
+            part_count,
+            line_no,
+            order_line_no,
+            line_qty,
+            &lots,
+            &label,
+        )?;
+    }
+    Ok(())
+}
+
 pub(crate) async fn prepare(
+    action: &str,
     c: &dyn OperationClient,
     s: &Scope,
     v: &Value,
@@ -98,8 +336,8 @@ pub(crate) async fn prepare(
     parties: &PartyProofs,
     tx: Option<&MutationTransaction<'_>>,
 ) -> Result<Prepared> {
-    if let Some(old) = &p.old {
-        if crate::external::is_marked(old) {
+    if let Some(old) = p.old.clone() {
+        if crate::external::is_marked(&old) {
             return Err(crate::external::master("status"));
         }
         let order = store::get(
@@ -112,6 +350,84 @@ pub(crate) async fn prepare(
         .await?;
         if order.as_ref().is_some_and(crate::external::is_marked) {
             return Err(crate::external::master("status"));
+        }
+        if action == "delivery.update" {
+            if !matches!(old.status.as_str(), "draft" | "shipped") {
+                return Err(bilibi_agent_api::invalid(
+                    "status",
+                    "Lots can only be changed before the delivery order is marked delivered.",
+                ));
+            }
+            crate::external::refuse_fields(v, "delivery.update")?;
+            let patches = v
+                .get("lines")
+                .and_then(Value::as_array)
+                .filter(|a| !a.is_empty() && a.len() <= 100)
+                .ok_or_else(|| {
+                    bilibi_agent_api::invalid("lines", "Choose between 1 and 100 delivery lines.")
+                })?;
+            let lines = p.facts["lines"]
+                .as_array_mut()
+                .ok_or(bilibi_database::Error::Internal)?;
+            let mut touched = BTreeSet::new();
+            for patch in patches {
+                let has_ln = patch.get("line_number").is_some_and(|x| !x.is_null());
+                let has_oln = patch.get("order_line_number").is_some_and(|x| !x.is_null());
+                if !has_ln && !has_oln {
+                    return Err(bilibi_agent_api::invalid(
+                        "lines",
+                        "Specify line_number or order_line_number for each delivery line.",
+                    ));
+                }
+                let wanted_ln = if has_ln {
+                    Some(integer(patch, "line_number")?)
+                } else {
+                    None
+                };
+                let wanted_oln = if has_oln {
+                    Some(integer(patch, "order_line_number")?)
+                } else {
+                    None
+                };
+                let idx = lines
+                    .iter()
+                    .position(|line| {
+                        wanted_ln.is_none_or(|ln| line["line_number"].as_i64() == Some(ln))
+                            && wanted_oln
+                                .is_none_or(|oln| line["order_line_number"].as_i64() == Some(oln))
+                    })
+                    .ok_or_else(|| {
+                        bilibi_agent_api::invalid(
+                            "lines",
+                            "Choose a line from this delivery order.",
+                        )
+                    })?;
+                if !touched.insert(idx) {
+                    return Err(bilibi_agent_api::invalid(
+                        "lines",
+                        "List each delivery line only once.",
+                    ));
+                }
+                let line_no = lines[idx]["line_number"]
+                    .as_i64()
+                    .unwrap_or((idx + 1) as i64);
+                let line_qty = Decimal::from_str(text(&lines[idx], "quantity"))
+                    .map_err(|_| bilibi_database::Error::Internal)?;
+                if patch.get("quantity").is_some_and(|q| !q.is_null()) {
+                    let req_qty = decimal(patch, "quantity", true)?;
+                    if req_qty.normalize() != line_qty.normalize() {
+                        return Err(bilibi_agent_api::invalid(
+                            "lines",
+                            "Draft delivery quantities cannot be changed. Cancel and replace the draft to change quantities.",
+                        ));
+                    }
+                }
+                let lots = parse_line_lots(patch, line_qty, &format!("Line {line_no}"))?;
+                apply_lots_to_line(&mut lines[idx], &lots, line_qty);
+            }
+            validate_delivery_facts_publishable(p.company, Some(&old), &p.facts)?;
+            p.target = old.status.clone();
+            return Ok(p);
         }
         let to = required(v, "status", 20)?;
         crate::transitions::check_delivery(&old.status, &to)?;
@@ -201,7 +517,19 @@ pub(crate) async fn prepare(
                 format!("Order line {n} has {available} available for delivery."),
             ));
         }
-        lines.push(json!({"line_number":lines.len()+1,"order_line_number":n,"product_id":original["product_id"],"product_code":original["product_code"],"description":original["description"],"unit":original["unit"],"ordered_quantity":original["quantity"],"quantity":quantity.to_string()}));
+        let lots = parse_line_lots(&request, quantity, &format!("Order line {n}"))?;
+        let mut line = json!({
+            "line_number": lines.len() + 1,
+            "order_line_number": n,
+            "product_id": original["product_id"],
+            "product_code": original["product_code"],
+            "description": original["description"],
+            "unit": original["unit"],
+            "ordered_quantity": original["quantity"],
+            "quantity": quantity.to_string(),
+        });
+        apply_lots_to_line(&mut line, &lots, quantity);
+        lines.push(line);
     }
     let customer_id = integer(&order.facts, "customer_id")?;
     let customer = match text(&order.facts, "customer_kind") {
@@ -213,11 +541,20 @@ pub(crate) async fn prepare(
         ),
         _ => return Err(bilibi_database::Error::Internal.into()),
     };
+    let packing_chunk_val = v.get("packing_chunk").filter(|x| !x.is_null());
     let packing_ref = match (
         v.get("packing_list_id").filter(|x| !x.is_null()),
         v.get("packing_number").filter(|x| !x.is_null()),
     ) {
-        (None, None) => None,
+        (None, None) => {
+            if packing_chunk_val.is_some() {
+                return Err(bilibi_agent_api::invalid(
+                    "packing_list_id",
+                    "Packing list references are recorded automatically from warehouse packing.",
+                ));
+            }
+            None
+        }
         (Some(_), None) | (None, Some(_)) => {
             return Err(bilibi_agent_api::invalid(
                 "packing_list_id",
@@ -233,21 +570,30 @@ pub(crate) async fn prepare(
             }
             let pl_id = integer(v, "packing_list_id")?;
             let pl_num = required(v, "packing_number", 64)?;
+            let pl_chunk = if packing_chunk_val.is_some() {
+                let raw = integer(v, "packing_chunk")?;
+                i32::try_from(raw).map_err(|_| {
+                    bilibi_agent_api::invalid("packing_chunk", "Enter a positive chunk index.")
+                })?
+            } else {
+                1
+            };
             let exists = c
                 .query_opt(
                     "SELECT id FROM commerce_sales_documents \
                      WHERE tenant_id=$1 AND company_id=$2 AND kind='delivery' \
                        AND facts->>'packing_list_id' IS NOT NULL \
                        AND (facts->>'packing_list_id')::bigint=$3 \
+                       AND COALESCE((facts->>'packing_chunk')::integer, 1)=$4 \
                      LIMIT 1",
-                    &[&s.tenant(), &p.company, &pl_id],
+                    &[&s.tenant(), &p.company, &pl_id, &pl_chunk],
                 )
                 .await?
                 .is_some();
             if exists {
                 return Err(bilibi_database::Error::Conflict.into());
             }
-            Some((pl_id, pl_num))
+            Some((pl_id, pl_num, pl_chunk))
         }
     };
     let recipient = parties.party_identity(c, s, customer).await?;
@@ -269,17 +615,21 @@ pub(crate) async fn prepare(
         "issuer_name":issuer.display_name,
         "ship_to":ship_to,"reference":text(v,"reference"),"lines":lines,
     });
-    if let Some((pl_id, pl_num)) = packing_ref {
+    if let Some((pl_id, pl_num, pl_chunk)) = packing_ref {
         facts["packing_list_id"] = json!(pl_id);
         facts["packing_number"] = json!(pl_num);
+        if pl_chunk > 1 {
+            facts["packing_chunk"] = json!(pl_chunk);
+        }
     }
-    p.facts = facts;
     if text(v, "reference").chars().count() > 200 {
         return Err(bilibi_agent_api::invalid(
             "reference",
             "Use up to 200 characters.",
         ));
     }
+    validate_delivery_facts_publishable(p.company, None, &facts)?;
+    p.facts = facts;
     crate::external::apply_create(v, "delivery", crate::external::is_marked(&order), &mut p)?;
     Ok(p)
 }

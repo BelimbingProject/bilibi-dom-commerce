@@ -131,7 +131,11 @@ pub(super) struct DocState {
     pub(super) record: Option<Record>,
     pub(super) fully_delivered: bool,
     pub(super) source: Option<Record>,
+    pub(super) loaded_source_key: Option<(i64, i64)>,
     pub(super) source_requested: bool,
+    pub(super) source_line_controls: Vec<Html>,
+    pub(super) lot_catalog: HashMap<i64, Vec<super::documents_lots::LotCandidate>>,
+    pub(super) lot_modal: super::documents_lot_modal::LotModalState,
     pub(super) history: Vec<Value>,
     pub(super) manage: bool,
     pub(super) confirm: bool,
@@ -257,7 +261,11 @@ impl DocState {
             record: None,
             fully_delivered: false,
             source: None,
+            loaded_source_key: None,
             source_requested: preload_order,
+            source_line_controls: Vec::new(),
+            lot_catalog: HashMap::new(),
+            lot_modal: super::documents_lot_modal::LotModalState::default(),
             history: vec![],
             manage: false,
             confirm: false,
@@ -632,19 +640,12 @@ impl DocState {
                         .await?;
                     if let Some(row) = row {
                         let record = self.sales.get(db, s, company, "order", row.get(0)).await?;
-                        let lines = record.facts["lines"].as_array().ok_or(Error::Internal)?;
-                        self.line_count = lines.len();
                         let qty_field = if self.kind == "delivery" {
                             "available"
                         } else {
                             "returnable"
                         };
-                        for (i, line) in lines.iter().enumerate() {
-                            self.form.insert(
-                                format!("line_{i}_quantity"),
-                                text(line, qty_field).to_owned(),
-                            );
-                        }
+                        self.sync_loaded_source(company, &record, qty_field)?;
                         self.source = Some(record);
                     } else {
                         self.flash =
@@ -663,6 +664,8 @@ impl DocState {
         self.contact_detail_load(db, s).await?;
         self.name_actors(db, s).await?;
         self.load_counter(db, s).await?;
+        self.load_delivery_lot_choices(db, s).await?;
+        self.source_line_controls = self.render_create_delivery_lines(s)?;
         self.create_custom_html = if self.editing && !self.custom_defs.is_empty() {
             custom_ui::render_create_controls(
                 &self.custom_fields,
@@ -717,7 +720,9 @@ impl DocState {
         self.errors.clear();
         self.line_count = 1;
         self.source = None;
+        self.loaded_source_key = None;
         self.source_requested = false;
+        self.source_line_controls.clear();
     }
 
     pub(super) fn view(&self) -> Result<Html> {

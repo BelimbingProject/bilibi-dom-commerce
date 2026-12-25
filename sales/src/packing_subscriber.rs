@@ -5,7 +5,12 @@
 //! `commerce/sales` Queue worker running as `commerce-sales` that calls the
 //! `commerce.sales.delivery.create` contract, bounded by the order's open
 //! quantities and recording the source packing list.
-use crate::{delivery, prepare::text, store, MANAGE, MODULE};
+use crate::{
+    delivery,
+    delivery_lots::{chunk_packed_delivery_lines, PackedOrderLine},
+    prepare::text,
+    store, MANAGE, MODULE,
+};
 use bilibi_agent_api::{
     job::{JobContracts, PrincipalWrite, PRINCIPAL_WRITES},
     Error as AgentError,
@@ -188,7 +193,7 @@ fn parse_part(payload: &Value) -> Result<ParsedPart> {
     let item_ref = opt_str(line.get("item_ref"), 100)?.unwrap_or_default();
     let description = opt_str(line.get("description"), 500)?.unwrap_or_default();
     let unit = opt_str(line.get("unit"), 80)?.unwrap_or_default();
-    let lot_code = opt_str(line.get("lot_code"), 120)?;
+    let lot_code = opt_lot_code(line.get("lot_code"))?;
     let quantity = req_positive_decimal(line.get("quantity"))?;
     let package_facts = match payload.get("package") {
         None | Some(Value::Null) => json!({}),
@@ -471,6 +476,7 @@ async fn process_intake(
              WHERE tenant_id=$1 AND company_id=$2 AND kind='delivery' \
                AND facts->>'packing_list_id' IS NOT NULL \
                AND (facts->>'packing_list_id')::bigint=$3 \
+             ORDER BY id ASC \
              LIMIT 1",
             &[&tenant, &company_id, &packing_list_id],
         )
@@ -496,7 +502,7 @@ async fn process_intake(
     let part_rows = tx
         .sql()
         .query(
-            "SELECT source_order_line_number, quantity::text \
+            "SELECT source_order_line_number, lot_code, quantity::text \
              FROM commerce_sales_packing_parts \
              WHERE tenant_id=$1 AND company_id=$2 AND intake_id=$3 \
              ORDER BY part_index",
@@ -504,14 +510,21 @@ async fn process_intake(
         )
         .await?;
 
-    let mut packed_by_line: BTreeMap<i64, Decimal> = BTreeMap::new();
+    let mut packed_by_line: BTreeMap<i64, Vec<(Option<String>, Decimal)>> = BTreeMap::new();
     for prow in part_rows {
         let Some(line_no) = prow.try_get::<_, Option<i32>>(0)? else {
             continue;
         };
-        let qty_str: String = prow.try_get(1)?;
+        let lot_code = prow.try_get::<_, Option<String>>(1)?.and_then(|raw| {
+            let trimmed = raw.trim();
+            (!trimmed.is_empty()).then(|| trimmed.to_owned())
+        });
+        let qty_str: String = prow.try_get(2)?;
         let qty = Decimal::from_str(qty_str.trim()).map_err(|_| Error::Internal)?;
-        *packed_by_line.entry(i64::from(line_no)).or_default() += qty;
+        packed_by_line
+            .entry(i64::from(line_no))
+            .or_default()
+            .push((lot_code, qty));
     }
     if packed_by_line.is_empty() {
         mark_skipped(tx, tenant, intake_id, "no_order_lines").await?;
@@ -523,8 +536,8 @@ async fn process_intake(
         .map_err(|_| Error::Internal)?;
     let order_lines = order.facts["lines"].as_array().ok_or(Error::Internal)?;
 
-    let mut delivery_lines = Vec::new();
-    for (order_line_number, packed_qty) in packed_by_line {
+    let mut packed_lines: Vec<PackedOrderLine<'_>> = Vec::new();
+    for (order_line_number, parts) in packed_by_line {
         let Some(orig) = order_lines
             .iter()
             .find(|l| l["line_number"].as_i64() == Some(order_line_number))
@@ -537,57 +550,96 @@ async fn process_intake(
             .copied()
             .unwrap_or_default()
             .reserved;
-        let available = (ordered - reserved).max(Decimal::ZERO);
-        let bounded = packed_qty.min(available).normalize();
+        let mut remaining_avail = (ordered - reserved).max(Decimal::ZERO);
+        let mut bounded = Decimal::ZERO;
+        let mut lots: Vec<(String, Decimal)> = Vec::new();
+        for (lot_code, part_qty) in parts {
+            if remaining_avail <= Decimal::ZERO {
+                break;
+            }
+            let take = part_qty.min(remaining_avail).normalize();
+            if take <= Decimal::ZERO {
+                continue;
+            }
+            remaining_avail -= take;
+            bounded += take;
+            if let Some(code) = lot_code {
+                if let Some((_, existing)) = lots.iter_mut().find(|(c, _)| *c == code) {
+                    *existing = (*existing + take).normalize();
+                } else {
+                    lots.push((code, take));
+                }
+            }
+        }
+        let bounded = bounded.normalize();
         if bounded > Decimal::ZERO {
-            delivery_lines.push(json!({
-                "order_line_number": order_line_number,
-                "quantity": bounded.to_string(),
-            }));
+            packed_lines.push(PackedOrderLine {
+                order_line_number,
+                original: orig,
+                total_quantity: bounded,
+                lots,
+            });
         }
     }
 
-    if delivery_lines.is_empty() {
+    let chunks = chunk_packed_delivery_lines(company_id, &order, &reference, packed_lines);
+    if chunks.is_empty() {
         mark_skipped(tx, tenant, intake_id, "no_open_quantity").await?;
         return Ok(Outcome::Completed);
     }
 
-    let mut input = json!({
-        "company_id": company_id,
-        "order_id": sales_order_id,
-        "packing_list_id": packing_list_id,
-        "packing_number": packing_number,
-        "lines": delivery_lines,
-    });
-    if !ship_to.is_empty() {
-        input["ship_to"] = json!(ship_to);
-    }
-    if !reference.is_empty() {
-        input["reference"] = json!(reference);
+    let multi_chunk = chunks.len() > 1;
+    let mut first_created_id: Option<i64> = None;
+    for (idx, chunk_lines) in chunks.into_iter().enumerate() {
+        let mut input = json!({
+            "company_id": company_id,
+            "order_id": sales_order_id,
+            "packing_list_id": packing_list_id,
+            "packing_number": packing_number,
+            "lines": chunk_lines,
+        });
+        if multi_chunk {
+            input["packing_chunk"] = json!((idx + 1) as i64);
+        }
+        if !ship_to.is_empty() {
+            input["ship_to"] = json!(ship_to);
+        }
+        if !reference.is_empty() {
+            input["reference"] = json!(reference);
+        }
+
+        match jobs
+            .commit(tx, execution, "commerce.sales.delivery.create", &input)
+            .await
+        {
+            Ok(out) => {
+                let created_id = out["result"]["id"]
+                    .as_i64()
+                    .filter(|id| *id > 0)
+                    .ok_or(Error::Internal)?;
+                if first_created_id.is_none() {
+                    first_created_id = Some(created_id);
+                }
+            }
+            Err(AgentError::Backend(Error::Unauthorized | Error::Forbidden)) => {
+                return Ok(Outcome::Cancel("actor_refused"));
+            }
+            Err(AgentError::Backend(Error::Conflict)) => {
+                return Ok(Outcome::Retry("packing_delivery_conflict"));
+            }
+            Err(AgentError::Backend(Error::NotFound)) => {
+                return Ok(Outcome::Cancel("sales_order_not_found"));
+            }
+            Err(AgentError::InvalidInput(_)) => {
+                return Ok(Outcome::Cancel("invalid_delivery_input"));
+            }
+            Err(_) => return Ok(Outcome::Retry("packing_delivery_unavailable")),
+        }
     }
 
-    match jobs
-        .commit(tx, execution, "commerce.sales.delivery.create", &input)
-        .await
-    {
-        Ok(out) => {
-            let created_id = out["result"]["id"]
-                .as_i64()
-                .filter(|id| *id > 0)
-                .ok_or(Error::Internal)?;
-            mark_created(tx, tenant, intake_id, created_id).await?;
-            Ok(Outcome::Completed)
-        }
-        Err(AgentError::Backend(Error::Unauthorized | Error::Forbidden)) => {
-            Ok(Outcome::Cancel("actor_refused"))
-        }
-        Err(AgentError::Backend(Error::Conflict)) => {
-            Ok(Outcome::Retry("packing_delivery_conflict"))
-        }
-        Err(AgentError::Backend(Error::NotFound)) => Ok(Outcome::Cancel("sales_order_not_found")),
-        Err(AgentError::InvalidInput(_)) => Ok(Outcome::Cancel("invalid_delivery_input")),
-        Err(_) => Ok(Outcome::Retry("packing_delivery_unavailable")),
-    }
+    let created_id = first_created_id.ok_or(Error::Internal)?;
+    mark_created(tx, tenant, intake_id, created_id).await?;
+    Ok(Outcome::Completed)
 }
 
 async fn mark_created(
@@ -669,6 +721,23 @@ fn opt_pos_i64(value: Option<&Value>) -> Result<Option<i64>> {
 fn req_pos_i32(value: Option<&Value>) -> Result<i32> {
     let raw = req_pos_i64(value)?;
     i32::try_from(raw).map_err(|_| Error::Invalid)
+}
+
+fn opt_lot_code(value: Option<&Value>) -> Result<Option<String>> {
+    let Some(value) = value else {
+        return Ok(None);
+    };
+    if value.is_null() {
+        return Ok(None);
+    }
+    let raw = value.as_str().ok_or(Error::Invalid)?.trim();
+    if raw.is_empty() {
+        return Ok(None);
+    }
+    if raw.chars().count() > 255 || raw.chars().any(char::is_control) {
+        return Err(Error::Invalid);
+    }
+    Ok(Some(raw.to_owned()))
 }
 
 fn opt_str(value: Option<&Value>, max_chars: usize) -> Result<Option<String>> {

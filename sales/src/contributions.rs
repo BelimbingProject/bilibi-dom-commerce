@@ -67,6 +67,7 @@ inventory::submit! {
             ("commerce-sales-008-invoice-failure", include_str!("../migrations/008-invoice-failure.sql")),
             ("commerce-sales-009-external-source", include_str!("../migrations/009-external-source.sql")),
             ("commerce-sales-010-retail-counter", include_str!("../migrations/010-retail-counter.sql")),
+            ("commerce-sales-011-draft-delivery-lots", include_str!("../migrations/011-draft-delivery-lots.sql")),
         ],
         services: &[
             Service {
@@ -281,6 +282,7 @@ inventory::submit! {
                 ("grid", "base.grid.view.save"),
                 ("grid", "base.grid.view.delete"),
                 ("create_delivery", "commerce.sales.delivery.create"),
+                ("save_delivery_lot", "commerce.sales.delivery.update"),
                 ("delivery_transition", "commerce.sales.delivery.transition"),
                 ("confirm_action", "commerce.sales.delivery.transition"),
                 ("create_return", "commerce.sales.return.create"),
