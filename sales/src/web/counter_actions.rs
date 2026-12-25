@@ -36,21 +36,8 @@ impl DocState {
                 let form = posted(v);
                 if let Some(co) = form.get("company_id").and_then(|s| s.parse::<i64>().ok()) {
                     if co > 0 {
-                        if self.counter.company_id != Some(co) {
-                            self.counter.last_sale = None;
-                            self.counter.customer = None;
-                            self.counter.customer_kind.clear();
-                            self.counter.customer_code.clear();
-                            self.counter.customer_name.clear();
-                            self.counter.customer_search.clear();
-                            self.counter.customer_open = false;
-                            self.counter.reference.clear();
-                        }
                         self.company_touched = true;
                         self.list.filters.insert("company".into(), co.to_string());
-                        self.counter.basket.clear();
-                        self.counter.reset_payment_fields();
-                        self.counter.tax_loaded_company = None;
                     }
                 }
                 Ok(true)
@@ -291,7 +278,6 @@ impl DocState {
                 let mut l = json!({
                     "product_id": item.product_id,
                     "quantity": item.quantity_input.trim(),
-                    "price_includes_tax": self.counter.prices_include_tax,
                 });
                 if item.price_overridden {
                     l["unit_price"] = json!(item.price_input.trim().replace(',', ""));

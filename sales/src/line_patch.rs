@@ -19,7 +19,6 @@ const LINE_FIELDS: &[&str] = &[
     "quantity",
     "unit",
     "unit_price",
-    "price_includes_tax",
     "tax_code",
     "tax_rate",
 ];
@@ -62,9 +61,6 @@ pub(crate) fn copy_existing_line(line: &Value) -> Value {
     });
     if let Some(pid) = line["product_id"].as_i64().filter(|id| *id > 0) {
         out["product_id"] = json!(pid);
-    }
-    if let Some(incl) = line.get("price_includes_tax").and_then(Value::as_bool) {
-        out["price_includes_tax"] = json!(incl);
     }
     out
 }
@@ -115,9 +111,6 @@ fn merge_line(existing: &Value, patch: &Value, catalog_mounted: bool) -> Result<
     }
     if let Some(val) = patch.get("tax_code") {
         out["tax_code"] = val.clone();
-    }
-    if let Some(val) = patch.get("price_includes_tax") {
-        out["price_includes_tax"] = val.clone();
     }
 
     let patch_has_code = patch.get("tax_code").is_some();
@@ -709,10 +702,6 @@ fn schema(kind: &str) -> Value {
                             "maxLength": 30,
                             "nullable": true,
                             "description": "Unit price with up to 4 decimals, finer than the currency when needed (12.50 per 1000 is \"0.0125\"); it is kept as entered and only line amounts round. Omit on 'update' to keep the existing unit_price; pass null on a product line to re-resolve from customer price tiers or Core product prices."
-                        },
-                        "price_includes_tax": {
-                            "type": "boolean",
-                            "description": "Whether unit_price on this line includes tax."
                         },
                         "tax_code": {
                             "type": "string",

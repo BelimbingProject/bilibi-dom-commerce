@@ -83,6 +83,17 @@ pub(crate) async fn load_source_quotation(
             ));
         }
     }
+    if let Some(raw) = v.get("prices_include_tax").filter(|x| !x.is_null()) {
+        let given = raw.as_bool().ok_or_else(|| {
+            bilibi_agent_api::invalid("prices_include_tax", "Choose true or false.")
+        })?;
+        if given != quote.facts["prices_include_tax"].as_bool().unwrap_or(false) {
+            return Err(bilibi_agent_api::invalid(
+                "prices_include_tax",
+                "This differs from the quotation. Clear it to use the quotation's value.",
+            ));
+        }
+    }
     Ok(Some((id, quote)))
 }
 

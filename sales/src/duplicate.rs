@@ -219,9 +219,6 @@ async fn prepare_source_lines(
                 }
             }
         }
-        if let Some(incl) = line.get("price_includes_tax").and_then(Value::as_bool) {
-            copy["price_includes_tax"] = json!(incl);
-        }
         out.push(copy);
     }
     Ok(out)

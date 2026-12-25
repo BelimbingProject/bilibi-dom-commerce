@@ -182,9 +182,6 @@ async fn enrich_counter_input(
             if !line.is_object() {
                 continue;
             }
-            if line.get("price_includes_tax").is_none() {
-                line["price_includes_tax"] = json!(doc_inclusive);
-            }
             let code_blank = prepare::text(line, "tax_code").is_empty();
             let rate_blank = prepare::text(line, "tax_rate").is_empty();
             if code_blank && rate_blank {

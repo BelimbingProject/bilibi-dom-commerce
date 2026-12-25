@@ -161,6 +161,20 @@ impl CounterState {
         self.payment_open = false;
     }
 
+    fn reset_for_company_change(&mut self) {
+        self.basket.clear();
+        self.reset_payment_fields();
+        self.customer = None;
+        self.customer_kind.clear();
+        self.customer_code.clear();
+        self.customer_name.clear();
+        self.customer_search.clear();
+        self.customer_open = false;
+        self.reference.clear();
+        self.last_sale = None;
+        self.recalculate();
+    }
+
     fn pricing_customer(&self) -> Option<(String, i64)> {
         self.customer
             .as_deref()
@@ -262,7 +276,11 @@ impl DocState {
             .filter(|id| *id > 0)
             .or_else(|| self.writing_company(scope))
             .or_else(|| self.companies.first().map(|c| c.id).filter(|id| *id > 0));
+        let previous = self.counter.company_id;
         self.counter.company_id = company;
+        if previous.is_some() && previous != company {
+            self.counter.reset_for_company_change();
+        }
         let Some(co) = company else {
             self.counter.shelf.clear();
             return Ok(());

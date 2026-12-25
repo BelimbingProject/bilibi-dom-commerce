@@ -606,12 +606,43 @@ async fn main() -> Result<()> {
         json!({"company_id": COMPANY, "id": q_auto_id, "revision": 2, "status": "accepted"}),
     )
     .await?;
+    let other_pricing = write_err(
+        db,
+        &plans,
+        &manager,
+        "commerce.sales.order.create",
+        json!({"company_id": COMPANY, "quotation_id": q_auto_id, "prices_include_tax": true}),
+    )
+    .await
+    .expect_err("pricing that differs from the quotation must be refused");
+    check(
+        extract_field_error(&other_pricing, "prices_include_tax").is_some(),
+        "order.create refuses prices_include_tax that differs from the quotation",
+    )?;
+    let line_pricing = write_err(
+        db,
+        &plans,
+        &manager,
+        "commerce.sales.order.create",
+        json!({
+            "company_id": COMPANY,
+            "customer_kind": "company",
+            "customer_code": "company_002",
+            "currency_code": "MYR",
+            "lines": [{"description": "Line pricing", "quantity": "1", "unit": "pcs", "unit_price": "10.00", "price_includes_tax": true}]
+        }),
+    )
+    .await;
+    check(
+        line_pricing.is_err(),
+        "a line cannot override the document's prices_include_tax",
+    )?;
     let so = write(
         db,
         &plans,
         &manager,
         "commerce.sales.order.create",
-        json!({"company_id": COMPANY, "quotation_id": q_auto_id}),
+        json!({"company_id": COMPANY, "quotation_id": q_auto_id, "prices_include_tax": false}),
     )
     .await?;
     let so_id = so["id"].as_i64().ok_or(Error::Invalid)?;
@@ -1279,6 +1310,81 @@ async fn main() -> Result<()> {
             && counter_facts["lines"][1]["tax_total"] == "6.00"
             && counter_facts["total"] == "206.00",
         "a counter sale line with tax_code null is 0% while an omitted one takes the 6% default",
+    )?;
+
+    // The New sales order form sends every blank tax code as null; posting it
+    // as a counter sale still takes the product default.
+    let empty = HashMap::new();
+    let mut order_state = pages
+        .0
+        .mount(PageRequest {
+            db,
+            operation: "orders",
+            scope: Some(&manager),
+            path: &empty,
+            query: &empty,
+            body: &[],
+            framed: false,
+        })
+        .await?
+        .ok_or(Error::Internal)?;
+    let _ = order_state
+        .update(LiveRequest {
+            db,
+            scope: &manager,
+            credential: &credential,
+            input: LiveInput::Params(&empty),
+        })
+        .await?;
+    let _ = order_state
+        .update(LiveRequest {
+            db,
+            scope: &manager,
+            credential: &credential,
+            input: LiveInput::Event(&json!({"type": "new"})),
+        })
+        .await?;
+    let posted = json!({
+        "type": "create_order",
+        "intent": "post_counter_sale",
+        "form[company_id]": COMPANY.to_string(),
+        "form[currency_code]": "MYR",
+        "form[reference]": "FORM-COUNTER-TAX",
+        "form[line_0_product]": format!("product:{taxed_product_id}"),
+        "form[line_0_description]": "Form counter bun",
+        "form[line_0_quantity]": "1",
+        "form[line_0_unit]": "piece",
+        "form[line_0_unit_price]": "100.00",
+        "form[line_0_tax_code]": "",
+    });
+    page_write::during(
+        page_write::Event {
+            service: "commerce/sales.pages",
+            name: "create_order".into(),
+            permit: contracts.permit("commerce/sales.pages", "create_order"),
+        },
+        order_state.update(LiveRequest {
+            db,
+            scope: &manager,
+            credential: &credential,
+            input: LiveInput::Event(&posted),
+        }),
+    )
+    .await?;
+    let form_facts: Value = {
+        let client = db.get().await?;
+        client
+            .query_one(
+                "SELECT facts FROM commerce_sales_documents WHERE tenant_id=$1 AND company_id=$2 AND kind='order' AND facts->>'reference'='FORM-COUNTER-TAX'",
+                &[&TENANT, &COMPANY],
+            )
+            .await?
+            .get(0)
+    };
+    db.release();
+    check(
+        form_facts["lines"][0]["tax_code"] == "SST6" && form_facts["lines"][0]["tax_total"] == "6.00",
+        "posting the New sales order form as a counter sale applies the default tax code to a blank line",
     )?;
 
     // Also prove empty active catalog (`Ok(Some([]))`) still accepts NONE/blank 0%

@@ -222,11 +222,7 @@ pub(crate) async fn resolve_lines(
         let preserve = preserved.take(i, raw_code.as_deref(), supplied_rate);
         let (tax_code, rate) =
             crate::tax::resolve_line(raw_code, supplied_rate, catalog.as_deref(), preserve)?;
-        let incl = source
-            .get("price_includes_tax")
-            .and_then(Value::as_bool)
-            .unwrap_or(default_inclusive);
-        let (net, tax) = line::amounts(curr.places(), quantity, price, rate, incl)?;
+        let (net, tax) = line::amounts(curr.places(), quantity, price, rate, default_inclusive)?;
         subtotal += net;
         tax_total += tax;
         lines.push(json!({
@@ -237,7 +233,7 @@ pub(crate) async fn resolve_lines(
             "unit": required(&source, "unit", 80)?,
             "quantity": quantity.to_string(),
             "unit_price": price.to_string(),
-            "price_includes_tax": incl,
+            "price_includes_tax": default_inclusive,
             "tax_code": tax_code,
             "tax_rate": rate.to_string(),
             "subtotal": net.to_string(),
@@ -540,11 +536,7 @@ pub(crate) async fn prepare(
                 if default_inclusive != was_inclusive {
                     let input: Vec<Value> = existing
                         .iter()
-                        .map(|line| {
-                            let mut copy = crate::line_patch::copy_existing_line(line);
-                            copy["price_includes_tax"] = json!(default_inclusive);
-                            copy
-                        })
+                        .map(crate::line_patch::copy_existing_line)
                         .collect();
                     let tax_ctx = crate::tax::TaxContext {
                         ports,
