@@ -179,7 +179,12 @@ impl DocState {
                 self.form.clear();
                 if self.id.is_none() {
                     if let Some(id) = out["id"].as_i64().or_else(|| out["result"]["id"].as_i64()) {
-                        self.redirect = Some(format!("{}/{id}", path_for_kind(self.kind)));
+                        let suffix = if key == "commerce.sales.counter_sale.post" {
+                            "?just_posted=1"
+                        } else {
+                            ""
+                        };
+                        self.redirect = Some(format!("{}/{id}{suffix}", path_for_kind(self.kind)));
                     }
                 }
                 Ok(true)
@@ -222,6 +227,12 @@ impl DocState {
         v: &Value,
     ) -> Result<()> {
         let event = text(v, "type");
+        if self
+            .handle_counter_event(db, scope, credential, event, v)
+            .await?
+        {
+            return Ok(());
+        }
         if self
             .handle_email_event(db, scope, credential, event, v)
             .await?
@@ -424,30 +435,8 @@ impl DocState {
                     _ if counter_sale => "commerce.sales.counter_sale.post",
                     _ => "commerce.sales.order.create",
                 };
-                if counter_sale {
-                    let input = self.input(scope);
-                    let call = Call {
-                        scope,
-                        credential,
-                        service: PAGES,
-                        event,
-                        contract: key,
-                    };
-                    match self.contracts.preview(db, &call, input.clone()).await {
-                        Ok(review) if review["valid"] == true => {
-                            self.pending = Some((event.into(), key.into(), input));
-                        }
-                        Ok(review) => {
-                            self.flash = Some((StatusKind::Error, review_refusal(&review)));
-                        }
-                        Err(e) => {
-                            self.flash = Some((StatusKind::Error, contract_error_message(&e)));
-                        }
-                    }
-                } else {
-                    self.submit(db, scope, credential, event, key, self.input(scope))
-                        .await?;
-                }
+                self.submit(db, scope, credential, event, key, self.input(scope))
+                    .await?;
             }
             "save_quotation_field" | "save_order_field" => {
                 self.save_inline_header(db, scope, credential, v).await?;
@@ -488,6 +477,35 @@ impl DocState {
             }
             "save_grid_lines" => {
                 self.save_grid_lines(db, scope, credential, v).await?;
+            }
+            "undo_counter_sale" => {
+                if let Some(record) = self.record.clone().filter(|r| {
+                    r.company_id > 0 && super::counter_view::can_undo_counter_order(self, r)
+                }) {
+                    let call = Call {
+                        scope,
+                        credential,
+                        service: PAGES,
+                        event: "undo_counter_sale",
+                        contract: crate::counter_undo::OPERATION_KEY,
+                    };
+                    let input = json!({
+                        "company_id": record.company_id,
+                        "id": record.id,
+                    });
+                    match self.contracts.submit(db, &call, input).await {
+                        Ok(_) => {
+                            self.just_posted_counter = false;
+                            self.flash = Some((
+                                StatusKind::Success,
+                                format!("Sale #{} undone.", record.code),
+                            ));
+                        }
+                        Err(e) => {
+                            self.flash = Some((StatusKind::Error, contract_error_message(&e)));
+                        }
+                    }
+                }
             }
             "create_invoice" => {
                 if let Some(record) = self.record.clone().filter(|record| record.company_id > 0) {
@@ -556,7 +574,6 @@ impl DocState {
             "confirm_action" => {
                 if let Some((_event, key, input)) = self.pending.take() {
                     let key = match key.as_str() {
-                        "commerce.sales.counter_sale.post" => "commerce.sales.counter_sale.post",
                         "commerce.sales.quotation.transition" => {
                             "commerce.sales.quotation.transition"
                         }
@@ -574,21 +591,8 @@ impl DocState {
                         contract: key,
                     };
                     match self.contracts.commit(db, &call, input).await {
-                        Ok(out) => {
-                            if key == "commerce.sales.counter_sale.post" {
-                                self.flash =
-                                    Some((StatusKind::Success, "Counter sale posted.".into()));
-                                self.editing = false;
-                                if let Some(id) = out["id"].as_i64().or_else(|| {
-                                    out.pointer("/results/0/result/result/id")
-                                        .and_then(Value::as_i64)
-                                }) {
-                                    self.redirect =
-                                        Some(format!("{}/{id}", path_for_kind(self.kind)));
-                                }
-                            } else {
-                                self.flash = Some((StatusKind::Success, "Status updated.".into()));
-                            }
+                        Ok(_) => {
+                            self.flash = Some((StatusKind::Success, "Status updated.".into()));
                         }
                         Err(e) => {
                             self.flash = Some((StatusKind::Error, contract_error_message(&e)))

@@ -516,11 +516,16 @@ pub(super) fn render_detail_facts(state: &DocState, record: &Record) -> Result<H
         })?
     };
 
+    let status_text = if record.undone_return_id.is_some() {
+        "Undone".to_owned()
+    } else {
+        title_case(&record.status)
+    };
     let mut facts = vec![
         Fact {
             title: "Status",
             id: "status",
-            value: Html::text(&title_case(&record.status)),
+            value: Html::text(&status_text),
         },
         Fact {
             title: "Number",
@@ -626,6 +631,10 @@ pub(super) fn render_detail_facts(state: &DocState, record: &Record) -> Result<H
             value: Html::text(&format_money(text(&record.facts, "total"))),
         });
     }
+    facts.extend(super::counter_view::order_detail_facts(
+        record,
+        state.framed,
+    )?);
     render(&Facts {
         id: "record-facts",
         items: facts,
@@ -706,6 +715,7 @@ pub(super) fn render_invoice_header_action(state: &DocState, record: &Record) ->
     if state.manage
         && state.invoice_allowed
         && !state.invoice_draft
+        && record.undone_return_id.is_none()
         && matches!(state.kind, "quotation" | "order")
         && !matches!(
             record.status.as_str(),
@@ -742,6 +752,16 @@ pub(super) fn render_pdf_header_action(state: &DocState, record: &Record) -> Res
                 id: "delivery-print",
                 href: &href,
                 body: Html::text("Download PDF"),
+                ..Button::default()
+            })
+        }
+        "order" if record.facts.get("counter_sale") == Some(&serde_json::Value::Bool(true)) => {
+            let href = format!("/commerce/sales-orders/{}/receipt.pdf", record.id);
+            render(&Button {
+                id: "counter-receipt-print",
+                href: &href,
+                variant: ButtonVariant::Primary,
+                body: Html::text("Receipt"),
                 ..Button::default()
             })
         }

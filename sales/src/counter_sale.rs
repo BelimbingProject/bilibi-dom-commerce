@@ -1,49 +1,63 @@
-//! Counter sale: one day's sales by item, posted in one go.
+//! Counter sale: walk-in or named buyer, tax-inclusive or tax-exclusive lines,
+//! optional cash/card/QR tenders with cash change, posted and delivered in one go.
 //!
 //! A counter sale is not a second ledger. It drives the existing document
 //! path inside one transaction: create and confirm a sales order, then create
-//! and deliver its delivery order. Stock issue (Factory) and the customer
-//! invoice (Finance) follow from the events those documents already record.
+//! and deliver its delivery order. Stock issue (Factory) and invoice creation
+//! and tender settlement (Finance) follow from the events recorded on commit.
 use crate::{
-    operations::{commit_write, preview_write, schema},
-    prepare, records, CONFIRM, MANAGE, MODULE,
+    counter_settings, counter_tenders,
+    operations::{commit_write, preview_on_tx, preview_write, schema, services},
+    prepare, product_rules, records, CONFIRM, MANAGE, MODULE,
 };
 use bilibi_agent_api::{
-    Channels, CreatedRecord, Handler, Operation, OperationClient, OperationFuture, WriteHandler,
+    Channels, CreatedRecord, Handler, Operation, OperationClient, OperationFuture, Result,
+    WriteHandler,
 };
 use bilibi_database::MutationTransaction;
+use bilibi_events::NewEvent;
+use bilibi_party_ids::OrganisationId;
 use bilibi_tenancy::Scope;
+use rust_decimal::Decimal;
 use serde_json::{json, Value};
+use std::{collections::HashMap, str::FromStr};
 
-const ORDER_POSTED: &str = "order.create";
+pub(crate) const COUNTER_SALE_POSTED: &str = "commerce/sales.counter_sale_posted";
+
+const COUNTER_CREATED: &str = "counter.create";
 const ORDER_CONFIRMED: &str = "order.transition";
 const DELIVERY_CREATED: &str = "delivery.create";
 const DELIVERY_DELIVERED: &str = "delivery.transition";
 
 fn counter_schema() -> Value {
-    let mut schema = schema(ORDER_POSTED);
+    let mut schema = schema("order.create");
     if let Some(properties) = schema["properties"].as_object_mut() {
         // A counter sale always starts a new order; it cannot copy a quotation.
         properties.remove("quotation_id");
         properties.remove("quotation_number");
+        properties.insert(
+            "prices_include_tax".into(),
+            json!({
+                "type": "boolean",
+                "description": "Whether unit prices on this counter sale include tax."
+            }),
+        );
+        properties.insert("tenders".into(), counter_tenders::schema());
     }
-    schema["required"] = json!([
-        "company_id",
-        "customer_kind",
-        "customer_code",
-        "currency_code",
-        "lines"
-    ]);
+    schema["required"] = json!(["company_id", "lines"]);
     schema
 }
 
 fn output() -> Value {
     json!({
         "type": "object",
-        "required": ["id", "number", "order", "delivery"],
+        "required": ["id", "number", "order", "delivery", "receipt_url"],
         "properties": {
             "id": {"type": "integer", "description": "The confirmed sales order ID."},
             "number": {"type": "string", "description": "The sales order number."},
+            "receipt_url": {"type": "string", "description": "The 80 mm counter receipt PDF download path."},
+            "change_due": {"type": "string", "nullable": true, "description": "Cash change due to the buyer when cash tendered exceeds applied cash."},
+            "tenders": {"type": "array", "description": "Resolved payment tenders recorded on the counter sale."},
             "order": {"type": "object", "description": "The confirmed sales order."},
             "delivery": {
                 "type": "object",
@@ -58,34 +72,140 @@ fn output() -> Value {
     })
 }
 
-fn id_of(v: &Value) -> bilibi_agent_api::Result<i64> {
+fn id_of(v: &Value) -> Result<i64> {
     v.get("id")
         .and_then(Value::as_i64)
         .ok_or_else(|| bilibi_database::Error::Internal.into())
 }
 
-fn revision_of(v: &Value) -> bilibi_agent_api::Result<i64> {
+fn revision_of(v: &Value) -> Result<i64> {
     v.get("record")
         .and_then(|r| r.get("revision"))
         .and_then(Value::as_i64)
         .ok_or_else(|| bilibi_database::Error::Internal.into())
 }
 
-/// The input with its reference: the one given, else the day it is priced on.
-async fn with_reference(
-    c: &dyn bilibi_tenancy::ProofClient,
-    s: &Scope,
+async fn resolve_default_currency(
+    c: &dyn OperationClient,
+    scope: &Scope,
+    company: i64,
+    tx: Option<&MutationTransaction<'_>>,
+) -> Result<String> {
+    let svc = services()?;
+    let org = OrganisationId::new(company).ok();
+    let base = if let Some(tx) = tx {
+        match svc.currencies.base(tx.sql(), scope, org).await? {
+            Some(curr) => Some(curr.code),
+            None => svc
+                .currencies
+                .base(tx.sql(), scope, None)
+                .await?
+                .map(|c| c.code),
+        }
+    } else if let Some(sql) = c.transaction() {
+        match svc.currencies.base(sql, scope, org).await? {
+            Some(curr) => Some(curr.code),
+            None => svc.currencies.base(sql, scope, None).await?.map(|c| c.code),
+        }
+    } else {
+        let sql = c.sql_client().await?;
+        match svc.currencies.base(sql, scope, org).await? {
+            Some(curr) => Some(curr.code),
+            None => svc.currencies.base(sql, scope, None).await?.map(|c| c.code),
+        }
+    };
+    base.ok_or_else(|| {
+        bilibi_agent_api::invalid(
+            "currency_code",
+            "Choose a currency, or set a base currency on Currencies.",
+        )
+    })
+}
+
+/// Fill counter defaults (reference, currency, `prices_include_tax`, per-product
+/// and company default tax codes, and standalone 0% rate fallback) onto a copy
+/// of `v` so preview and commit run the same preparation contract.
+async fn enrich_counter_input(
+    c: &dyn OperationClient,
+    scope: &Scope,
     company: i64,
     v: &Value,
-) -> bilibi_database::Result<Value> {
+    tx: Option<&MutationTransaction<'_>>,
+) -> Result<Value> {
     let mut input = v.clone();
-    if prepare::text(v, "reference").is_empty() {
-        let day = match prepare::text(v, "price_on") {
-            "" => prepare::today(c, s, company).await?,
+    if let Some(object) = input.as_object_mut() {
+        object.remove("_resolved_tenders");
+    }
+    if prepare::text(&input, "reference").is_empty() {
+        let day = match prepare::text(&input, "price_on") {
+            "" => prepare::today(c, scope, company).await?,
             day => day.to_owned(),
         };
         input["reference"] = json!(format!("Counter sale {day}"));
     }
+
+    let has_kind = !prepare::text(&input, "customer_kind").is_empty();
+    let has_code = !prepare::text(&input, "customer_code").is_empty();
+    if has_kind != has_code {
+        return Err(bilibi_agent_api::invalid(
+            if has_kind {
+                "customer_code"
+            } else {
+                "customer_kind"
+            },
+            "Provide both customer_kind and customer_code, or omit both to use the walk-in customer.",
+        ));
+    }
+
+    if prepare::text(&input, "currency_code").is_empty() {
+        let code = resolve_default_currency(c, scope, company, tx).await?;
+        input["currency_code"] = json!(code);
+    }
+
+    let doc_inclusive = match input.get("prices_include_tax").and_then(Value::as_bool) {
+        Some(flag) => flag,
+        None => counter_settings::prices_include_tax(c, scope, company).await?,
+    };
+    input["prices_include_tax"] = json!(doc_inclusive);
+
+    let svc = services()?;
+    let catalog_mounted = svc.ports.tax_codes_available();
+    let rules = product_rules::list_product_rules(c, scope.tenant(), company).await?;
+    let rule_tax: HashMap<i64, String> = rules
+        .into_iter()
+        .filter_map(|r| Some((r.product_id, r.default_tax_code?)))
+        .collect();
+    let company_tax = counter_settings::default_tax_code(c, scope, company).await?;
+
+    if let Some(lines) = input.get_mut("lines").and_then(Value::as_array_mut) {
+        for line in lines {
+            if !line.is_object() {
+                continue;
+            }
+            let code_blank = prepare::text(line, "tax_code").is_empty();
+            let rate_blank = prepare::text(line, "tax_rate").is_empty();
+            if code_blank && rate_blank {
+                let product_default = if line.get("tax_code").is_none() {
+                    line.get("product_id")
+                        .and_then(Value::as_i64)
+                        .and_then(|pid| rule_tax.get(&pid).cloned())
+                        .or_else(|| company_tax.clone())
+                } else {
+                    None
+                };
+                if let Some(code) = product_default {
+                    if catalog_mounted {
+                        line["tax_code"] = json!(code);
+                    } else {
+                        line["tax_rate"] = json!("0");
+                    }
+                } else if !catalog_mounted {
+                    line["tax_rate"] = json!("0");
+                }
+            }
+        }
+    }
+
     Ok(input)
 }
 
@@ -121,11 +241,30 @@ impl WriteHandler for CounterSale {
                     "Add at least one line before posting a counter sale.",
                 ));
             }
-            let input = with_reference(c, s, company, v).await?;
-            let mut review = preview_write(ORDER_POSTED, c, s, &input).await?;
+            let input = enrich_counter_input(c, s, company, v, None).await?;
+            let mut review = preview_write(COUNTER_CREATED, c, s, &input).await?;
+            let currency_code = prepare::text(&review["facts"], "currency_code");
+            let total = Decimal::from_str(prepare::text(&review["facts"], "total"))
+                .map_err(|_| bilibi_database::Error::Internal)?;
+            let svc = services()?;
+            let curr = if let Some(sql) = c.transaction() {
+                prepare::currency(sql, s, currency_code, &svc.currencies).await?
+            } else {
+                let sql = c.sql_client().await?;
+                svc.currencies
+                    .get(sql, s, currency_code)
+                    .await?
+                    .ok_or_else(|| {
+                        bilibi_agent_api::invalid("currency_code", "Choose a known currency.")
+                    })?
+            };
+            let resolved_tenders = counter_tenders::resolve(v, total, &curr.code, curr.places())?;
             review["counter_sale"] = json!({
-                "posts": "The order is confirmed and fully delivered in one step, so stock is issued and the customer invoice is prepared by the existing paths.",
-                "delivery": "Every line is delivered in full."
+                "posts": "The order is confirmed and delivered in one step.",
+                "delivery": "Every line is delivered in full.",
+                "prices_include_tax": input["prices_include_tax"],
+                "tenders": resolved_tenders.as_ref().map(|t| &t.items),
+                "change_due": resolved_tenders.as_ref().map(|t| t.change_due.to_string()),
             });
             Ok(review.into())
         })
@@ -138,13 +277,47 @@ impl WriteHandler for CounterSale {
     ) -> OperationFuture<'a> {
         Box::pin(async move {
             let company = prepare::integer(v, "company_id")?;
-            // Fail early with the same words the order confirmation uses.
+            // Fail early with the same words order confirmation uses.
             crate::authorize(tx.sql(), s, company, MANAGE).await?;
             crate::authorize(tx.sql(), s, company, CONFIRM).await?;
             crate::external::refuse_fields(v, "a counter sale")?;
+            if v.get("lines")
+                .and_then(Value::as_array)
+                .is_none_or(Vec::is_empty)
+            {
+                return Err(bilibi_agent_api::invalid(
+                    "lines",
+                    "Add at least one line before posting a counter sale.",
+                ));
+            }
 
-            let input = with_reference(tx.sql(), s, company, v).await?;
-            let order = commit_write(ORDER_POSTED, tx, s, &input).await?;
+            let mut input = enrich_counter_input(tx.sql(), s, company, v, Some(tx)).await?;
+            if prepare::text(&input, "customer_code").is_empty() {
+                let walk_in = counter_settings::resolve_or_create_walk_in(tx, s, company).await?;
+                input["customer_kind"] = json!(walk_in.kind);
+                input["customer_code"] = json!(walk_in.code);
+            }
+
+            // Preview on the open transaction to compute exact rounded order total
+            // and validate tenders before writing the draft order.
+            let preview_doc = preview_on_tx(COUNTER_CREATED, tx, s, &input).await?;
+            let currency_code = prepare::text(&preview_doc["facts"], "currency_code").to_owned();
+            let total = Decimal::from_str(prepare::text(&preview_doc["facts"], "total"))
+                .map_err(|_| bilibi_database::Error::Internal)?;
+            let svc = services()?;
+            let curr = prepare::currency(tx.sql(), s, &currency_code, &svc.currencies).await?;
+            let resolved_tenders = counter_tenders::resolve(v, total, &curr.code, curr.places())?;
+            if let Some(ref t) = resolved_tenders {
+                input["_resolved_tenders"] = json!({
+                    "items": t.items,
+                    "tendered_total": t.tendered_total.to_string(),
+                    "paid_total": t.paid_total.to_string(),
+                    "change_due": t.change_due.to_string(),
+                    "summary": t.summary,
+                });
+            }
+
+            let order = commit_write(COUNTER_CREATED, tx, s, &input).await?;
             let order_id = id_of(&order)?;
             let order_number = order
                 .get("number")
@@ -195,10 +368,48 @@ impl WriteHandler for CounterSale {
             )
             .await?;
 
+            let confirmed_record = confirmed.get("record").cloned().unwrap_or(Value::Null);
+            let facts = &confirmed_record["facts"];
+            let tenders_val = facts.get("tenders").cloned().unwrap_or_else(|| json!([]));
+            let change_due_val = facts.get("change_due").cloned().unwrap_or(Value::Null);
+
+            svc.events
+                .record(
+                    tx,
+                    NewEvent {
+                        name: COUNTER_SALE_POSTED,
+                        subject: &format!("order:{order_id}"),
+                        key: &format!("counter_sale:{order_id}"),
+                        payload: json!({
+                            "company_id": company,
+                            "order_id": order_id,
+                            "order_number": order_number,
+                            "delivery_id": delivery_id,
+                            "delivery_number": delivery_number,
+                            "customer_kind": facts["customer_kind"],
+                            "customer_id": facts["customer_id"],
+                            "customer_code": facts["customer_code"],
+                            "currency_code": facts["currency_code"],
+                            "prices_include_tax": facts["prices_include_tax"],
+                            "subtotal": facts["subtotal"],
+                            "tax_total": facts["tax_total"],
+                            "total": facts["total"],
+                            "tenders": tenders_val,
+                            "paid_total": facts.get("paid_total").cloned().unwrap_or(Value::Null),
+                            "change_due": change_due_val,
+                        }),
+                    },
+                )
+                .await?;
+
+            let receipt_url = format!("/commerce/sales-orders/{order_id}/receipt.pdf");
             Ok(json!({
                 "id": order_id,
                 "number": order_number,
-                "order": confirmed.get("record").cloned().unwrap_or(Value::Null),
+                "receipt_url": receipt_url,
+                "tenders": tenders_val,
+                "change_due": change_due_val,
+                "order": confirmed_record,
                 "delivery": {
                     "id": delivery_id,
                     "number": delivery_number,
@@ -213,9 +424,23 @@ impl WriteHandler for CounterSale {
 pub(crate) const OPERATION: Operation = Operation {
     key: "commerce.sales.counter_sale.post",
     title: "Post a counter sale",
-    summary: "Record a day's counter sales by item: makes the order, delivers it and prepares the invoice.",
+    summary: "Record a counter sale with optional walk-in default, tax-inclusive shelf prices, cash/card/QR tenders and an 80 mm receipt.",
     keywords: &[
-        "sales", "commerce", "counter", "till", "daily", "walk-in", "retail", "pos", "post",
+        "sales",
+        "commerce",
+        "counter",
+        "till",
+        "daily",
+        "walk-in",
+        "retail",
+        "pos",
+        "post",
+        "cash",
+        "card",
+        "qr",
+        "receipt",
+        "ring up a sale",
+        "sell over the counter",
     ],
     capability: MANAGE,
     input: counter_schema,

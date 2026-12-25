@@ -53,6 +53,44 @@ pub(crate) async fn quantities(
         .collect()
 }
 
+pub(crate) async fn reserved_amounts(
+    c: &dyn OperationClient,
+    s: &Scope,
+    co: i64,
+    order: i64,
+) -> Result<BTreeMap<i64, (Decimal, Decimal)>> {
+    let rows = c
+        .query(
+            "SELECT (line->>'order_line_number')::bigint, \
+                    COALESCE(sum((line->>'subtotal')::numeric), 0)::text, \
+                    COALESCE(sum((line->>'tax_total')::numeric), 0)::text \
+             FROM commerce_sales_documents \
+             CROSS JOIN LATERAL jsonb_array_elements(facts->'lines') line \
+             WHERE tenant_id=$1 AND company_id=$2 AND kind='return' AND (facts->>'order_id')::bigint=$3 AND status<>'cancelled' \
+             GROUP BY 1",
+            &[&s.tenant(), &co, &order],
+        )
+        .await?;
+    rows.iter()
+        .map(|r| {
+            let sub = Decimal::from_str(
+                &r.try_get::<_, String>(1)
+                    .map_err(bilibi_database::Error::from)?,
+            )
+            .map_err(|_| bilibi_database::Error::Internal)?;
+            let tax = Decimal::from_str(
+                &r.try_get::<_, String>(2)
+                    .map_err(bilibi_database::Error::from)?,
+            )
+            .map_err(|_| bilibi_database::Error::Internal)?;
+            Ok((
+                r.try_get(0).map_err(bilibi_database::Error::from)?,
+                (sub, tax),
+            ))
+        })
+        .collect()
+}
+
 pub(crate) async fn progress(
     c: &dyn OperationClient,
     s: &Scope,
@@ -155,6 +193,7 @@ pub(crate) async fn prepare(
     }
     let delivered = crate::delivery::quantities(c, s, p.company, order_id).await?;
     let returned = quantities(c, s, p.company, order_id).await?;
+    let taken_amounts = reserved_amounts(c, s, p.company, order_id).await?;
     let source = order.facts["lines"]
         .as_array()
         .ok_or(bilibi_database::Error::Internal)?;
@@ -230,13 +269,36 @@ pub(crate) async fn prepare(
             .map_err(|_| bilibi_database::Error::Internal)?;
         let rate = Decimal::from_str(text(original, "tax_rate"))
             .map_err(|_| bilibi_database::Error::Internal)?;
-        let net = money(
-            quantity.checked_mul(unit_price).ok_or_else(|| {
-                bilibi_agent_api::invalid("lines", "The line amount is too large.")
-            })?,
-            places,
-        );
-        let tax = money(net * rate / Decimal::from(100), places);
+        let ordered_qty = Decimal::from_str(text(original, "quantity"))
+            .map_err(|_| bilibi_database::Error::Internal)?;
+        let whole_net = Decimal::from_str(text(original, "subtotal"))
+            .map_err(|_| bilibi_database::Error::Internal)?;
+        let whole_tax = Decimal::from_str(text(original, "tax_total"))
+            .map_err(|_| bilibi_database::Error::Internal)?;
+        let incl = original
+            .get("price_includes_tax")
+            .and_then(Value::as_bool)
+            .unwrap_or(false);
+        let (taken_net, taken_tax) = taken_amounts.get(&n).copied().unwrap_or_default();
+        let (net, tax) = if ordered_qty > Decimal::ZERO {
+            let share = bilibi_currency::Share {
+                done: ret_qty + quantity,
+                of: ordered_qty,
+            };
+            let net = currency
+                .places()
+                .rest(whole_net, taken_net, share)
+                .ok_or_else(|| {
+                    bilibi_agent_api::invalid("lines", "The line amount is too large.")
+                })?;
+            let tax = currency
+                .places()
+                .rest(whole_tax, taken_tax, share)
+                .ok_or_else(|| bilibi_agent_api::invalid("lines", "The line tax is too large."))?;
+            (net, tax)
+        } else {
+            crate::line::amounts(currency.places(), quantity, unit_price, rate, incl)?
+        };
         subtotal += net;
         tax_total += tax;
         lines.push(json!({
@@ -250,6 +312,7 @@ pub(crate) async fn prepare(
             "delivered_quantity": del_qty.to_string(),
             "quantity": quantity.to_string(),
             "unit_price": unit_price.to_string(),
+            "price_includes_tax": incl,
             "tax_code": original["tax_code"],
             "tax_rate": rate.to_string(),
             "subtotal": net.to_string(),

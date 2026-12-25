@@ -77,6 +77,10 @@ pub(super) struct DocPanel {
     pub(super) spec: PanelSpec,
 }
 
+fn just_posted(q: &HashMap<String, String>) -> bool {
+    q.get("just_posted").map(String::as_str) == Some("1")
+}
+
 pub(super) struct DocState {
     pub(super) sales: Arc<Sales>,
     pub(super) currencies: Arc<bilibi_currency::Currencies>,
@@ -143,6 +147,7 @@ pub(super) struct DocState {
     pub(super) custom_ref_queries: HashMap<String, String>,
     pub(super) pending: Option<(String, String, Value)>,
     pub(super) redirect: Option<String>,
+    pub(super) just_posted_counter: bool,
     pub(super) total: u64,
     pub(super) companies: Vec<crate::companies::Company>,
     pub(super) customer_names: HashMap<String, String>,
@@ -150,6 +155,7 @@ pub(super) struct DocState {
     pub(super) available_panels: Vec<RecordPanel>,
     pub(super) panels: Vec<DocPanel>,
     pub(super) email: super::documents_email::EmailState,
+    pub(super) counter: super::counter::CounterState,
 }
 
 impl DocState {
@@ -269,10 +275,12 @@ impl DocState {
             custom_ref_queries: HashMap::new(),
             pending: None,
             redirect: None,
+            just_posted_counter: id.is_some() && just_posted(q),
             total: 0,
             available_panels: p.panels.clone(),
             panels: Vec::new(),
             email: super::documents_email::EmailState::default(),
+            counter: super::counter::CounterState::new(q),
         })
     }
 
@@ -654,6 +662,7 @@ impl DocState {
         self.contact_picker_load(db, s).await?;
         self.contact_detail_load(db, s).await?;
         self.name_actors(db, s).await?;
+        self.load_counter(db, s).await?;
         self.create_custom_html = if self.editing && !self.custom_defs.is_empty() {
             custom_ui::render_create_controls(
                 &self.custom_fields,
@@ -730,6 +739,8 @@ impl LiveState<Scope, Error> for DocState {
             match &r.input {
                 LiveInput::Params(q) => {
                     self.company_touched = q.contains_key("company");
+                    self.counter.set_tab(q);
+                    self.just_posted_counter = self.id.is_some() && just_posted(q);
                     self.list = list(q)?;
                     self.column_params = (*q).clone();
                     self.columns_open = false;
@@ -746,6 +757,9 @@ impl LiveState<Scope, Error> for DocState {
                 query: {
                     let mut q = self.list.to_params();
                     q.extend(self.columns.params());
+                    if self.counter.is_active(self.kind, self.id) {
+                        q.insert("tab".into(), "counter".into());
+                    }
                     q
                 },
                 redirect,

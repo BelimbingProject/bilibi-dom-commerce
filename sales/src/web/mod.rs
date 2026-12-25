@@ -21,6 +21,9 @@ use rust_decimal::Decimal;
 use serde_json::Value;
 use std::{collections::HashMap, str::FromStr, sync::Arc};
 
+mod counter;
+mod counter_actions;
+mod counter_view;
 mod custom_ui;
 mod documents;
 mod documents_actions;
@@ -34,6 +37,7 @@ mod documents_view;
 mod drops;
 mod pricing;
 mod pricing_view;
+mod product_panel;
 mod terms;
 
 use documents::DocState as State;
@@ -404,7 +408,7 @@ pub(super) fn clear_flash_only(v: &Value) -> bool {
 
 #[derive(Template)]
 #[template(
-    source = r#"{% if !name.is_empty() %}{{ name }} <span class="italic text-ink-muted">{{ code }}</span>{% else %}{{ code }}{% endif %}"#,
+    source = r#"{% if !name.is_empty() %}<span class="inline-flex flex-wrap items-baseline gap-1.5"><span>{{ name }}</span><span class="italic text-ink-muted">{{ code }}</span></span>{% else %}{{ code }}{% endif %}"#,
     ext = "html"
 )]
 struct CustomerCell<'a> {
@@ -422,6 +426,7 @@ impl Page<Scope, Error> for Pages {
             "incoterms" => Some("Incoterms"),
             "payment_terms" => Some("Payment terms"),
             "customer_prices" => Some("Customer prices"),
+            "product_counter" => None,
             _ => Some(title_for_kind(kind_from_op(op))),
         }
     }
@@ -429,6 +434,15 @@ impl Page<Scope, Error> for Pages {
         Box::pin(async move {
             let scope = r.scope.ok_or(Error::Unauthorized)?;
             match r.operation {
+                "product_counter" => {
+                    let mut state = product_panel::ProductCounterPanel::new(self, r.path)?;
+                    state.load(r.db, scope).await?;
+                    Ok(PageBody {
+                        html: state.view()?.to_string(),
+                        live: true,
+                        title: None,
+                    })
+                }
                 "incoterms" => {
                     let mut state =
                         terms::TermsState::new(self, terms::TermsKind::Incoterms, r.query)?;
@@ -474,6 +488,9 @@ impl Page<Scope, Error> for Pages {
     fn mount<'a>(&'a self, r: PageRequest<'a, Scope>) -> MountFuture<'a, Scope, Error> {
         Box::pin(async move {
             let boxed: Box<dyn LiveState<Scope, Error>> = match r.operation {
+                "product_counter" => {
+                    Box::new(product_panel::ProductCounterPanel::new(self, r.path)?)
+                }
                 "incoterms" => Box::new(terms::TermsState::new(
                     self,
                     terms::TermsKind::Incoterms,

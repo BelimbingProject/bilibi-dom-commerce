@@ -6,12 +6,16 @@ mod catalog;
 mod companies;
 mod contributions;
 mod counter_sale;
+mod counter_settings;
+mod counter_tenders;
+mod counter_undo;
 mod custom;
 mod delivery;
 mod delivery_layout;
 mod duplicate;
 mod external;
 mod follow_up;
+mod from_quotation;
 mod handoff;
 mod invoice;
 mod issuing;
@@ -24,10 +28,13 @@ mod packing_subscriber;
 mod plan_refs;
 mod prepare;
 mod print;
+mod product_rules;
 mod quotation_email;
 mod quotation_layout;
 mod quotation_mail_worker;
 mod quotation_print;
+mod receipt_layout;
+mod receipt_print;
 mod records;
 mod returns;
 mod shipping;
@@ -66,6 +73,8 @@ pub struct Record {
     pub external_source: Option<String>,
     pub external_reference: Option<String>,
     pub external_on: Option<String>,
+    pub undone_return_id: Option<i64>,
+    pub undone_return_number: Option<String>,
 }
 impl Record {
     pub fn snapshot(&self) -> Value {
@@ -88,6 +97,11 @@ impl Record {
             v["external_source"] = serde_json::json!(source);
             v["external_reference"] = serde_json::json!(self.external_reference);
             v["external_on"] = serde_json::json!(self.external_on);
+        }
+        if let Some(return_id) = self.undone_return_id {
+            v["undone"] = serde_json::json!(true);
+            v["undone_return_id"] = serde_json::json!(return_id);
+            v["undone_return_number"] = serde_json::json!(self.undone_return_number);
         }
         v
     }

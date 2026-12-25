@@ -453,6 +453,17 @@ pub(crate) async fn preview_write(
     let input = write.input(c, s, v).await?;
     Ok(write.prepare(c, s, &input, None).await?.review())
 }
+/// Preview one registered write on an open commit transaction.
+pub(crate) async fn preview_on_tx(
+    action: &'static str,
+    tx: &MutationTransaction<'_>,
+    s: &Scope,
+    v: &Value,
+) -> bilibi_agent_api::Result<Value> {
+    let write = Write(action);
+    let input = write.input(tx.sql(), s, v).await?;
+    Ok(write.prepare(tx.sql(), s, &input, Some(tx)).await?.review())
+}
 pub(crate) fn schema(action: &str) -> Value {
     if action == "delivery.create" {
         return json!({"type":"object","required":["company_id"],"properties":{
@@ -530,6 +541,7 @@ pub(crate) fn schema(action: &str) -> Value {
         "customer_code":{"type":"string","maxLength":255},
         "contact_id":{"type":"integer","minimum":1,"nullable":true},
         "currency_code":{"type":"string","maxLength":3},
+        "prices_include_tax":{"type":"boolean","description":"Whether unit prices on this document include tax (default false)."},
         "valid_until":{"type":"string","maxLength":10},
         "reference":{"type":"string","maxLength":200,"nullable":true},
         "incoterm_code":{"type":"string","maxLength":32,"nullable":true},
@@ -550,6 +562,7 @@ pub(crate) fn schema(action: &str) -> Value {
                 "customer_code",
                 "contact_id",
                 "currency_code",
+                "prices_include_tax",
                 "price_on",
                 "valid_until",
                 "reference",
@@ -575,6 +588,7 @@ pub(crate) fn schema(action: &str) -> Value {
                 "customer_code",
                 "contact_id",
                 "currency_code",
+                "prices_include_tax",
                 "price_on",
                 "valid_until",
                 "reference",
@@ -591,6 +605,7 @@ pub(crate) fn schema(action: &str) -> Value {
                 "customer_kind",
                 "customer_code",
                 "currency_code",
+                "prices_include_tax",
                 "price_on",
                 "reference",
                 "incoterm_code",
@@ -611,6 +626,7 @@ pub(crate) fn schema(action: &str) -> Value {
                 "customer_kind",
                 "customer_code",
                 "currency_code",
+                "prices_include_tax",
                 "price_on",
                 "reference",
                 "incoterm_code",

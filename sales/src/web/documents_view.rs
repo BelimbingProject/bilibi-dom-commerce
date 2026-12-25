@@ -188,7 +188,11 @@ pub(super) fn render_view(state: &DocState) -> Result<Html> {
                 let packing = super::documents_facts::format_packing_label(&r.facts);
                 let subtotal = format_money(text(&r.facts, "subtotal"));
                 let tax_total = format_money(text(&r.facts, "tax_total"));
-                let status_label = title_case(&r.status);
+                let status_label = if r.undone_return_id.is_some() {
+                    "Undone".to_owned()
+                } else {
+                    title_case(&r.status)
+                };
                 let order_num = {
                     let raw = text(&r.facts, "order_number");
                     if raw.is_empty() {
@@ -352,36 +356,16 @@ pub(super) fn render_view(state: &DocState) -> Result<Html> {
             .label("Reason")
             .hint("Required when rejecting or cancelling."),
     ];
-    let confirmation = if let Some((_, key, input)) = &state.pending {
-        let counter_sale = key == "commerce.sales.counter_sale.post";
-        let (consequence, detail, confirm) = if counter_sale {
-            (
-                "Post counter sale?",
-                "Confirms and delivers every line, issues stock and prepares the invoice (cannot be undone).".to_owned(),
-                "Post counter sale",
-            )
-        } else {
-            let (consequence, detail, confirm) = quotation_confirm_copy(state.kind, input);
-            (consequence, detail, confirm)
-        };
+    let confirmation = if let Some((_, _key, input)) = &state.pending {
+        let (consequence, detail, confirm) = quotation_confirm_copy(state.kind, input);
         render(&ConfirmDialog {
             id: "commerce-confirm",
             consequence,
             detail: &detail,
             confirm,
-            working: if counter_sale {
-                "Posting…"
-            } else {
-                "Saving…"
-            },
+            working: "Saving…",
             confirm_event: "confirm_action",
-            // Cancelling a counter sale confirmation keeps the filled form;
-            // cancelling a status change has no form to keep.
-            cancel_event: if counter_sale {
-                "cancel_confirm"
-            } else {
-                "close"
-            },
+            cancel_event: "close",
         })?
     } else {
         Html::EMPTY
@@ -508,6 +492,15 @@ pub(super) fn render_view(state: &DocState) -> Result<Html> {
                     ..Button::default()
                 })?);
             }
+            header_actions.push(&super::documents_facts::render_pdf_header_action(
+                state, record,
+            )?);
+            header_actions.push(&super::counter_view::render_undo_header_action(
+                state, record,
+            )?);
+            header_actions.push(&super::documents_facts::render_invoice_header_action(
+                state, record,
+            )?);
             if state.kind == "order" && state.manage {
                 header_actions.push(&render(&Button {
                     id: "commerce-copy-to-quotation",
@@ -518,12 +511,6 @@ pub(super) fn render_view(state: &DocState) -> Result<Html> {
                     ..Button::default()
                 })?);
             }
-            header_actions.push(&super::documents_facts::render_invoice_header_action(
-                state, record,
-            )?);
-            header_actions.push(&super::documents_facts::render_pdf_header_action(
-                state, record,
-            )?);
             header_actions.push(&render(&Button {
                 id: "commerce-preview",
                 event: "open_preview",
@@ -537,7 +524,7 @@ pub(super) fn render_view(state: &DocState) -> Result<Html> {
             title: back_title,
             ..BackLink::default()
         })?);
-    } else if state.manage {
+    } else if state.manage && !state.counter.is_active(state.kind, state.id) {
         let noun = match state.kind {
             "quotation" => "Quotation",
             "delivery" => "Delivery order",
@@ -672,6 +659,13 @@ pub(super) fn render_view(state: &DocState) -> Result<Html> {
             _ => "Choose a product to fill in its details and price, or type a description.",
         },
         line_count: state.line_count,
+        tabs: super::counter_view::render_order_tabs(state)?,
+        counter_active: state.counter.is_active(state.kind, state.id),
+        counter_html: if state.counter.is_active(state.kind, state.id) {
+            super::counter_view::render_counter_tab(state)?
+        } else {
+            Html::EMPTY
+        },
         body,
         lines_card_actions,
         detail,
@@ -735,6 +729,9 @@ struct View<'a> {
     pickers: Vec<Html>,
     line_count: usize,
     line_description: &'a str,
+    tabs: Html,
+    counter_active: bool,
+    counter_html: Html,
     body: Html,
     lines_card_actions: Html,
     detail: Html,

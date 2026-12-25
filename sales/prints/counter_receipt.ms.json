@@ -1,0 +1,129 @@
+{
+  "paper": {
+    "custom": {
+      "width_mm": 80,
+      "height_mm": 220
+    }
+  },
+  "blocks": [
+    {
+      "type": "heading",
+      "text": "Resit"
+    },
+    {
+      "type": "field",
+      "field": "issuer"
+    },
+    {
+      "type": "field",
+      "field": "number"
+    },
+    {
+      "type": "field",
+      "field": "price_on"
+    },
+    {
+      "type": "field",
+      "field": "status"
+    },
+    {
+      "type": "if_present",
+      "field": "customer",
+      "blocks": [
+        {
+          "type": "field",
+          "field": "customer",
+          "label": "Pelanggan"
+        }
+      ]
+    },
+    {
+      "type": "if_present",
+      "field": "reference",
+      "blocks": [
+        {
+          "type": "field",
+          "field": "reference",
+          "label": "Rujukan"
+        }
+      ]
+    },
+    {
+      "type": "table",
+      "rows": "lines",
+      "columns": [
+        {
+          "field": "description"
+        },
+        {
+          "field": "quantity"
+        },
+        {
+          "field": "unit_price"
+        },
+        {
+          "field": "total"
+        }
+      ]
+    },
+    {
+      "type": "section",
+      "heading": "Jumlah",
+      "blocks": [
+        {
+          "type": "field",
+          "field": "subtotal"
+        },
+        {
+          "type": "field",
+          "field": "tax_total"
+        },
+        {
+          "type": "field",
+          "field": "total"
+        }
+      ]
+    },
+    {
+      "type": "if_present",
+      "field": "tenders",
+      "blocks": [
+        {
+          "type": "section",
+          "heading": "Bayaran",
+          "blocks": [
+            {
+              "type": "table",
+              "rows": "tenders",
+              "columns": [
+                {
+                  "field": "method",
+                  "heading": "Kaedah"
+                },
+                {
+                  "field": "tendered",
+                  "heading": "Dibayar"
+                },
+                {
+                  "field": "applied",
+                  "heading": "Digunakan"
+                }
+              ]
+            }
+          ]
+        }
+      ]
+    },
+    {
+      "type": "if_present",
+      "field": "change_due",
+      "blocks": [
+        {
+          "type": "field",
+          "field": "change_due",
+          "label": "Baki"
+        }
+      ]
+    }
+  ]
+}

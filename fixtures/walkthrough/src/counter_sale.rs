@@ -158,5 +158,470 @@ pub(crate) async fn run(
         orders_after == orders_before + 1,
         "the refused counter sale stored no order",
     )?;
+
+    // Retail counter walk-in default, tax-inclusive shelf pricing, cash change,
+    // split tenders, 80 mm receipt path, and 1-tap undo preserving document numbers.
+    let retail = write(
+        db,
+        plans,
+        manager,
+        "commerce.sales.counter_sale.post",
+        json!({
+            "company_id": COMPANY,
+            "currency_code": "MYR",
+            "price_on": day,
+            "prices_include_tax": true,
+            "lines": [
+                {
+                    "description": "Butter croissant",
+                    "quantity": "2",
+                    "unit": "piece",
+                    "unit_price": "12.00",
+                    "tax_code": "SST6",
+                    "tax_rate": "6"
+                },
+                {
+                    "description": "Sourdough loaf",
+                    "quantity": "1",
+                    "unit": "loaf",
+                    "unit_price": "24.50",
+                    "tax_code": "SST8",
+                    "tax_rate": "8"
+                }
+            ],
+            "tenders": [
+                {
+                    "method": "cash",
+                    "tendered_amount": "50.00"
+                }
+            ]
+        }),
+    )
+    .await?;
+    let retail_id = retail["id"].as_i64().unwrap_or_default();
+    let retail_number = retail["number"].as_str().unwrap_or_default().to_owned();
+    let retail_delivery_id = retail["delivery"]["id"].as_i64().unwrap_or_default();
+    let retail_facts = &retail["order"]["facts"];
+    check(
+        retail_id > 0
+            && retail["receipt_url"] == format!("/commerce/sales-orders/{retail_id}/receipt.pdf")
+            && retail_facts["customer_kind"] == "person"
+            && retail_facts["customer_code"] == "walk_in"
+            && retail_facts["customer_name"] == "Walk-in customer"
+            && retail_facts["prices_include_tax"] == true
+            && retail_facts["lines"][0]["subtotal"] == "22.64"
+            && retail_facts["lines"][0]["tax_total"] == "1.36"
+            && retail_facts["lines"][0]["total"] == "24.00"
+            && retail_facts["lines"][1]["subtotal"] == "22.69"
+            && retail_facts["lines"][1]["tax_total"] == "1.81"
+            && retail_facts["lines"][1]["total"] == "24.50"
+            && retail_facts["subtotal"] == "45.33"
+            && retail_facts["tax_total"] == "3.17"
+            && retail_facts["total"] == "48.50"
+            && retail_facts["paid_total"] == "48.50"
+            && retail["change_due"] == "1.50",
+        "walk-in counter sale resolves Walk-in customer, exact tax-inclusive line math and cash change due",
+    )?;
+    let walk_in_id = retail_facts["customer_id"].as_i64().unwrap_or_default();
+
+    let posted_event: serde_json::Value = checking
+        .query_one(
+            "SELECT payload FROM base_events WHERE tenant_id=$1 AND name='commerce/sales.counter_sale_posted' AND subject=$2",
+            &[&TENANT, &format!("order:{retail_id}")],
+        )
+        .await?
+        .get(0);
+    check(
+        posted_event["total"] == "48.50"
+            && posted_event["change_due"] == "1.50"
+            && posted_event["tenders"][0]["method"] == "cash"
+            && posted_event["tenders"][0]["amount"] == "48.50"
+            && posted_event["tenders"][0]["tendered_amount"] == "50.00"
+            && posted_event["tenders"][0]["change_amount"] == "1.50",
+        "counter_sale_posted event records exact totals, tender amounts and cash change",
+    )?;
+
+    // Split payment reuses the same walk-in person without creating duplicates.
+    let split = write(
+        db,
+        plans,
+        manager,
+        "commerce.sales.counter_sale.post",
+        json!({
+            "company_id": COMPANY,
+            "currency_code": "MYR",
+            "price_on": day,
+            "prices_include_tax": true,
+            "lines": [
+                {
+                    "description": "Almond danish",
+                    "quantity": "2",
+                    "unit": "piece",
+                    "unit_price": "12.25",
+                    "tax_code": "SST8",
+                    "tax_rate": "8"
+                }
+            ],
+            "tenders": [
+                { "method": "cash", "amount": "10.00" },
+                { "method": "qr", "amount": "14.50", "reference": "DUITNOW-901" }
+            ]
+        }),
+    )
+    .await?;
+    check(
+        split["order"]["facts"]["customer_id"].as_i64() == Some(walk_in_id)
+            && split["order"]["facts"]["payment_summary"] == "Cash + QR"
+            && split["change_due"] == "0.00",
+        "split cash + QR counter sale reuses the company walk-in customer",
+    )?;
+
+    // One-tap undo reverses stock (via received sales return) and money (via counter_sale_undone)
+    // while keeping order, delivery and return numbers in history.
+    let undone = write(
+        db,
+        plans,
+        manager,
+        "commerce.sales.counter_sale.undo",
+        json!({
+            "company_id": COMPANY,
+            "id": retail_id,
+        }),
+    )
+    .await?;
+    let return_id = undone["return"]["id"].as_i64().unwrap_or_default();
+    let return_number = undone["return"]["number"].as_str().unwrap_or_default();
+    let return_facts = &undone["return"]["record"]["facts"];
+    check(
+        undone["undone"] == true
+            && return_id > 0
+            && !return_number.is_empty()
+            && undone["return"]["record"]["status"] == "received"
+            && return_facts["subtotal"] == "45.33"
+            && return_facts["tax_total"] == "3.17"
+            && return_facts["total"] == "48.50",
+        "one-tap counter undo creates and receives a full sales return with exact cent-for-cent tax-inclusive reversal",
+    )?;
+
+    let kept_docs = checking
+        .query_one(
+            "SELECT number::text, undone_return_id, \
+                    (SELECT count(*) FROM commerce_sales_documents d WHERE d.tenant_id=$1 AND d.company_id=$2 AND d.id=$4 AND d.kind='delivery') \
+             FROM commerce_sales_documents WHERE tenant_id=$1 AND company_id=$2 AND id=$3 AND kind='order'",
+            &[&TENANT, &COMPANY, &retail_id, &retail_delivery_id],
+        )
+        .await?;
+    check(
+        kept_docs.get::<_, String>(0) == retail_number
+            && kept_docs.get::<_, Option<i64>>(1) == Some(return_id)
+            && kept_docs.get::<_, i64>(2) == 1,
+        "undo preserves the original order, delivery and return numbers in history",
+    )?;
+
+    let return_events: i64 = checking
+        .query_one(
+            "SELECT count(*) FROM base_events WHERE tenant_id=$1 AND name='commerce/sales.return_received' AND subject=$2",
+            &[&TENANT, &format!("return:{return_id}")],
+        )
+        .await?
+        .get(0);
+    let undone_event: serde_json::Value = checking
+        .query_one(
+            "SELECT payload FROM base_events WHERE tenant_id=$1 AND name='commerce/sales.counter_sale_undone' AND subject=$2",
+            &[&TENANT, &format!("order:{retail_id}")],
+        )
+        .await?
+        .get(0);
+    check(
+        return_events == 2
+            && undone_event["return_id"].as_i64() == Some(return_id)
+            && undone_event["total"] == "48.50"
+            && undone_event["tenders"][0]["amount"] == "48.50",
+        "undo records both return_received per line (stock) and counter_sale_undone (money)",
+    )?;
+
+    let double_undo = write(
+        db,
+        plans,
+        manager,
+        "commerce.sales.counter_sale.undo",
+        json!({
+            "company_id": COMPANY,
+            "id": retail_id,
+        }),
+    )
+    .await;
+    check(
+        double_undo.is_err(),
+        "a counter sale that was already undone refuses a second undo",
+    )?;
+
+    for (name, subject) in [
+        (
+            "commerce/sales.order_confirmed",
+            format!("order:{retail_id}"),
+        ),
+        (
+            "commerce/sales.order_status_changed",
+            format!("order:{retail_id}"),
+        ),
+        (
+            "commerce/sales.return_received",
+            format!("return:{return_id}"),
+        ),
+    ] {
+        let version: i64 = checking
+            .query_one(
+                "SELECT min(version)::bigint FROM base_events WHERE tenant_id=$1 AND name=$2 AND subject=$3",
+                &[&TENANT, &name, &subject],
+            )
+            .await?
+            .get(0);
+        check(
+            version == 2,
+            &format!("{name} is published at version 2 for tax-inclusive line prices"),
+        )?;
+    }
+
+    let undone_revision: i64 = checking
+        .query_one(
+            "SELECT revision FROM commerce_sales_documents WHERE tenant_id=$1 AND id=$2",
+            &[&TENANT, &retail_id],
+        )
+        .await?
+        .get(0);
+    let invoice = plans
+        .preview(
+            db,
+            &crate::Held(manager),
+            &[PlannedOperation {
+                key: "commerce.sales.document.invoice".into(),
+                input: json!({"company_id": COMPANY, "id": retail_id, "revision": undone_revision, "kind": "order"}),
+            }],
+        )
+        .await
+        .map_err(|_| bilibi_database::Error::Invalid)?;
+    check(
+        invoice["results"][0]["error"]["fields"]["status"][0]
+            .as_str()
+            .is_some_and(|message| message.contains("undone counter sale")),
+        "an undone counter sale cannot be invoiced",
+    )?;
+
+    let forged = write(
+        db,
+        plans,
+        manager,
+        "commerce.sales.counter_sale.post",
+        json!({
+            "company_id": COMPANY,
+            "currency_code": "MYR",
+            "lines": [{"description": "Tea", "quantity": "1", "unit": "cup", "unit_price": "3.00"}],
+            "_resolved_tenders": {
+                "items": [{"method": "cash", "amount": "1.00"}],
+                "paid_total": "1.00",
+                "summary": "Cash"
+            }
+        }),
+    )
+    .await;
+    check(
+        forged.is_err(),
+        "caller-supplied resolved tenders are refused",
+    )?;
+
+    let product = write(
+        db,
+        plans,
+        manager,
+        "core.product.create",
+        json!({"code": "COUNTER-TIER", "name": "Counter tier bun", "kind": "goods", "base_unit": "piece"}),
+    )
+    .await?;
+    let product_id = product["id"].as_i64().unwrap_or_default();
+    write(
+        db,
+        plans,
+        manager,
+        "commerce.sales.price_tier.create",
+        json!({
+            "company_id": COMPANY,
+            "target_kind": "customer",
+            "customer_kind": "company",
+            "customer_code": "company_002",
+            "product_id": product_id,
+            "currency_code": "MYR",
+            "unit_price": "7.25"
+        }),
+    )
+    .await?;
+    let tiered = write(
+        db,
+        plans,
+        manager,
+        "commerce.sales.counter_sale.post",
+        json!({
+            "company_id": COMPANY,
+            "customer_kind": "company",
+            "customer_code": "company_002",
+            "currency_code": "MYR",
+            "lines": [{"product_id": product_id, "quantity": "2", "tax_code": "ZERO", "tax_rate": "0"}],
+            "tenders": [
+                {"method": "card", "amount": "10.00"},
+                {"method": "qr", "amount": "4.50"}
+            ]
+        }),
+    )
+    .await?;
+    check(
+        tiered["order"]["facts"]["total"] == "14.50"
+            && tiered["order"]["facts"]["payment_summary"] == "Card + QR",
+        "a named customer's counter sale takes their price tier and splits across card and QR",
+    )?;
+
+    write(
+        db,
+        plans,
+        manager,
+        "commerce.sales.price_tier.create",
+        json!({
+            "company_id": COMPANY,
+            "target_kind": "customer",
+            "customer_kind": "person",
+            "customer_code": "walk_in",
+            "product_id": product_id,
+            "currency_code": "MYR",
+            "unit_price": "6.00"
+        }),
+    )
+    .await?;
+    let walk_in_sale = |amount: &str| {
+        json!({
+            "company_id": COMPANY,
+            "currency_code": "MYR",
+            "lines": [{"product_id": product_id, "quantity": "1", "tax_code": "ZERO", "tax_rate": "0"}],
+            "tenders": [{"method": "card", "amount": amount}]
+        })
+    };
+    let walk_in_tiered = write(
+        db,
+        plans,
+        manager,
+        "commerce.sales.counter_sale.post",
+        walk_in_sale("6.00"),
+    )
+    .await?;
+    check(
+        walk_in_tiered["order"]["facts"]["customer_id"].as_i64() == Some(walk_in_id)
+            && walk_in_tiered["order"]["facts"]["total"] == "6.00",
+        "a sale with no chosen customer takes the walk-in customer's price tier",
+    )?;
+
+    let mismatched = plans
+        .preview(
+            db,
+            &crate::Held(manager),
+            &[PlannedOperation {
+                key: "commerce.sales.counter_sale.post".into(),
+                input: walk_in_sale("7.25"),
+            }],
+        )
+        .await
+        .map_err(|_| bilibi_database::Error::Invalid)?;
+    check(
+        mismatched["valid"] == false
+            && mismatched["results"][0]["error"]["fields"]["tenders"][0].is_string(),
+        "a tender amount that differs from the resolved total is refused",
+    )?;
+
+    checking
+        .execute(
+            "UPDATE persons SET retired_at=now() WHERE tenant_id=$1 AND id=$2",
+            &[&TENANT, &walk_in_id],
+        )
+        .await?;
+    let unavailable = plans
+        .preview(
+            db,
+            &crate::Held(manager),
+            &[PlannedOperation {
+                key: "commerce.sales.counter_sale.post".into(),
+                input: walk_in_sale("6.00"),
+            }],
+        )
+        .await
+        .map_err(|_| bilibi_database::Error::Invalid)?;
+    let refused_post = write(
+        db,
+        plans,
+        manager,
+        "commerce.sales.counter_sale.post",
+        walk_in_sale("6.00"),
+    )
+    .await;
+    let walk_ins: i64 = checking
+        .query_one(
+            "SELECT count(*) FROM persons WHERE tenant_id=$1 AND name='Walk-in customer'",
+            &[&TENANT],
+        )
+        .await?
+        .get(0);
+    let kept: i64 = checking
+        .query_one(
+            "SELECT walk_in_customer_id FROM commerce_sales_counter_configs WHERE tenant_id=$1 AND company_id=$2",
+            &[&TENANT, &COMPANY],
+        )
+        .await?
+        .get(0);
+    check(
+        unavailable["results"][0]["error"]["fields"]["customer_code"][0].is_string()
+            && refused_post.is_err()
+            && walk_ins == 1
+            && kept == walk_in_id,
+        "a retired walk-in customer refuses the sale without creating or configuring another",
+    )?;
+    checking
+        .execute(
+            "UPDATE persons SET retired_at=NULL WHERE tenant_id=$1 AND id=$2",
+            &[&TENANT, &walk_in_id],
+        )
+        .await?;
+
+    let draft = write(
+        db,
+        plans,
+        manager,
+        "commerce.sales.order.create",
+        json!({
+            "company_id": COMPANY,
+            "customer_kind": "company",
+            "customer_code": "company_002",
+            "currency_code": "MYR",
+            "lines": [{"description": "Jam", "quantity": "1", "unit": "jar", "unit_price": "12.00", "tax_code": "SST6", "tax_rate": "6"}]
+        }),
+    )
+    .await?;
+    let flipped = write(
+        db,
+        plans,
+        manager,
+        "commerce.sales.order.update",
+        json!({
+            "company_id": COMPANY,
+            "id": draft["id"],
+            "revision": draft["record"]["revision"],
+            "prices_include_tax": true
+        }),
+    )
+    .await?;
+    let flipped_facts = &flipped["record"]["facts"];
+    check(
+        flipped_facts["prices_include_tax"] == true
+            && flipped_facts["lines"][0]["price_includes_tax"] == true
+            && flipped_facts["lines"][0]["subtotal"] == "11.32"
+            && flipped_facts["lines"][0]["tax_total"] == "0.68"
+            && flipped_facts["total"] == "12.00",
+        "changing only prices_include_tax recalculates the existing lines",
+    )?;
     Ok(())
 }

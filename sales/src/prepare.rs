@@ -6,7 +6,7 @@ use bilibi_custom_fields::CustomFields;
 use bilibi_database::MutationTransaction;
 use bilibi_records::Records;
 use bilibi_tenancy::{PartyProofs, Scope};
-use rust_decimal::{Decimal, RoundingStrategy};
+use rust_decimal::Decimal;
 use serde_json::{json, Map, Value};
 use std::str::FromStr;
 
@@ -68,9 +68,7 @@ pub(crate) fn decimal(v: &Value, k: &str, positive: bool) -> Result<Decimal> {
     Ok(d)
 }
 pub(crate) fn money(d: Decimal, places: u32) -> Decimal {
-    let mut d = d.round_dp_with_strategy(places, RoundingStrategy::MidpointAwayFromZero);
-    d.rescale(places);
-    d
+    bilibi_locale::round_money(d, places)
 }
 pub(crate) fn date(v: &Value, k: &str) -> Result<String> {
     let s = required(v, k, 10)?;
@@ -153,14 +151,15 @@ pub(crate) async fn resolve_lines(
     co: i64,
     customer_kind: &str,
     customer_id: i64,
-    currency_code: &str,
-    places: u32,
+    curr: &bilibi_currency::Currency,
+    default_inclusive: bool,
     price_on: &str,
     input: &[Value],
     records: &Records,
     products: &bilibi_product::Products,
     tax: crate::tax::TaxContext<'_>,
 ) -> Result<(Vec<Value>, Decimal, Decimal)> {
+    let places = curr.minor_units;
     let catalog = tax.load_catalog(sql, scope, co, input.len()).await?;
     let mut preserved = crate::tax::TaxPreservation::new(tax.existing);
     let mut lines = Vec::new();
@@ -192,14 +191,16 @@ pub(crate) async fn resolve_lines(
                 source["unit"] = json!(product.base_unit);
             }
             if text(&source, "unit_price").is_empty() {
+                let tier_kind = (customer_id > 0).then_some(customer_kind);
+                let tier_id = (customer_id > 0).then_some(customer_id);
                 let price = catalog::resolve_unit_price(
                     sql,
                     scope,
                     co,
-                    Some(customer_kind),
-                    Some(customer_id),
+                    tier_kind,
+                    tier_id,
                     id,
-                    currency_code,
+                    &curr.code,
                     quantity,
                     price_on,
                     products,
@@ -221,13 +222,7 @@ pub(crate) async fn resolve_lines(
         let preserve = preserved.take(i, raw_code.as_deref(), supplied_rate);
         let (tax_code, rate) =
             crate::tax::resolve_line(raw_code, supplied_rate, catalog.as_deref(), preserve)?;
-        let net = money(
-            quantity.checked_mul(price).ok_or_else(|| {
-                bilibi_agent_api::invalid("lines", "The line amount is too large.")
-            })?,
-            places,
-        );
-        let tax = money(net * rate / Decimal::from(100), places);
+        let (net, tax) = line::amounts(curr.places(), quantity, price, rate, default_inclusive)?;
         subtotal += net;
         tax_total += tax;
         lines.push(json!({
@@ -238,6 +233,7 @@ pub(crate) async fn resolve_lines(
             "unit": required(&source, "unit", 80)?,
             "quantity": quantity.to_string(),
             "unit_price": price.to_string(),
+            "price_includes_tax": default_inclusive,
             "tax_code": tax_code,
             "tax_rate": rate.to_string(),
             "subtotal": net.to_string(),
@@ -490,6 +486,11 @@ pub(crate) async fn prepare(
             None
         };
 
+        let default_inclusive = v
+            .get("prices_include_tax")
+            .and_then(Value::as_bool)
+            .or_else(|| old.facts.get("prices_include_tax").and_then(Value::as_bool))
+            .unwrap_or(false);
         let (lines, subtotal, tax_total) =
             if let Some(raw_lines) = v.get("lines").filter(|x| !x.is_null()) {
                 let input = raw_lines
@@ -511,8 +512,8 @@ pub(crate) async fn prepare(
                     co,
                     &customer_kind,
                     customer_id,
-                    &curr.code,
-                    places,
+                    &curr,
+                    default_inclusive,
                     &price_on,
                     input,
                     records,
@@ -531,11 +532,39 @@ pub(crate) async fn prepare(
                         "Provide lines when changing the document currency.",
                     ));
                 }
-                let sub = Decimal::from_str(text(&old.facts, "subtotal"))
-                    .map_err(|_| bilibi_database::Error::Internal)?;
-                let tax = Decimal::from_str(text(&old.facts, "tax_total"))
-                    .map_err(|_| bilibi_database::Error::Internal)?;
-                (existing, sub, tax)
+                let was_inclusive = old.facts["prices_include_tax"].as_bool().unwrap_or(false);
+                if default_inclusive != was_inclusive {
+                    let input: Vec<Value> = existing
+                        .iter()
+                        .map(crate::line_patch::copy_existing_line)
+                        .collect();
+                    let tax_ctx = crate::tax::TaxContext {
+                        ports,
+                        existing: crate::tax::ExistingLines::PerLine(vec![true; input.len()]),
+                    };
+                    resolve_lines(
+                        c,
+                        sql,
+                        scope,
+                        co,
+                        &customer_kind,
+                        customer_id,
+                        &curr,
+                        default_inclusive,
+                        &price_on,
+                        &input,
+                        records,
+                        products,
+                        tax_ctx,
+                    )
+                    .await?
+                } else {
+                    let sub = Decimal::from_str(text(&old.facts, "subtotal"))
+                        .map_err(|_| bilibi_database::Error::Internal)?;
+                    let tax = Decimal::from_str(text(&old.facts, "tax_total"))
+                        .map_err(|_| bilibi_database::Error::Internal)?;
+                    (existing, sub, tax)
+                }
             };
 
         let mut facts = old.facts.clone();
@@ -544,6 +573,7 @@ pub(crate) async fn prepare(
         facts["customer_code"] = json!(customer_code);
         facts["customer_name"] = json!(customer_name);
         facts["currency_code"] = json!(curr.code);
+        facts["prices_include_tax"] = json!(default_inclusive);
         facts["price_on"] = json!(price_on);
         facts["valid_until"] = json!(valid_until);
         facts["reference"] = json!(reference);
@@ -589,115 +619,36 @@ pub(crate) async fn prepare(
     }
 
     // Create quotation or sales order
-    if v["quotation_id"].as_i64().is_some() && v["quotation_number"].as_i64().is_some() {
-        return Err(bilibi_agent_api::invalid(
-            "quotation_id",
-            "Choose a quotation by its ID or its number, not both.",
-        ));
-    }
-    let mut from_quote = None;
-    if kind == "order"
-        && (v["quotation_id"].as_i64().is_some() || v["quotation_number"].as_i64().is_some())
+    if let Some((id, quote)) =
+        crate::from_quotation::load_source_quotation(c, scope, co, kind, v).await?
     {
-        crate::external::refuse_quotation_order(v)?;
-        if v.get("customer_code").is_some_and(|x| !x.is_null())
-            || v.get("lines").is_some_and(|x| !x.is_null())
-        {
-            return Err(bilibi_agent_api::invalid(
-                "quotation_id",
-                "An order from a quotation uses that quotation's customer and lines. Remove the customer and lines, or clear the quotation.",
-            ));
-        }
-        let id = if v["quotation_id"].as_i64().is_some() {
-            integer(v, "quotation_id")?
-        } else {
-            let number = integer(v, "quotation_number")?;
-            c.query_opt("SELECT id FROM commerce_sales_documents WHERE tenant_id=$1 AND company_id=$2 AND kind='quotation' AND number=$3",&[&scope.tenant(),&co,&number]).await?.ok_or_else(||bilibi_agent_api::invalid("quotation_number","That quotation is not available."))?.try_get(0).map_err(bilibi_database::Error::from)?
-        };
-        let quote = store::get(c, scope.tenant(), co, "quotation", id)
-            .await?
-            .ok_or(Error::NotFound)?;
-        if quote.status != "accepted" {
-            return Err(bilibi_agent_api::invalid(
-                "quotation_id",
-                "Choose an accepted quotation.",
-            ));
-        }
-        if c.query_opt("SELECT id FROM commerce_sales_documents WHERE tenant_id=$1 AND company_id=$2 AND quotation_id=$3",&[&scope.tenant(),&co,&id]).await?.is_some() {
-            return Err(bilibi_agent_api::invalid(
-                "quotation_id",
-                "A sales order already exists for this quotation.",
-            ));
-        }
-        for field in ["currency_code", "customer_kind", "price_on"] {
-            let given = text(v, field);
-            if !given.is_empty() && given != text(&quote.facts, field) {
-                return Err(bilibi_agent_api::invalid(
-                    field,
-                    "This differs from the quotation. Clear it to use the quotation's value.",
-                ));
-            }
-        }
-        from_quote = Some((id, quote));
+        return crate::from_quotation::finish_from_quotation(
+            c,
+            sql,
+            scope,
+            co,
+            v,
+            p,
+            id,
+            quote,
+            records,
+            parties,
+            currencies,
+            custom_fields,
+            tx,
+        )
+        .await;
     }
 
-    let (customer_kind, customer_code) = match &from_quote {
-        Some((_, q)) => (
-            text(&q.facts, "customer_kind").to_owned(),
-            text(&q.facts, "customer_code").to_owned(),
-        ),
-        None => (
-            required(v, "customer_kind", 20)?,
-            required(v, "customer_code", 255)?,
-        ),
+    let customer = if action == "counter.create" && text(v, "customer_code").is_empty() {
+        crate::counter_settings::resolve_walk_in_for_prepare(c, scope, co).await?
+    } else {
+        let ck = required(v, "customer_kind", 20)?;
+        let cc = required(v, "customer_code", 255)?;
+        catalog::verify_customer(c, scope, co, records, parties, &ck, &cc).await?
     };
-    let customer = catalog::verify_customer(
-        c,
-        scope,
-        co,
-        records,
-        parties,
-        &customer_kind,
-        &customer_code,
-    )
-    .await?;
     let (customer_kind, customer_id, customer_code, customer_name) =
         (customer.kind, customer.id, customer.code, customer.name);
-
-    if let Some((id, quote)) = from_quote {
-        if text(v, "reference").chars().count() > 200 {
-            return Err(bilibi_agent_api::invalid(
-                "reference",
-                "Use up to 200 characters.",
-            ));
-        }
-        let curr = currency(sql, scope, text(&quote.facts, "currency_code"), currencies).await?;
-        p.assigns_currency = Some(curr.code);
-        let mut facts = quote.facts.clone();
-        facts["customer_name"] = json!(customer_name);
-        if !text(v, "reference").is_empty() || v.get("reference").is_some() {
-            facts["reference"] = json!(text(v, "reference"));
-        }
-        facts["quotation_id"] = json!(id);
-        apply_terms(c, scope.tenant(), co, v, &mut facts, None, None).await?;
-        p.facts = facts;
-        p.quotation = Some(id);
-        if let Some(patch) = v.get("shipping") {
-            p.shipping = shipping::merge(&json!({}), patch)?;
-        }
-        let carried =
-            custom::carry_to_order(custom_fields, sql, scope, &quote.custom_fields).await?;
-        let base_map = carried.as_object().cloned().unwrap_or_default();
-        let patch = v
-            .get("custom")
-            .map(custom::parse_pairs)
-            .transpose()?
-            .unwrap_or_default();
-        p.custom_fields =
-            custom::validate_and_merge(custom_fields, sql, tx, scope, kind, &patch, &base_map)
-                .await?;
-        return Ok(p);
-    }
 
     let curr = currency(sql, scope, text(v, "currency_code"), currencies).await?;
     p.assigns_currency = Some(curr.code.clone());
@@ -719,6 +670,10 @@ pub(crate) async fn prepare(
             .map(Vec::as_slice)
             .ok_or_else(|| bilibi_agent_api::invalid("lines", "Use up to 100 lines."))?,
     };
+    let default_inclusive = v
+        .get("prices_include_tax")
+        .and_then(Value::as_bool)
+        .unwrap_or(false);
     let (lines, subtotal, tax_total) = resolve_lines(
         c,
         sql,
@@ -726,8 +681,8 @@ pub(crate) async fn prepare(
         co,
         &customer_kind,
         customer_id,
-        &curr.code,
-        places,
+        &curr,
+        default_inclusive,
         &price_on,
         input,
         records,
@@ -763,6 +718,7 @@ pub(crate) async fn prepare(
         "customer_code": customer_code,
         "customer_name": customer_name,
         "currency_code": curr.code,
+        "prices_include_tax": default_inclusive,
         "price_on": price_on,
         "valid_until": valid_until,
         "reference": text(v, "reference"),
@@ -784,6 +740,9 @@ pub(crate) async fn prepare(
         catalog::apply_contact(c, scope, v, &mut facts, records, parties, false).await?;
     }
     apply_terms(c, scope.tenant(), co, v, &mut facts, None, None).await?;
+    if action == "counter.create" {
+        crate::counter_tenders::stamp_facts(v, &mut facts);
+    }
     p.facts = facts;
 
     if kind == "order" {

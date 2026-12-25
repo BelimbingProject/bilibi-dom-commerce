@@ -606,12 +606,43 @@ async fn main() -> Result<()> {
         json!({"company_id": COMPANY, "id": q_auto_id, "revision": 2, "status": "accepted"}),
     )
     .await?;
+    let other_pricing = write_err(
+        db,
+        &plans,
+        &manager,
+        "commerce.sales.order.create",
+        json!({"company_id": COMPANY, "quotation_id": q_auto_id, "prices_include_tax": true}),
+    )
+    .await
+    .expect_err("pricing that differs from the quotation must be refused");
+    check(
+        extract_field_error(&other_pricing, "prices_include_tax").is_some(),
+        "order.create refuses prices_include_tax that differs from the quotation",
+    )?;
+    let line_pricing = write_err(
+        db,
+        &plans,
+        &manager,
+        "commerce.sales.order.create",
+        json!({
+            "company_id": COMPANY,
+            "customer_kind": "company",
+            "customer_code": "company_002",
+            "currency_code": "MYR",
+            "lines": [{"description": "Line pricing", "quantity": "1", "unit": "pcs", "unit_price": "10.00", "price_includes_tax": true}]
+        }),
+    )
+    .await;
+    check(
+        line_pricing.is_err(),
+        "a line cannot override the document's prices_include_tax",
+    )?;
     let so = write(
         db,
         &plans,
         &manager,
         "commerce.sales.order.create",
-        json!({"company_id": COMPANY, "quotation_id": q_auto_id}),
+        json!({"company_id": COMPANY, "quotation_id": q_auto_id, "prices_include_tax": false}),
     )
     .await?;
     let so_id = so["id"].as_i64().ok_or(Error::Invalid)?;
@@ -1236,6 +1267,49 @@ async fn main() -> Result<()> {
         draft_body.html.contains("name=\"form[line_0_tax_rate]\"")
             && draft_body.html.contains("value=\"8\""),
         "Selecting SST8 in the quotation form auto-populates line_0_tax_rate with 8",
+    )?;
+
+    // A counter sale line with `tax_code: null` is 0%; only an absent key takes
+    // the product default.
+    let taxed_product = write(
+        db,
+        &plans,
+        &manager,
+        "core.product.create",
+        json!({"code": "TAX-COUNTER", "name": "Taxed counter bun", "kind": "goods", "base_unit": "piece"}),
+    )
+    .await?;
+    let taxed_product_id = taxed_product["id"].as_i64().ok_or(Error::Invalid)?;
+    write(
+        db,
+        &plans,
+        &manager,
+        "commerce.sales.product_rule.save",
+        json!({"company_id": COMPANY, "product_id": taxed_product_id, "default_tax_code": "SST6"}),
+    )
+    .await?;
+    let counter = write(
+        db,
+        &plans,
+        &manager,
+        "commerce.sales.counter_sale.post",
+        json!({
+            "company_id": COMPANY,
+            "currency_code": "MYR",
+            "prices_include_tax": false,
+            "lines": [
+                {"product_id": taxed_product_id, "quantity": "1", "unit_price": "100.00", "tax_code": null},
+                {"product_id": taxed_product_id, "quantity": "1", "unit_price": "100.00"}
+            ]
+        }),
+    )
+    .await?;
+    let counter_facts = &counter["order"]["facts"];
+    check(
+        counter_facts["lines"][0]["tax_total"] == "0.00"
+            && counter_facts["lines"][1]["tax_total"] == "6.00"
+            && counter_facts["total"] == "206.00",
+        "a counter sale line with tax_code null is 0% while an omitted one takes the 6% default",
     )?;
 
     // Also prove empty active catalog (`Ok(Some([]))`) still accepts NONE/blank 0%

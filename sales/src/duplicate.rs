@@ -407,6 +407,11 @@ async fn prepare_copy(
         .as_array()
         .map(Vec::as_slice)
         .unwrap_or(&[]);
+    let default_inclusive = source
+        .facts
+        .get("prices_include_tax")
+        .and_then(Value::as_bool)
+        .unwrap_or(false);
     let input_lines = prepare_source_lines(c, scope, &svc.records, source_lines).await?;
     let (lines, subtotal, tax_total) = prepare::resolve_lines(
         c,
@@ -415,8 +420,8 @@ async fn prepare_copy(
         dest_company,
         &customer_kind,
         customer_id,
-        &curr.code,
-        places,
+        &curr,
+        default_inclusive,
         &price_on,
         &input_lines,
         &svc.records,
@@ -437,6 +442,7 @@ async fn prepare_copy(
         "contact_code": Value::Null,
         "contact_name": Value::Null,
         "currency_code": curr.code,
+        "prices_include_tax": default_inclusive,
         "price_on": price_on,
         "valid_until": valid_until,
         "reference": reference,

@@ -40,7 +40,8 @@
 {{ history }}
 {{ bottom_panels }}
 {% else %}
-{{ toolbar }}{{ body }}{{ pagination }}
+{% if !tabs.is_empty() %}{{ tabs }}{% endif %}
+{% if counter_active %}{{ counter_html }}{% else %}{{ toolbar }}{{ body }}{{ pagination }}{% endif %}
 {% endif %}
 {% if editing %}
 {% call dialog::modal(id="commerce-create",title=create_title,cancel_event="close",width=bilibi_ui::ModalWidth::Wide,owns_flash=true,messages=flash,close_icon=true) %}
@@ -74,7 +75,7 @@
 {% endfor %}
 <div class="flex flex-wrap items-center gap-2">
 {% if (kind == "quotation" || kind == "order") && line_count < 100 %}{% call ui::button(button_type="submit",name="intent",value="add_line") %}+ Line{% endcall %}{% endif %}
-{% if counter_sale %}{% call ui::button(button_type="submit",name="intent",value="post_counter_sale",working="Checking…") %}Post counter sale{% endcall %}{% endif %}
+{% if counter_sale %}{% call ui::button(button_type="submit",name="intent",value="post_counter_sale",working="Posting…") %}Post counter sale{% endcall %}{% endif %}
 {% if (kind != "delivery" && kind != "return") || source_loaded %}
 {% call ui::button(button_type="submit",variant=bilibi_ui::ButtonVariant::Primary) %}Save draft{% endcall %}
 {% endif %}
