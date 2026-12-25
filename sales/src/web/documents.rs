@@ -77,6 +77,10 @@ pub(super) struct DocPanel {
     pub(super) spec: PanelSpec,
 }
 
+fn just_posted(q: &HashMap<String, String>) -> bool {
+    q.get("just_posted").map(String::as_str) == Some("1")
+}
+
 pub(super) struct DocState {
     pub(super) sales: Arc<Sales>,
     pub(super) currencies: Arc<bilibi_currency::Currencies>,
@@ -143,6 +147,7 @@ pub(super) struct DocState {
     pub(super) custom_ref_queries: HashMap<String, String>,
     pub(super) pending: Option<(String, String, Value)>,
     pub(super) redirect: Option<String>,
+    pub(super) just_posted_counter: bool,
     pub(super) total: u64,
     pub(super) companies: Vec<crate::companies::Company>,
     pub(super) customer_names: HashMap<String, String>,
@@ -270,6 +275,7 @@ impl DocState {
             custom_ref_queries: HashMap::new(),
             pending: None,
             redirect: None,
+            just_posted_counter: id.is_some() && just_posted(q),
             total: 0,
             available_panels: p.panels.clone(),
             panels: Vec::new(),
@@ -734,6 +740,7 @@ impl LiveState<Scope, Error> for DocState {
                 LiveInput::Params(q) => {
                     self.company_touched = q.contains_key("company");
                     self.counter.set_tab(q);
+                    self.just_posted_counter = self.id.is_some() && just_posted(q);
                     self.list = list(q)?;
                     self.column_params = (*q).clone();
                     self.columns_open = false;

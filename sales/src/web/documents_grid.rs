@@ -61,6 +61,15 @@ pub(super) fn render_lines_worksheet(
         .and_then(|codes| codes.first())
         .map(|tc| tc.code.as_str())
         .unwrap_or("NONE");
+    let (amount_formula, tax_formula) =
+        if record.facts.get("prices_include_tax") == Some(&Value::Bool(true)) {
+            (
+                "(quantity * unit_price) * 100 / (100 + tax_rate)",
+                "(quantity * unit_price) - subtotal",
+            )
+        } else {
+            ("quantity * unit_price", "subtotal * tax_rate / 100")
+        };
     let columns = vec![
         WorksheetColumn::text("description", "Description")
             .width("min-w-56")
@@ -86,8 +95,8 @@ pub(super) fn render_lines_worksheet(
             .width("w-24 min-w-24")
             .default_value("0"),
         // Tax is worked out from the rounded amount, as the save does.
-        WorksheetColumn::computed("subtotal", "Amount", "quantity * unit_price").width("w-24"),
-        WorksheetColumn::computed("tax_total", "Tax", "subtotal * tax_rate / 100").width("w-24"),
+        WorksheetColumn::computed("subtotal", "Amount", amount_formula).width("w-24"),
+        WorksheetColumn::computed("tax_total", "Tax", tax_formula).width("w-24"),
         WorksheetColumn::computed("total", "Total", "subtotal + tax_total").width("w-28"),
     ];
     let rows = lines

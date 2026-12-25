@@ -179,7 +179,12 @@ impl DocState {
                 self.form.clear();
                 if self.id.is_none() {
                     if let Some(id) = out["id"].as_i64().or_else(|| out["result"]["id"].as_i64()) {
-                        self.redirect = Some(format!("{}/{id}", path_for_kind(self.kind)));
+                        let suffix = if key == "commerce.sales.counter_sale.post" {
+                            "?just_posted=1"
+                        } else {
+                            ""
+                        };
+                        self.redirect = Some(format!("{}/{id}{suffix}", path_for_kind(self.kind)));
                     }
                 }
                 Ok(true)
@@ -474,7 +479,9 @@ impl DocState {
                 self.save_grid_lines(db, scope, credential, v).await?;
             }
             "undo_counter_sale" => {
-                if let Some(record) = self.record.clone().filter(|r| r.company_id > 0) {
+                if let Some(record) = self.record.clone().filter(|r| {
+                    r.company_id > 0 && super::counter_view::can_undo_counter_order(self, r)
+                }) {
                     let call = Call {
                         scope,
                         credential,
@@ -488,6 +495,7 @@ impl DocState {
                     });
                     match self.contracts.submit(db, &call, input).await {
                         Ok(_) => {
+                            self.just_posted_counter = false;
                             self.flash = Some((
                                 StatusKind::Success,
                                 format!("Sale #{} undone.", record.code),

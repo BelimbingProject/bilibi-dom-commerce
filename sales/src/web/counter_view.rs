@@ -333,7 +333,14 @@ pub(super) fn render_counter_tab(state: &DocState) -> Result<Html> {
 }
 
 pub(super) fn can_undo_counter_order(state: &DocState, record: &Record) -> bool {
-    if !state.manage
+    let just_created = state
+        .history
+        .first()
+        .and_then(|entry| text(entry, "at").parse::<jiff::Timestamp>().ok())
+        .is_some_and(|at| jiff::Timestamp::now().duration_since(at).as_secs() <= 300);
+    if !state.just_posted_counter
+        || !just_created
+        || !state.manage
         || record.kind != "order"
         || record.status != "confirmed"
         || record.undone_return_id.is_some()
