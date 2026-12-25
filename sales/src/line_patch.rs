@@ -492,14 +492,14 @@ async fn prepare_patch(
     let price_on = if has_price_on {
         let val = prepare::text(v, "price_on");
         if val.is_empty() {
-            prepare::today()
+            prepare::today(c, scope, co).await?
         } else {
             prepare::date(v, "price_on")?
         }
     } else {
         let stored = prepare::text(&old.facts, "price_on");
         if stored.is_empty() {
-            prepare::today()
+            prepare::today(c, scope, co).await?
         } else {
             stored.to_owned()
         }

@@ -151,8 +151,8 @@ pub(crate) async fn resolve_default_recipient(
                                          WHERE tenant_id=$1 AND person_id=$2 AND organisation_id=$3 \
                                            AND unlinked_at IS NULL \
                                            AND work_email IS NOT NULL \
-                                           AND (effective_from IS NULL OR effective_from <= (now() AT TIME ZONE 'UTC')::date) \
-                                           AND (effective_to IS NULL OR effective_to >= (now() AT TIME ZONE 'UTC')::date) \
+                                           AND (effective_from IS NULL OR effective_from <= (SELECT base_company_today($1,NULL))) \
+                                           AND (effective_to IS NULL OR effective_to >= (SELECT base_company_today($1,NULL))) \
                                          ORDER BY id DESC LIMIT 1",
                                         &[&scope.tenant(), &contact_id, &org_id],
                                     )
@@ -404,7 +404,7 @@ async fn prepare_send(
     }
 
     let valid_until = prepare::text(&record.facts, "valid_until");
-    let today = prepare::today();
+    let today = prepare::today(c, scope, company).await?;
     if valid_until < today.as_str() {
         return Err(bilibi_agent_api::invalid(
             "valid_until",

@@ -363,7 +363,7 @@ async fn prepare_copy(
     .await?;
     let places = curr.minor_units;
 
-    let today_str = prepare::today();
+    let today_str = prepare::today(c, scope, dest_company).await?;
     let price_on = match v.get("price_on") {
         None | Some(Value::Null) => today_str.clone(),
         Some(_) if prepare::text(v, "price_on").is_empty() => today_str.clone(),

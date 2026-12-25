@@ -158,8 +158,8 @@ pub(crate) async fn run(
              AND NOT EXISTS (SELECT 1 FROM company_relationships r \
              JOIN company_relationship_roles role ON role.tenant_id=r.tenant_id AND role.id=r.role_id \
              WHERE r.tenant_id=c.tenant_id AND r.target_organisation_id=c.id AND r.unlinked_at IS NULL \
-             AND (r.effective_from IS NULL OR r.effective_from<=CURRENT_DATE) \
-             AND (r.effective_to IS NULL OR r.effective_to>=CURRENT_DATE) \
+             AND (r.effective_from IS NULL OR r.effective_from<=base_company_today(r.tenant_id,NULL)) \
+             AND (r.effective_to IS NULL OR r.effective_to>=base_company_today(r.tenant_id,NULL)) \
              AND role.code IN ('customer','vendor','prospect')) \
              ORDER BY c.id LIMIT 1",
             &[&TENANT, &COMPANY],

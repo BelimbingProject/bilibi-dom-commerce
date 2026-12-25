@@ -119,6 +119,8 @@ pub(super) struct DocState {
     pub(super) display_policy: Arc<DisplayPolicy>,
     pub(super) locales: Arc<bilibi_locale::Locales>,
     pub(super) display: DisplayContext,
+    /// Today where the person works, for a new document's pricing date.
+    today: String,
     pub(super) column_params: HashMap<String, String>,
     pub(super) columns_open: bool,
     pub(super) rows: Vec<Record>,
@@ -242,6 +244,7 @@ impl DocState {
             display_policy: p.display.clone(),
             locales: p.locales.clone(),
             display: DisplayContext::anonymous(),
+            today: String::new(),
             column_params: q.clone(),
             columns_open: false,
             rows: vec![],
@@ -347,6 +350,9 @@ impl DocState {
     pub(super) async fn load(&mut self, db: &mut Db, s: &Scope) -> Result<()> {
         let c = db.get().await?;
         self.companies = crate::companies::allowed(&**c, s, VIEW).await?;
+        self.today = bilibi_datetime::company_today(&**c, s, s.current_company())
+            .await?
+            .to_string();
         let allowed: Vec<i64> = self.companies.iter().map(|company| company.id).collect();
         let locale = self.locales.resolve(&**c, s, None).await?.locale;
         self.display = self.display_policy.display(&**c, s, None, locale).await?;
@@ -698,13 +704,7 @@ impl DocState {
     pub(super) fn open_new(&mut self) {
         self.editing = true;
         self.form.clear();
-        self.form.insert(
-            "price_on".into(),
-            jiff::Timestamp::now()
-                .to_zoned(jiff::tz::TimeZone::UTC)
-                .date()
-                .to_string(),
-        );
+        self.form.insert("price_on".into(), self.today.clone());
         self.errors.clear();
         self.line_count = 1;
         self.source = None;

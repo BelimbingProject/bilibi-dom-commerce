@@ -164,6 +164,10 @@ impl Download<Scope, Error> for DeliveryPrint {
                 .sales
                 .get(r.db, r.scope, company.get(), "delivery", id)
                 .await?;
+            let zone = {
+                let client = r.db.get().await?;
+                bilibi_datetime::company_zone(&**client, r.scope, Some(company)).await?
+            };
             let ship_date = if record.status == "draft" {
                 None
             } else {
@@ -173,7 +177,7 @@ impl Download<Scope, Error> for DeliveryPrint {
                     .find(|event| event["to"] == "shipped")
                     .or_else(|| history.iter().find(|event| event["to"] == "delivered"))
                     .and_then(|event| event["at"].as_str()?.parse::<jiff::Timestamp>().ok())
-                    .map(|when| when.to_zoned(jiff::tz::TimeZone::UTC).date())
+                    .map(|when| when.to_zoned(zone).date())
             };
             let client = r.db.get_mut().await?;
             let language = self
