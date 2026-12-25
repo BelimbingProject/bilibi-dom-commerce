@@ -85,7 +85,7 @@ WHERE p.tenant_id = $1 AND p.company_id = $2 AND char_length(p.lot_code) = 120
 ORDER BY p.intake_id, p.part_index;
 ```
 
-Run the normal migration batch through 012 before restarting workers. Keep 011 applied. Migration 012 checks the original warehouse event and restores complete codes up to 255 characters. It rebuilds matching draft and shipped allocations in packing order, including partial quantities. It preserves the old code in `legacy_lot_code`. Check unresolved parts and flagged deliveries separately, including all chunks and deliveries without packing links that contain a suspected legacy code.
+Run the normal migration batch through 012 before restarting workers. Keep 011 applied. Migration 012 checks the original warehouse event and restores complete codes up to 255 characters. It rebuilds matching draft and shipped allocations in packing order, including partial quantities. It preserves the old code in `legacy_lot_code`. Check unresolved parts and flagged deliveries separately, including all chunks. A suspected copied code can require review on any delivery, including one linked to another packing list. Settled deliveries with verified allocations stay out of the review list.
 
 ```sql
 SELECT intake_id, part_index, event_id, source_order_line_number, quantity, legacy_lot_code

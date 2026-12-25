@@ -91,59 +91,6 @@ CREATE FUNCTION commerce_sales_upgrade_line_lots(
   END FROM allocation
 $$;
 
-WITH delivery_lines AS (
-  SELECT d.tenant_id, d.company_id, d.id, d.facts->>'packing_list_id' AS packing_list_id,
-         line, line->>'product_id' AS product_id
-  FROM commerce_sales_documents d
-  CROSS JOIN LATERAL jsonb_array_elements(
-    CASE WHEN jsonb_typeof(d.facts->'lines') = 'array' THEN d.facts->'lines' ELSE '[]'::jsonb END
-  ) AS line
-  WHERE d.kind = 'delivery'
-), suspect_parts AS (
-  SELECT tenant_id, company_id, intake_id, source_order_line_number, product_id,
-         commerce_sales_trim_lot_code(legacy_lot_code) AS code
-  FROM commerce_sales_packing_parts
-  WHERE legacy_lot_code IS NOT NULL AND lot_code IS DISTINCT FROM legacy_lot_code
-), suspect_choices AS (
-  SELECT tenant_id, company_id, product_id::text AS product_id, code FROM suspect_parts
-  UNION
-  SELECT p.tenant_id, p.company_id, l.product_id, p.code
-  FROM suspect_parts p
-  JOIN commerce_sales_packing_intakes i
-    ON (i.tenant_id, i.company_id, i.id) = (p.tenant_id, p.company_id, p.intake_id)
-  JOIN delivery_lines l
-    ON (l.tenant_id, l.company_id) = (i.tenant_id, i.company_id)
-   AND (l.id = i.delivery_id OR l.packing_list_id = i.packing_list_id::text)
-   AND l.line->>'order_line_number' = p.source_order_line_number::text
-  WHERE EXISTS (
-    SELECT 1 FROM jsonb_array_elements(
-      CASE WHEN jsonb_typeof(l.line->'lots') = 'array' THEN l.line->'lots' ELSE '[]'::jsonb END
-    ) AS lot
-    WHERE commerce_sales_trim_lot_code(lot->>'lot_code') = p.code
-  )
-)
-UPDATE commerce_sales_documents d
-SET packing_lot_review = true
-WHERE d.kind = 'delivery' AND d.status <> 'cancelled'
-  AND NOT EXISTS (
-    SELECT 1 FROM commerce_sales_packing_intakes i
-    WHERE (i.tenant_id, i.company_id) = (d.tenant_id, d.company_id)
-      AND (i.delivery_id = d.id OR i.packing_list_id::text = d.facts->>'packing_list_id')
-  )
-  AND EXISTS (
-    SELECT 1
-    FROM delivery_lines l
-    JOIN suspect_choices s USING (tenant_id, company_id)
-    WHERE (l.tenant_id, l.company_id, l.id) = (d.tenant_id, d.company_id, d.id)
-      AND (s.product_id = l.product_id OR coalesce(s.product_id, '') !~ '^[1-9][0-9]*$')
-      AND (commerce_sales_trim_lot_code(l.line->>'lot_code') = s.code OR EXISTS (
-        SELECT 1 FROM jsonb_array_elements(
-          CASE WHEN jsonb_typeof(l.line->'lots') = 'array' THEN l.line->'lots' ELSE '[]'::jsonb END
-        ) AS lot
-        WHERE commerce_sales_trim_lot_code(lot->>'lot_code') = s.code
-      ))
-  );
-
 DO $$
 DECLARE
   doc record;
@@ -157,44 +104,102 @@ DECLARE
   review boolean;
   payload jsonb;
   part_count integer;
+  line_position bigint;
+  has_legacy boolean;
 BEGIN
   FOR doc IN
-    WITH affected AS (
+    WITH delivery_lines AS (
+      SELECT d.tenant_id, d.company_id, d.id, d.facts->>'packing_list_id' AS packing_list_id,
+             elem AS facts_line, position, elem->>'product_id' AS product_id
+      FROM commerce_sales_documents d
+      CROSS JOIN LATERAL jsonb_array_elements(
+        CASE WHEN jsonb_typeof(d.facts->'lines') = 'array' THEN d.facts->'lines' ELSE '[]'::jsonb END
+      ) WITH ORDINALITY AS entries(elem, position)
+      WHERE d.kind = 'delivery'
+    ), suspect_parts AS (
+      SELECT tenant_id, company_id, intake_id, source_order_line_number, product_id,
+             commerce_sales_trim_lot_code(legacy_lot_code) AS code
+      FROM commerce_sales_packing_parts
+      WHERE legacy_lot_code IS NOT NULL AND lot_code IS DISTINCT FROM legacy_lot_code
+    ), suspect_choices AS (
+      SELECT tenant_id, company_id, product_id::text AS product_id, code FROM suspect_parts
+      UNION
+      SELECT p.tenant_id, p.company_id, l.product_id, p.code
+      FROM suspect_parts p
+      JOIN commerce_sales_packing_intakes i
+        ON (i.tenant_id, i.company_id, i.id) = (p.tenant_id, p.company_id, p.intake_id)
+      JOIN delivery_lines l
+        ON (l.tenant_id, l.company_id) = (i.tenant_id, i.company_id)
+       AND (l.id = i.delivery_id OR l.packing_list_id = i.packing_list_id::text)
+       AND l.facts_line->>'order_line_number' = p.source_order_line_number::text
+      WHERE EXISTS (
+        SELECT 1 FROM jsonb_array_elements(
+          CASE WHEN jsonb_typeof(l.facts_line->'lots') = 'array' THEN l.facts_line->'lots' ELSE '[]'::jsonb END
+        ) AS lot
+        WHERE commerce_sales_trim_lot_code(lot->>'lot_code') = p.code
+      )
+    ), copied AS (
+      SELECT l.tenant_id, l.company_id, l.id, array_agg(l.position) AS positions
+      FROM delivery_lines l
+      WHERE EXISTS (
+        SELECT 1
+        FROM suspect_choices s
+        WHERE (s.tenant_id, s.company_id) = (l.tenant_id, l.company_id)
+          AND (s.product_id = l.product_id OR coalesce(s.product_id, '') !~ '^[1-9][0-9]*$')
+          AND (commerce_sales_trim_lot_code(l.facts_line->>'lot_code') = s.code OR EXISTS (
+            SELECT 1 FROM jsonb_array_elements(
+              CASE WHEN jsonb_typeof(l.facts_line->'lots') = 'array' THEN l.facts_line->'lots' ELSE '[]'::jsonb END
+            ) AS lot
+            WHERE commerce_sales_trim_lot_code(lot->>'lot_code') = s.code
+          ))
+      )
+      GROUP BY l.tenant_id, l.company_id, l.id
+    ), affected AS (
       SELECT tenant_id, company_id, intake_id,
              bool_or(lot_code IS NULL OR source_order_line_number IS NULL) AS unresolved,
              bool_or(lot_code IS DISTINCT FROM legacy_lot_code) AS changed
       FROM commerce_sales_packing_parts WHERE legacy_lot_code IS NOT NULL
       GROUP BY tenant_id, company_id, intake_id
+    ), linked AS (
+      SELECT d.id, d.tenant_id, d.company_id,
+             i.id AS intake_id, i.sales_order_id, i.packing_list_id, a.unresolved, a.changed,
+             count(*) OVER (PARTITION BY i.id) AS chunks,
+             count(*) OVER (PARTITION BY d.id) AS links
+      FROM commerce_sales_packing_intakes i
+      LEFT JOIN affected a
+        ON (a.tenant_id, a.company_id, a.intake_id) = (i.tenant_id, i.company_id, i.id)
+      JOIN commerce_sales_documents d
+        ON d.tenant_id = i.tenant_id AND d.company_id = i.company_id AND d.kind = 'delivery'
+       AND (i.delivery_id = d.id OR d.facts->>'packing_list_id' = i.packing_list_id::text)
     )
     SELECT d.id, d.tenant_id, d.company_id, d.status, d.external_source, d.revision, d.number, d.facts,
-           i.id AS intake_id, i.sales_order_id, i.packing_list_id, a.unresolved, a.changed,
-           count(*) OVER (PARTITION BY i.id) AS chunks,
-           count(*) OVER (PARTITION BY d.id) AS links
-    FROM affected a
-    JOIN commerce_sales_packing_intakes i
-      ON (i.tenant_id, i.company_id, i.id) = (a.tenant_id, a.company_id, a.intake_id)
-    JOIN commerce_sales_documents d
-      ON d.tenant_id = i.tenant_id AND d.company_id = i.company_id AND d.kind = 'delivery'
-     AND (i.delivery_id = d.id OR (d.facts->>'packing_list_id')::bigint = i.packing_list_id)
+           l.intake_id, l.sales_order_id, l.packing_list_id, l.unresolved, l.changed,
+           l.chunks, l.links, c.positions AS copied_positions
+    FROM commerce_sales_documents d
+    LEFT JOIN linked l USING (tenant_id, company_id, id)
+    LEFT JOIN copied c USING (tenant_id, company_id, id)
+    WHERE d.status <> 'cancelled' AND (l.unresolved IS NOT NULL OR c.positions IS NOT NULL)
   LOOP
-    CONTINUE WHEN doc.status = 'cancelled';
     -- Chunking started with the full-code subscriber. Never apply the first
     -- part of an intake independently to each chunk.
     IF doc.chunks > 1 AND NOT doc.changed AND NOT doc.unresolved AND doc.links = 1
+       AND doc.copied_positions IS NULL
        AND doc.facts->>'packing_list_id' = doc.packing_list_id::text
        AND doc.facts->>'order_id' = doc.sales_order_id::text THEN
       CONTINUE;
     END IF;
-    review := doc.unresolved OR doc.chunks <> 1 OR doc.links <> 1
-           OR doc.facts ? 'packing_chunk'
-           OR doc.status NOT IN ('draft','shipped') OR doc.external_source IS NOT NULL
+    review := doc.intake_id IS NULL OR coalesce(doc.unresolved, false)
+           OR doc.chunks <> 1 OR doc.links <> 1 OR doc.facts ? 'packing_chunk'
            OR doc.facts->>'order_id' IS DISTINCT FROM doc.sales_order_id::text
            OR (doc.facts ? 'packing_list_id' AND doc.facts->>'packing_list_id' IS DISTINCT FROM doc.packing_list_id::text)
            OR jsonb_typeof(doc.facts->'lines') IS DISTINCT FROM 'array';
     lines := '[]'::jsonb;
     IF NOT review THEN
       part_count := jsonb_array_length(doc.facts->'lines');
-      FOR line IN SELECT * FROM jsonb_array_elements(doc.facts->'lines') LOOP
+      FOR line, line_position IN
+        SELECT elem, position FROM jsonb_array_elements(doc.facts->'lines') WITH ORDINALITY AS entries(elem, position)
+        ORDER BY position
+      LOOP
         IF coalesce(line->>'order_line_number','') !~ '^[1-9][0-9]{0,8}$'
            OR coalesce(line->>'quantity','') !~ '^[0-9]+(\.[0-9]+)?$' THEN
           review := true;
@@ -202,12 +207,13 @@ BEGIN
         END IF;
         order_line := (line->>'order_line_number')::integer;
         qty := (line->>'quantity')::numeric;
-        IF EXISTS (
+        SELECT EXISTS (
           SELECT 1 FROM commerce_sales_packing_parts
           WHERE tenant_id = doc.tenant_id AND company_id = doc.company_id
             AND intake_id = doc.intake_id AND source_order_line_number = order_line
             AND legacy_lot_code IS NOT NULL
-        ) THEN
+        ) INTO has_legacy;
+        IF has_legacy OR line_position = ANY(doc.copied_positions) THEN
           bare_line := line - 'lots' - 'lot_code';
           repaired := commerce_sales_upgrade_line_lots(
             doc.tenant_id, doc.company_id, doc.intake_id, order_line, qty, false);
@@ -216,10 +222,14 @@ BEGIN
             EXIT;
           END IF;
           IF line <> (bare_line || repaired) THEN
+            IF NOT has_legacy OR doc.status NOT IN ('draft','shipped') OR doc.external_source IS NOT NULL
+               OR doc.revision > (CASE WHEN doc.status = 'draft' THEN 1 ELSE 2 END) THEN
+              review := true;
+              EXIT;
+            END IF;
             expected := commerce_sales_upgrade_line_lots(
               doc.tenant_id, doc.company_id, doc.intake_id, order_line, qty, true);
-            IF line <> (bare_line || expected)
-               OR doc.revision > (CASE WHEN doc.status = 'draft' THEN 1 ELSE 2 END) THEN
+            IF line <> (bare_line || expected) THEN
               review := true;
               EXIT;
             END IF;
@@ -231,7 +241,7 @@ BEGIN
               'order_number', doc.facts->'order_number', 'order_revision', doc.facts->'order_revision',
               'customer_kind', doc.facts->'customer_kind', 'customer_id', doc.facts->'customer_id',
               'customer_code', doc.facts->'customer_code', 'reference', doc.facts->'reference',
-              'part_index', jsonb_array_length(lines) + 1, 'part_count', part_count,
+              'part_index', line_position, 'part_count', part_count,
               'lines', jsonb_build_array(line)
             );
             IF part_count > 100 OR octet_length(

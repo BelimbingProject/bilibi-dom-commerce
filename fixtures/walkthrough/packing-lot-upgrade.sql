@@ -23,10 +23,14 @@ CREATE TABLE base_events (
 -- Two warehouse lots, same 120 characters. The last packed unit only
 -- partly fits. The second line was explicitly assigned by staff.
 INSERT INTO commerce_sales_documents (id, tenant_id, company_id, kind, number, status, facts)
-SELECT n, 1, 2, 'delivery', n, CASE WHEN n IN (2,8) THEN 'shipped' WHEN n=3 THEN 'delivered' ELSE 'draft' END,
+SELECT n, 1, 2, 'delivery', n, CASE WHEN n IN (2,8) THEN 'shipped' WHEN n IN (3,5,6) THEN 'delivered' ELSE 'draft' END,
        jsonb_build_object('order_id', 55, 'packing_list_id', n, 'lines',
-         '[{"order_line_number":1,"quantity":"1.5"},
-           {"order_line_number":2,"quantity":"1","lot_code":"EXPLICIT"}]'::jsonb)
+         jsonb_build_array(
+           '{"order_line_number":1,"quantity":"1.5"}'::jsonb ||
+             CASE WHEN n = 6 THEN jsonb_build_object('lot_code', repeat('界',120),
+               'lots', jsonb_build_array(jsonb_build_object('lot_code', repeat('界',120), 'quantity', '1.5')))
+               ELSE '{}'::jsonb END,
+           '{"order_line_number":2,"quantity":"1","lot_code":"EXPLICIT"}'::jsonb))
 FROM generate_series(1, 8) n;
 
 INSERT INTO commerce_sales_packing_intakes
@@ -102,6 +106,14 @@ SELECT event_id, 1, event_key, 'supply_chain/warehouse', 'supply_chain/warehouse
            'lot_code', repeat('😀',248)||lpad(part_index::text,2,'0')))
 FROM commerce_sales_packing_parts WHERE intake_id IN (17,18);
 
+INSERT INTO commerce_sales_documents (id, tenant_id, company_id, kind, number, status, facts)
+VALUES (19, 1, 2, 'delivery', 19, 'draft', jsonb_build_object(
+  'order_id', 55, 'packing_list_id', 11, 'lines', jsonb_build_array(
+    jsonb_build_object('order_line_number', 1, 'quantity', '1', 'lot_code', repeat('界',120)||'X',
+      'lots', jsonb_build_array(jsonb_build_object('lot_code', repeat('界',120)||'X', 'quantity', '1'))),
+    jsonb_build_object('order_line_number', 2, 'quantity', '1',
+      'lots', jsonb_build_array(jsonb_build_object('lot_code', repeat('界',120), 'quantity', '1'))))));
+
 \ir ../../sales/migrations/011-draft-delivery-lots.sql
 DO $$
 BEGIN
@@ -113,7 +125,12 @@ END $$;
 UPDATE commerce_sales_documents SET revision = revision + 1,
   facts = jsonb_set(facts, '{lines,0}', '{"order_line_number":1,"quantity":"1.5","lot_code":"MANUAL"}')
 WHERE id = 2;
-CREATE TEMP TABLE before_repair AS SELECT id, facts FROM commerce_sales_documents;
+UPDATE commerce_sales_documents SET revision = revision + 1,
+  facts = jsonb_set(facts, '{lines,0}', facts->'lines'->0 || jsonb_build_object(
+    'lot_code', repeat('界',120),
+    'lots', jsonb_build_array(jsonb_build_object('lot_code', repeat('界',120), 'quantity', '1.5'))))
+WHERE id = 7;
+CREATE TEMP TABLE before_repair AS SELECT id, facts, status, revision FROM commerce_sales_documents;
 
 \ir ../../sales/migrations/012-verify-packing-lots.sql
 DO $$
@@ -126,10 +143,10 @@ BEGIN
           AND facts #> '{lines,0,lot_code}' IS NULL AND revision = 2
           AND facts #>> '{lines,1,lot_code}' = 'EXPLICIT' AND NOT packing_lot_review
           FROM commerce_sales_documents WHERE id = 1), 'split in part order within reserved quantity';
-  ASSERT (SELECT array_agg(id ORDER BY id) = ARRAY[2,3,4,5,14,15,18]::bigint[]
+  ASSERT (SELECT array_agg(id ORDER BY id) = ARRAY[2,3,4,5,7,14,15,18,19]::bigint[]
           FROM commerce_sales_documents WHERE packing_lot_review), 'manual, settled, missing, foreign, copied and oversized allocations';
   ASSERT NOT EXISTS (SELECT FROM commerce_sales_documents d JOIN before_repair b USING (id)
-                     WHERE d.id NOT IN (1,8,17) AND d.facts <> b.facts), 'preserve all other allocations and history';
+                     WHERE d.id NOT IN (1,8,17) AND (d.facts, d.status, d.revision) IS DISTINCT FROM (b.facts, b.status, b.revision)), 'preserve all other allocations and history';
   ASSERT (SELECT count(*) = 10 FROM commerce_sales_packing_parts
           WHERE intake_id IN (4,5,10,12,13) AND lot_code IS NULL AND legacy_lot_code = prefix),
          'missing, foreign or mismatched evidence must stop intake';
