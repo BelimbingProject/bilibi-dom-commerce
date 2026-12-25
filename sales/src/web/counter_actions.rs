@@ -38,10 +38,18 @@ impl DocState {
                     if co > 0 {
                         if self.counter.company_id != Some(co) {
                             self.counter.last_sale = None;
+                            self.counter.customer = None;
+                            self.counter.customer_kind.clear();
+                            self.counter.customer_code.clear();
+                            self.counter.customer_name.clear();
+                            self.counter.customer_search.clear();
+                            self.counter.customer_open = false;
+                            self.counter.reference.clear();
                         }
                         self.company_touched = true;
                         self.list.filters.insert("company".into(), co.to_string());
                         self.counter.basket.clear();
+                        self.counter.reset_payment_fields();
                         self.counter.tax_loaded_company = None;
                     }
                 }
@@ -123,6 +131,9 @@ impl DocState {
                                 self.counter.basket.remove(idx);
                             }
                         }
+                        if self.counter.basket.is_empty() {
+                            self.counter.reset_payment_fields();
+                        }
                         self.counter.recalculate();
                     }
                 }
@@ -130,11 +141,7 @@ impl DocState {
             }
             "counter_clear_basket" => {
                 self.counter.basket.clear();
-                self.counter.cash_received.clear();
-                self.counter.first_method = "cash".into();
-                self.counter.split_method.clear();
-                self.counter.split_amount.clear();
-                self.counter.payment_ref.clear();
+                self.counter.reset_payment_fields();
                 self.counter.recalculate();
                 Ok(true)
             }
@@ -443,18 +450,13 @@ impl DocState {
                     undone_return_number: String::new(),
                 });
                 self.counter.basket.clear();
-                self.counter.cash_received.clear();
-                self.counter.first_method = "cash".into();
-                self.counter.split_method.clear();
-                self.counter.split_amount.clear();
-                self.counter.payment_ref.clear();
+                self.counter.reset_payment_fields();
                 self.counter.reference.clear();
                 self.counter.customer = None;
                 self.counter.customer_kind.clear();
                 self.counter.customer_code.clear();
                 self.counter.customer_name.clear();
                 self.counter.customer_search.clear();
-                self.counter.payment_open = false;
                 self.counter.customer_open = false;
                 self.counter.recalculate();
                 self.flash = None;

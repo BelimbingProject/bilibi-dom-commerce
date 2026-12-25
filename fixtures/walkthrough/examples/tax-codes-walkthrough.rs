@@ -1238,6 +1238,49 @@ async fn main() -> Result<()> {
         "Selecting SST8 in the quotation form auto-populates line_0_tax_rate with 8",
     )?;
 
+    // A counter sale line with `tax_code: null` is 0%; only an absent key takes
+    // the product default.
+    let taxed_product = write(
+        db,
+        &plans,
+        &manager,
+        "core.product.create",
+        json!({"code": "TAX-COUNTER", "name": "Taxed counter bun", "kind": "goods", "base_unit": "piece"}),
+    )
+    .await?;
+    let taxed_product_id = taxed_product["id"].as_i64().ok_or(Error::Invalid)?;
+    write(
+        db,
+        &plans,
+        &manager,
+        "commerce.sales.product_rule.save",
+        json!({"company_id": COMPANY, "product_id": taxed_product_id, "default_tax_code": "SST6"}),
+    )
+    .await?;
+    let counter = write(
+        db,
+        &plans,
+        &manager,
+        "commerce.sales.counter_sale.post",
+        json!({
+            "company_id": COMPANY,
+            "currency_code": "MYR",
+            "prices_include_tax": false,
+            "lines": [
+                {"product_id": taxed_product_id, "quantity": "1", "unit_price": "100.00", "tax_code": null},
+                {"product_id": taxed_product_id, "quantity": "1", "unit_price": "100.00"}
+            ]
+        }),
+    )
+    .await?;
+    let counter_facts = &counter["order"]["facts"];
+    check(
+        counter_facts["lines"][0]["tax_total"] == "0.00"
+            && counter_facts["lines"][1]["tax_total"] == "6.00"
+            && counter_facts["total"] == "206.00",
+        "a counter sale line with tax_code null is 0% while an omitted one takes the 6% default",
+    )?;
+
     // Also prove empty active catalog (`Ok(Some([]))`) still accepts NONE/blank 0%
     // while refusing unknown codes with a clear "no active tax codes" message.
     {

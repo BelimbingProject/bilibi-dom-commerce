@@ -188,11 +188,14 @@ async fn enrich_counter_input(
             let code_blank = prepare::text(line, "tax_code").is_empty();
             let rate_blank = prepare::text(line, "tax_rate").is_empty();
             if code_blank && rate_blank {
-                let product_default = line
-                    .get("product_id")
-                    .and_then(Value::as_i64)
-                    .and_then(|pid| rule_tax.get(&pid).cloned())
-                    .or_else(|| company_tax.clone());
+                let product_default = if line.get("tax_code").is_none() {
+                    line.get("product_id")
+                        .and_then(Value::as_i64)
+                        .and_then(|pid| rule_tax.get(&pid).cloned())
+                        .or_else(|| company_tax.clone())
+                } else {
+                    None
+                };
                 if let Some(code) = product_default {
                     if catalog_mounted {
                         line["tax_code"] = json!(code);

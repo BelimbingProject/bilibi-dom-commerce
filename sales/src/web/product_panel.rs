@@ -148,35 +148,32 @@ impl ProductCounterPanel {
         let Some(company) = self.company_id else {
             return Ok(());
         };
-        match event {
-            "save_product_counter_rule" => {
-                let form = posted(v);
-                let tax_code = form
-                    .get("default_tax_code")
-                    .map(|s| s.trim().to_owned())
-                    .unwrap_or_default();
-                let call = Call {
-                    scope,
-                    credential,
-                    service: PAGES,
-                    event: "save_product_counter_rule",
-                    contract: PRODUCT_RULE_SAVE_OP,
-                };
-                let input = json!({
-                    "company_id": company,
-                    "product_id": self.product_id,
-                    "default_tax_code": if tax_code.is_empty() { Value::Null } else { json!(tax_code) },
-                });
-                match self.contracts.submit(db, &call, input).await {
-                    Ok(_) => {
-                        self.flash = Some((StatusKind::Success, "Saved.".into()));
-                    }
-                    Err(err) => {
-                        self.flash = Some((StatusKind::Error, contract_error_message(&err)));
-                    }
+        if event == "save_product_counter_rule" {
+            let form = posted(v);
+            let tax_code = form
+                .get("default_tax_code")
+                .map(|s| s.trim().to_owned())
+                .unwrap_or_default();
+            let call = Call {
+                scope,
+                credential,
+                service: PAGES,
+                event: "save_product_counter_rule",
+                contract: PRODUCT_RULE_SAVE_OP,
+            };
+            let input = json!({
+                "company_id": company,
+                "product_id": self.product_id,
+                "default_tax_code": if tax_code.is_empty() { Value::Null } else { json!(tax_code) },
+            });
+            match self.contracts.submit(db, &call, input).await {
+                Ok(_) => {
+                    self.flash = Some((StatusKind::Success, "Saved.".into()));
+                }
+                Err(err) => {
+                    self.flash = Some((StatusKind::Error, contract_error_message(&err)));
                 }
             }
-            _ => {}
         }
         Ok(())
     }

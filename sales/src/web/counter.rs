@@ -152,6 +152,15 @@ impl CounterState {
         };
     }
 
+    pub(super) fn reset_payment_fields(&mut self) {
+        self.cash_received.clear();
+        self.first_method = "cash".into();
+        self.split_method.clear();
+        self.split_amount.clear();
+        self.payment_ref.clear();
+        self.payment_open = false;
+    }
+
     fn pricing_customer(&self) -> Option<(String, i64)> {
         self.customer
             .as_deref()

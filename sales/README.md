@@ -164,6 +164,8 @@ Commerce declares these Base event types for downstream consumers. `order_confir
 - `commerce/sales.counter_sale_posted`: a counter sale was confirmed and delivered in one step, carrying its order/delivery IDs, customer, totals, `prices_include_tax`, resolved `tenders`, `paid_total` and `change_due`.
 - `commerce/sales.counter_sale_undone`: a posted counter sale was reversed in full through a received sales return (`return_id`, `return_number`, totals and `tenders`).
 
+Every consumer of `order_confirmed`, `order_status_changed`, `return_received` or `invoice_requested` must accept version 2 before this Commerce revision is mounted. Under ADR 46, a subscription that does not read the published version is switched off: the server starts, but that consumer does nothing for those events. So the consumer updates that accept versions 1 and 2 land first, in this merge order: Finance, Factory, Supply Chain, Planning, then Commerce. `invoice::receiver_mounted()` does not check this: it confirms that Finance publishes `finance/receivables.invoice_draft_created` version 1 and that its `invoice_requests` subscriber is mounted, not which `invoice_requested` versions that subscriber accepts.
+
 A record loaded from another system does not publish `order_created`, `order_confirmed` or `order_status_changed`, even when it is stored as confirmed. Finishing that record does not publish `order_confirmed`, `order_status_changed` or `delivery_delivered`. There is no agent operation that sets the source mark or Finished, and no clear operation.
 
 Publication happens on the document's audited transaction. Refusal or publication failure rolls back the complete write. There is no Finance or Factory dependency, port, SQL reference or invoice write.
