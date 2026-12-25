@@ -1,0 +1,148 @@
+{% import "components.html" as ui %}
+{% import "forms.html" as forms %}
+{% import "feedback.html" as feedback %}
+<div class="ui-stack">
+{% if let Some(last) = last_sale %}
+{% call ui::card(id="counter-last-sale") %}
+<div class="flex flex-wrap items-center justify-between gap-2">
+<div class="flex flex-wrap items-center gap-2">
+{% if last.undone %}
+{% call ui::badge(kind=bilibi_ui::BadgeKind::Warning) %}Undone{% endcall %}
+<span class="text-sm font-medium text-ink">Sale #{{ last.order_number }} undone by return #{{ last.return_number }}</span>
+{% else %}
+{% call ui::badge(kind=bilibi_ui::BadgeKind::Success) %}Paid{% endcall %}
+<span class="text-sm font-medium text-ink tabular-nums">Sale #{{ last.order_number }} · {{ last.total_label }} · {{ last.payment_label }}</span>
+{% if !last.change_label.is_empty() %}
+<span class="text-sm font-semibold text-ink tabular-nums">Change {{ last.change_label }}</span>
+{% endif %}
+{% endif %}
+</div>
+<div class="flex flex-wrap items-center gap-2">
+{% call ui::button(id="counter-last-receipt", href=last.receipt_url, variant=bilibi_ui::ButtonVariant::Primary, class="ui-touch-target") %}Receipt{% endcall %}
+{% if !last.undone && manage %}
+{% call ui::button(id="counter-last-undo", button_type="button", class="ui-touch-target", event="counter_undo", working="Undoing…") %}Undo{% endcall %}
+{% endif %}
+{% if last.undone && !last.return_url.is_empty() %}
+{% call ui::button(id="counter-last-return", href=last.return_url, class="ui-touch-target") %}Return #{{ last.return_number }}{% endcall %}
+{% endif %}
+{% call ui::button(id="counter-last-open", href=last.order_url, class="ui-touch-target") %}Order #{{ last.order_number }}{% endcall %}
+</div>
+</div>
+{% endcall %}
+{% endif %}
+{% if show_company_picker %}
+{% call forms::form(id="counter-company-form", event="counter_company", change=true) %}
+{% call forms::input(field=company_field) %}{% endcall %}
+{% endcall %}
+{% endif %}
+<div class="grid grid-cols-1 items-start gap-3 lg:grid-cols-3">
+<div class="lg:col-span-2">
+{% call ui::card(id="counter-products-card", title="Products") %}
+<div class="ui-stack">
+{% call forms::form(id="counter-search-form", event="counter_search", change=true) %}
+{% call forms::input(field=search_field) %}{% endcall %}
+{% endcall %}
+{% if products.is_empty() %}
+{{ empty_products }}
+{% else %}
+<div id="counter-product-grid" class="grid grid-cols-1 gap-2 sm:grid-cols-2">
+{% for item in products %}
+<button type="button" id="counter-product-{{ item.id }}" data-event="counter_tap_product" data-value-key="{{ item.id }}"{% if !can_sell %} disabled{% endif %} class="ui-button flex min-h-11 w-full items-center justify-between gap-2 rounded-md border border-control-line bg-surface px-3 py-2 text-left transition hover:bg-surface-sunken focus-visible:outline-none disabled:cursor-not-allowed disabled:opacity-50">
+<span class="min-w-0 flex-1">
+<span class="block truncate text-sm font-medium text-ink">{{ item.name }}</span>
+<span class="block truncate text-xs text-ink-muted">{{ item.meta }}</span>
+</span>
+<span class="shrink-0 text-sm font-semibold text-ink tabular-nums">{{ item.price_label }}</span>
+</button>
+{% endfor %}
+</div>
+{% endif %}
+</div>
+{% endcall %}
+</div>
+<div>
+{% call ui::card(id="counter-sale-card", title="Current sale", card_actions=tax_toggle) %}
+{% if basket.is_empty() %}
+<p id="counter-empty-basket" class="text-sm text-ink-muted">Tap a product to start a sale.</p>
+{% else %}
+{% call forms::form(id="counter-sale-form", event="counter_draft", change=true) %}
+<div id="counter-basket-lines" class="divide-y divide-line">
+{% for line in basket %}
+<div id="counter-line-{{ line.index }}" class="py-2 first:pt-0">
+<div class="flex items-start justify-between gap-2">
+<div class="min-w-0 flex-1">
+<span class="block truncate text-sm font-medium text-ink">{{ line.name }}</span>
+<span class="block text-xs text-ink-muted">{{ line.meta }}</span>
+</div>
+<div class="flex items-center gap-1.5">
+<span class="text-sm font-semibold text-ink tabular-nums">{{ line.total_label }}</span>
+{% if can_sell %}
+{% call ui::icon_button(id=line.remove_id, icon="delete", label="Remove line", aria_label=line.remove_label, context=bilibi_ui::IconContext::Inline, kind=bilibi_ui::IconKind::Danger, event="counter_remove_line", name="line", value=line.index_str) %}{% endcall %}
+{% endif %}
+</div>
+</div>
+<div class="mt-1.5 flex flex-wrap items-center justify-between gap-2">
+<div class="flex items-center gap-1">
+{% call ui::button(id=line.dec_id, button_type="button", class="ui-touch-target", event="counter_dec_line", data_key=line.index_str, aria_label=line.dec_label, disabled=!can_sell) %}−{% endcall %}
+<input id="counter-qty-{{ line.index }}" type="text" inputmode="decimal" name="form[qty_{{ line.index }}]" value="{{ line.quantity }}" aria-label="Quantity for {{ line.name }}"{% if !can_sell %} readonly{% endif %} class="ui-touch-target h-6 w-20 rounded-md border border-control-line bg-surface px-2 text-center text-sm text-ink tabular-nums">
+{% call ui::button(id=line.inc_id, button_type="button", class="ui-touch-target", event="counter_inc_line", data_key=line.index_str, aria_label=line.inc_label, disabled=!can_sell) %}+{% endcall %}
+</div>
+<div class="flex items-center gap-1">
+<label for="counter-price-{{ line.index }}" class="text-xs text-ink-muted">{{ currency_code }}</label>
+<input id="counter-price-{{ line.index }}" type="text" inputmode="decimal" name="form[price_{{ line.index }}]" value="{{ line.unit_price }}" aria-label="Unit price for {{ line.name }}"{% if !can_sell %} readonly{% endif %} class="ui-touch-target h-6 w-24 rounded-md border border-control-line bg-surface px-2 text-right text-sm text-ink tabular-nums">
+</div>
+</div>
+</div>
+{% endfor %}
+</div>
+<div class="border-t border-line pt-2 space-y-1">
+<div class="flex items-center justify-between text-xs text-ink-muted">
+<span>Subtotal</span>
+<span id="counter-subtotal" class="tabular-nums">{{ subtotal_label }}</span>
+</div>
+<div class="flex items-center justify-between text-xs text-ink-muted">
+<span>Tax</span>
+<span id="counter-tax" class="tabular-nums">{{ tax_label }}</span>
+</div>
+<div class="flex items-center justify-between pt-1 text-base font-semibold text-ink">
+<span>Total</span>
+<span id="counter-total" class="tabular-nums">{{ total_label }}</span>
+</div>
+</div>
+{% if can_sell %}
+<div class="grid grid-cols-3 gap-2">
+{% call ui::button(id="counter-pay-cash", button_type="button", variant=bilibi_ui::ButtonVariant::Primary, class="w-full ui-touch-target", event="counter_pay", data_key="cash", working="Posting…") %}Cash{% endcall %}
+{% call ui::button(id="counter-pay-card", button_type="button", class="w-full ui-touch-target", event="counter_pay", data_key="card", working="Posting…") %}Card{% endcall %}
+{% call ui::button(id="counter-pay-qr", button_type="button", class="w-full ui-touch-target", event="counter_pay", data_key="qr", working="Posting…") %}QR{% endcall %}
+</div>
+{% call ui::fold(id="counter-payment-fold", title="Cash change and split payment", open=payment_open) %}
+{% if !quick_cash.is_empty() %}
+<div class="flex flex-wrap items-center gap-1.5">
+{% for chip in quick_cash %}
+{% call ui::button(button_type="button", class="ui-touch-target", event="counter_quick_cash", data_key=chip.raw) %}{{ chip.label }}{% endcall %}
+{% endfor %}
+</div>
+{% endif %}
+{% call forms::field_row(fields=payment_fields) %}{% endcall %}
+{% if !change_preview.is_empty() %}
+<div id="counter-change-due" class="flex items-center justify-between rounded-md bg-surface-sunken px-3 py-1.5 text-sm font-semibold text-ink">
+<span>Change due</span>
+<span class="tabular-nums">{{ change_preview }}</span>
+</div>
+{% endif %}
+<div class="flex flex-wrap items-center gap-2">
+{% call ui::button(id="counter-pay-split", button_type="button", variant=bilibi_ui::ButtonVariant::Primary, class="ui-touch-target", event="counter_pay", data_key="split", working="Posting…") %}Complete sale{% endcall %}
+{% call ui::button(id="counter-clear-basket", button_type="button", class="ui-touch-target", event="counter_clear_basket") %}Clear sale{% endcall %}
+</div>
+{% endcall %}
+{% call ui::fold(id="counter-customer-fold", title="Customer and reference", summary=customer_summary, open=customer_open) %}
+{{ customer_picker }}
+{% call forms::input(field=reference_field) %}{% endcall %}
+{% endcall %}
+{% endif %}
+{% endcall %}
+{% endif %}
+{% endcall %}
+</div>
+</div>
+</div>

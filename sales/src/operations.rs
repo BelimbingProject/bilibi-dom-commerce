@@ -453,6 +453,17 @@ pub(crate) async fn preview_write(
     let input = write.input(c, s, v).await?;
     Ok(write.prepare(c, s, &input, None).await?.review())
 }
+/// Preview one registered write on an open commit transaction.
+pub(crate) async fn preview_on_tx(
+    action: &'static str,
+    tx: &MutationTransaction<'_>,
+    s: &Scope,
+    v: &Value,
+) -> bilibi_agent_api::Result<Value> {
+    let write = Write(action);
+    let input = write.input(tx.sql(), s, v).await?;
+    Ok(write.prepare(tx.sql(), s, &input, Some(tx)).await?.review())
+}
 pub(crate) fn schema(action: &str) -> Value {
     if action == "delivery.create" {
         return json!({"type":"object","required":["company_id"],"properties":{
@@ -517,6 +528,7 @@ pub(crate) fn schema(action: &str) -> Value {
         "quantity":{"type":"string","maxLength":30},
         "unit":{"type":"string","maxLength":80},
         "unit_price":{"type":"string","maxLength":30,"description":"Up to 4 decimals, kept as entered; line amounts round to the currency's places."},
+        "price_includes_tax":{"type":"boolean","description":"Whether the unit price on this line includes tax."},
         "tax_code":{"type":"string","maxLength":50,"nullable":true,"description":"Company tax code (see commerce.sales.tax_codes.list when a tax catalog is mounted). Omit, pass null, or pass NONE for 0% tax."},
         "tax_rate":{"type":"string","maxLength":30,"nullable":true,"description":"Tax percentage (0 to 100). Optional when a tax catalog is mounted: omit to auto-fill from tax_code (or 0 for NONE/blank)."}
     }});
@@ -530,6 +542,7 @@ pub(crate) fn schema(action: &str) -> Value {
         "customer_code":{"type":"string","maxLength":255},
         "contact_id":{"type":"integer","minimum":1,"nullable":true},
         "currency_code":{"type":"string","maxLength":3},
+        "prices_include_tax":{"type":"boolean","description":"Whether unit prices on this document include tax (default false)."},
         "valid_until":{"type":"string","maxLength":10},
         "reference":{"type":"string","maxLength":200,"nullable":true},
         "incoterm_code":{"type":"string","maxLength":32,"nullable":true},
@@ -550,6 +563,7 @@ pub(crate) fn schema(action: &str) -> Value {
                 "customer_code",
                 "contact_id",
                 "currency_code",
+                "prices_include_tax",
                 "price_on",
                 "valid_until",
                 "reference",
@@ -575,6 +589,7 @@ pub(crate) fn schema(action: &str) -> Value {
                 "customer_code",
                 "contact_id",
                 "currency_code",
+                "prices_include_tax",
                 "price_on",
                 "valid_until",
                 "reference",
@@ -591,6 +606,7 @@ pub(crate) fn schema(action: &str) -> Value {
                 "customer_kind",
                 "customer_code",
                 "currency_code",
+                "prices_include_tax",
                 "price_on",
                 "reference",
                 "incoterm_code",
@@ -611,6 +627,7 @@ pub(crate) fn schema(action: &str) -> Value {
                 "customer_kind",
                 "customer_code",
                 "currency_code",
+                "prices_include_tax",
                 "price_on",
                 "reference",
                 "incoterm_code",

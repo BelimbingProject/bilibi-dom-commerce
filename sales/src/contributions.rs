@@ -4,8 +4,8 @@ use bilibi_events::{EventType, Events, EVENTS};
 use bilibi_menu::{MenuItem, Requirement};
 use bilibi_module_registry::{
     contributions::{
-        Access, CompanyScope, Method, PageWrites, Pending, Route, Seed, SeedAction, SeedMode,
-        PAGE_WRITES, ROUTES, SEEDS,
+        Access, CompanyScope, Embed, EmbedContext, Method, PageWrites, Pending, Route, Seed,
+        SeedAction, SeedMode, EMBEDS, PAGE_WRITES, ROUTES, SEEDS,
     },
     Contribution, Layer, Module, Provenance, Service,
 };
@@ -66,6 +66,7 @@ inventory::submit! {
             ("commerce-sales-007-invoice-link", include_str!("../migrations/007-invoice-link.sql")),
             ("commerce-sales-008-invoice-failure", include_str!("../migrations/008-invoice-failure.sql")),
             ("commerce-sales-009-external-source", include_str!("../migrations/009-external-source.sql")),
+            ("commerce-sales-010-retail-counter", include_str!("../migrations/010-retail-counter.sql")),
         ],
         services: &[
             Service {
@@ -124,6 +125,23 @@ inventory::submit! {
                         bilibi_database::Error,
                     >(Arc::new(crate::quotation_print::QuotationDownload::new(
                         services.get(crate::quotation_print::RENDERER_SERVICE)?,
+                    )))))
+                },
+            },
+            Service {
+                id: crate::receipt_print::SERVICE,
+                factory: |services| {
+                    Ok(Arc::new(bilibi_ui::download::DownloadService::<
+                        Scope,
+                        bilibi_database::Error,
+                    >(Arc::new(crate::receipt_print::ReceiptPrint::new(
+                        services.get::<Sales>(SERVICE)?,
+                        services.get("base/artifacts.store")?,
+                        services.get(bilibi_templates::SERVICE)?,
+                        services.get(bilibi_branding::SERVICE)?,
+                        services.get("base/settings.store")?,
+                        services.get("base/tenancy.parties")?,
+                        services.get(bilibi_currency::SERVICE)?,
                     )))))
                 },
             },
@@ -250,6 +268,8 @@ inventory::submit! {Contribution::new(EVENTS, crate::operations::CONFIRMED, prov
 inventory::submit! {Contribution::new(EVENTS, crate::operations::STATUS_CHANGED, provenance!(), &EventType{version:1})}
 inventory::submit! {Contribution::new(EVENTS, crate::operations::DELIVERED, provenance!(), &EventType{version:1})}
 inventory::submit! {Contribution::new(EVENTS, crate::operations::RETURN_RECEIVED, provenance!(), &EventType{version:1})}
+inventory::submit! {Contribution::new(EVENTS, crate::counter_sale::COUNTER_SALE_POSTED, provenance!(), &EventType{version:1})}
+inventory::submit! {Contribution::new(EVENTS, crate::counter_undo::COUNTER_SALE_UNDONE, provenance!(), &EventType{version:1})}
 inventory::submit! {
     Contribution::new(
         PAGE_WRITES,
@@ -293,7 +313,11 @@ inventory::submit! {
                 ("save_shipping_field", "commerce.sales.order.update_shipping"),
                 ("order_transition", "commerce.sales.order.transition"),
                 ("create_order", "commerce.sales.counter_sale.post"),
-                ("confirm_action", "commerce.sales.counter_sale.post"),
+                ("counter_pay", "commerce.sales.counter_sale.post"),
+                ("counter_undo", "commerce.sales.counter_sale.undo"),
+                ("undo_counter_sale", "commerce.sales.counter_sale.undo"),
+                ("toggle_product_quick_pick", "commerce.sales.product_rule.save"),
+                ("save_product_counter_rule", "commerce.sales.product_rule.save"),
                 ("confirm_action", "commerce.sales.order.transition"),
                 ("create_invoice", "commerce.sales.document.invoice"),
                 ("save_incoterm", "commerce.sales.incoterm.save"),
@@ -487,6 +511,35 @@ inventory::submit! {
             path: "/commerce/quotations/{id}/pdf",
             service: crate::quotation_print::SERVICE,
             operation: "quotation_pdf",
+            access: Access::Capability(VIEW),
+        },
+    )
+}
+inventory::submit! {
+    Contribution::new(
+        bilibi_module_registry::contributions::DOWNLOADS,
+        "commerce/sales.counter-receipt-pdf",
+        provenance!(),
+        &bilibi_module_registry::contributions::Download {
+            path: "/commerce/sales-orders/{id}/receipt.pdf",
+            service: crate::receipt_print::SERVICE,
+            operation: "counter_receipt_pdf",
+            access: Access::Capability(VIEW),
+        },
+    )
+}
+inventory::submit! {
+    Contribution::new(
+        EMBEDS,
+        "commerce/sales.product-counter",
+        provenance!(),
+        &Embed {
+            slot: "product.counter",
+            context: EmbedContext::Record {
+                kind: "core/product",
+            },
+            service: PAGES,
+            operation: "product_counter",
             access: Access::Capability(VIEW),
         },
     )

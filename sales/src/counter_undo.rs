@@ -1,0 +1,381 @@
+//! One-tap full reversal of a posted counter sale (`commerce.sales.counter_sale.undo`).
+//!
+//! Creates and receives a sales return for every delivered line (so Factory
+//! restores stock through `commerce/sales.return_received` v1), marks the
+//! counter sale undone (`undone_return_id`) while preserving every order,
+//! delivery, return and receipt number in append-only history, and records
+//! `commerce/sales.counter_sale_undone` v1 so Finance reverses the invoice and
+//! tender receipts.
+use crate::{
+    counter_settings::check_company_writable,
+    operations::{commit_write, services},
+    plan_refs,
+    prepare::{integer, optional_text},
+    returns, Record, MANAGE, MODULE,
+};
+use bilibi_agent_api::{
+    Channels, Definitions, Error, Handler, Operation, OperationClient, OperationFuture, Result,
+    WriteHandler, DEFINITIONS,
+};
+use bilibi_database::{Change, MutationTransaction};
+use bilibi_events::NewEvent;
+use bilibi_module_registry::{Contribution, Provenance};
+use bilibi_tenancy::Scope;
+use serde_json::{json, Value};
+
+pub(crate) const OPERATION_KEY: &str = "commerce.sales.counter_sale.undo";
+pub(crate) const COUNTER_SALE_UNDONE: &str = "commerce/sales.counter_sale_undone";
+const DEFAULT_REASON: &str = "Counter sale undone";
+
+fn input_schema() -> Value {
+    json!({
+        "type": "object",
+        "required": ["company_id"],
+        "properties": {
+            "company_id": { "type": "integer", "minimum": 1 },
+            "id": {
+                "type": "integer",
+                "minimum": 1,
+                "description": "Internal sales order ID of the counter sale (or pass number instead)."
+            },
+            "number": {
+                "type": "string",
+                "maxLength": 32,
+                "description": "User-facing sales order number (for example \"42\" or \"#42\") when id is omitted."
+            },
+            "reason": {
+                "type": "string",
+                "maxLength": 500,
+                "description": "Optional reason recorded on the reversing sales return and history."
+            }
+        }
+    })
+}
+
+fn output_schema() -> Value {
+    json!({
+        "type": "object",
+        "required": ["id", "number", "undone", "return", "tenders_reversed"],
+        "properties": {
+            "id": { "type": "integer" },
+            "number": { "type": "string" },
+            "undone": { "type": "boolean" },
+            "tenders_reversed": { "type": "array" },
+            "return": {
+                "type": "object",
+                "required": ["id", "number", "record"],
+                "properties": {
+                    "id": { "type": "integer" },
+                    "number": { "type": "string" },
+                    "record": { "type": "object" }
+                }
+            }
+        }
+    })
+}
+
+async fn validate_target(
+    c: &dyn OperationClient,
+    s: &Scope,
+    company: i64,
+    v: &Value,
+    lock: bool,
+) -> Result<(Record, String, Option<i64>)> {
+    crate::authorize(c, s, company, MANAGE).await?;
+    check_company_writable(c, s, company, lock).await?;
+    let order = plan_refs::resolve_document(c, s.tenant(), company, "order", v).await?;
+    if crate::external::is_marked(&order) {
+        return Err(crate::external::master("id"));
+    }
+    if order.facts.get("counter_sale") != Some(&Value::Bool(true)) {
+        return Err(bilibi_agent_api::invalid(
+            "id",
+            "Only counter sales can be undone in one step. Create a sales return for other orders.",
+        ));
+    }
+    if order.status != "confirmed" {
+        return Err(bilibi_agent_api::invalid(
+            "id",
+            "Only a confirmed counter sale can be undone.",
+        ));
+    }
+    if let Some(ref ret_num) = order.undone_return_number {
+        return Err(bilibi_agent_api::invalid(
+            "id",
+            format!(
+                "Counter sale #{} was already undone by sales return #{ret_num}.",
+                order.code
+            ),
+        ));
+    }
+    if order.undone_return_id.is_some() {
+        return Err(bilibi_agent_api::invalid(
+            "id",
+            format!("Counter sale #{} was already undone.", order.code),
+        ));
+    }
+    let existing_returns = returns::quantities(c, s, company, order.id).await?;
+    if !existing_returns.is_empty() {
+        return Err(bilibi_agent_api::invalid(
+            "id",
+            "A sales return already exists for this counter sale. Return remaining items from Sales returns.",
+        ));
+    }
+    let delivery_id = c
+        .query_opt(
+            "SELECT id FROM commerce_sales_documents \
+             WHERE tenant_id=$1 AND company_id=$2 AND kind='delivery' \
+               AND (facts->>'order_id')::bigint=$3 AND status='delivered' \
+             ORDER BY id LIMIT 1",
+            &[&s.tenant(), &company, &order.id],
+        )
+        .await?
+        .map(|row| row.get::<_, i64>(0));
+    if delivery_id.is_none() {
+        return Err(bilibi_agent_api::invalid(
+            "id",
+            "This counter sale has no delivered items to undo.",
+        ));
+    }
+    let reason = optional_text(v, "reason", 500)?.unwrap_or_else(|| DEFAULT_REASON.into());
+    Ok((order, reason, delivery_id))
+}
+
+struct CounterUndo;
+
+impl WriteHandler for CounterUndo {
+    fn owner(&self) -> &'static str {
+        MODULE
+    }
+    fn preview<'a>(
+        &'a self,
+        c: &'a dyn OperationClient,
+        s: &'a Scope,
+        v: &'a Value,
+    ) -> OperationFuture<'a> {
+        Box::pin(async move {
+            let company = integer(v, "company_id")?;
+            let (order, reason, delivery_id) = validate_target(c, s, company, v, false).await?;
+            Ok(json!({
+                "company_id": company,
+                "id": order.id,
+                "number": order.code,
+                "delivery_id": delivery_id,
+                "reason": reason,
+                "subtotal": order.facts["subtotal"],
+                "tax_total": order.facts["tax_total"],
+                "total": order.facts["total"],
+                "currency_code": order.facts["currency_code"],
+                "tenders_reversed": order.facts.get("tenders").cloned().unwrap_or_else(|| json!([])),
+            })
+            .into())
+        })
+    }
+    fn commit<'a>(
+        &'a self,
+        tx: &'a mut MutationTransaction<'_>,
+        s: &'a Scope,
+        v: &'a Value,
+    ) -> OperationFuture<'a> {
+        Box::pin(async move {
+            let company = integer(v, "company_id")?;
+            let (order, reason, delivery_id) =
+                validate_target(tx.sql(), s, company, v, true).await?;
+
+            // Serialize concurrent undo calls on the order row.
+            let locked = tx
+                .sql()
+                .query_opt(
+                    "SELECT undone_return_id FROM commerce_sales_documents \
+                     WHERE tenant_id=$1 AND company_id=$2 AND id=$3 AND kind='order' FOR UPDATE",
+                    &[&s.tenant(), &company, &order.id],
+                )
+                .await
+                .map_err(bilibi_database::Error::from)?
+                .ok_or(Error::NotFound)?;
+            if locked.get::<_, Option<i64>>(0).is_some() {
+                return Err(bilibi_agent_api::invalid(
+                    "id",
+                    format!("Counter sale #{} was already undone.", order.code),
+                ));
+            }
+
+            let created_return = commit_write(
+                "return.create",
+                tx,
+                s,
+                &json!({
+                    "company_id": company,
+                    "order_id": order.id,
+                    "reference": format!("Undo counter sale #{}", order.code),
+                    "reason": reason,
+                }),
+            )
+            .await?;
+            let return_id = created_return["id"]
+                .as_i64()
+                .ok_or(bilibi_database::Error::Internal)?;
+            let return_number = created_return["number"]
+                .as_str()
+                .unwrap_or_default()
+                .to_owned();
+            let return_rev = created_return["record"]["revision"]
+                .as_i64()
+                .ok_or(bilibi_database::Error::Internal)?;
+
+            let received_return = commit_write(
+                "return.transition",
+                tx,
+                s,
+                &json!({
+                    "company_id": company,
+                    "id": return_id,
+                    "revision": return_rev,
+                    "status": "received",
+                    "reason": reason,
+                }),
+            )
+            .await?;
+
+            let tenant = s.tenant();
+            let order_id = order.id;
+            let user = s.user();
+            let impersonator = s.impersonator().map(|op| op.user());
+            let history_note = format!("Undone by sales return #{return_number}");
+            let return_num_for_audit = return_number.clone();
+
+            tx.mutate(move |sql| {
+                Box::pin(async move {
+                    let updated = sql
+                        .query_opt(
+                            "UPDATE commerce_sales_documents \
+                             SET undone_return_id=$4, revision=revision+1 \
+                             WHERE tenant_id=$1 AND company_id=$2 AND id=$3 AND kind='order' AND undone_return_id IS NULL \
+                             RETURNING revision",
+                            &[&tenant, &company, &order_id, &return_id],
+                        )
+                        .await?;
+                    let Some(updated) = updated else {
+                        return Err(bilibi_database::Error::Conflict);
+                    };
+                    let new_revision: i64 = updated.try_get(0)?;
+                    let hist = sql
+                        .query_one(
+                            "INSERT INTO commerce_sales_history \
+                             (tenant_id, company_id, document_id, from_status, to_status, user_id, impersonator_id, reason) \
+                             VALUES ($1, $2, $3, 'confirmed', 'confirmed', $4, $5, $6) RETURNING id",
+                            &[
+                                &tenant,
+                                &company,
+                                &order_id,
+                                &user,
+                                &impersonator,
+                                &history_note,
+                            ],
+                        )
+                        .await?;
+                    let hist_id: i64 = hist.try_get(0)?;
+                    Ok((
+                        (),
+                        vec![
+                            Change {
+                                kind: "commerce.sales.order".into(),
+                                id: order_id,
+                                old: json!({ "undone_return_id": null }),
+                                new: json!({
+                                    "undone": true,
+                                    "undone_return_id": return_id,
+                                    "undone_return_number": return_num_for_audit,
+                                    "revision": new_revision,
+                                }),
+                            },
+                            Change {
+                                kind: "commerce.sales.history".into(),
+                                id: hist_id,
+                                old: json!({}),
+                                new: json!({
+                                    "document_id": order_id,
+                                    "from_status": "confirmed",
+                                    "to_status": "confirmed",
+                                    "reason": history_note,
+                                    "user_id": user,
+                                    "impersonator_id": impersonator,
+                                }),
+                            },
+                        ],
+                    ))
+                })
+            })
+            .await?;
+
+            let tenders = order
+                .facts
+                .get("tenders")
+                .cloned()
+                .unwrap_or_else(|| json!([]));
+            services()?
+                .events
+                .record(
+                    tx,
+                    NewEvent {
+                        name: COUNTER_SALE_UNDONE,
+                        subject: &format!("order:{order_id}"),
+                        key: &format!("counter_sale:{order_id}:undone"),
+                        payload: json!({
+                            "company_id": company,
+                            "order_id": order_id,
+                            "order_number": order.code,
+                            "delivery_id": delivery_id,
+                            "return_id": return_id,
+                            "return_number": return_number,
+                            "customer_kind": order.facts["customer_kind"],
+                            "customer_id": order.facts["customer_id"],
+                            "customer_code": order.facts["customer_code"],
+                            "currency_code": order.facts["currency_code"],
+                            "subtotal": order.facts["subtotal"],
+                            "tax_total": order.facts["tax_total"],
+                            "total": order.facts["total"],
+                            "tenders": tenders,
+                        }),
+                    },
+                )
+                .await?;
+
+            Ok(json!({
+                "id": order_id,
+                "number": order.code,
+                "undone": true,
+                "tenders_reversed": tenders,
+                "return": {
+                    "id": return_id,
+                    "number": return_number,
+                    "record": received_return.get("record").cloned().unwrap_or(Value::Null),
+                }
+            })
+            .into())
+        })
+    }
+}
+
+inventory::submit! {
+    Contribution::new(
+        DEFINITIONS,
+        "commerce/sales.counter_undo",
+        Provenance { module: MODULE, source: file!(), line: line!() },
+        &Definitions {
+            operations: &[Operation {
+                key: OPERATION_KEY,
+                title: "Undo a counter sale",
+                summary: "Reverse a posted counter sale in one step by creating and receiving its full sales return, keeping all document numbers in history.",
+                keywords: &["commerce", "sales", "counter", "undo", "reverse", "return", "void"],
+                capability: MANAGE,
+                input: input_schema,
+                output: output_schema,
+                handler: Handler::SafeWrite(&CounterUndo),
+                channels: Channels::Every,
+                step_up: &[],
+            }],
+            guides: &[],
+        },
+    )
+}

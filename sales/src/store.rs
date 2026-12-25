@@ -5,7 +5,7 @@ use bilibi_tenancy::Scope;
 use serde_json::{json, Value};
 use tokio_postgres::Row;
 
-const COLS: &str = "id,revision,number::text,status,facts,shipping,custom_fields,external_source,external_reference,external_on::text";
+const COLS: &str = "id,revision,number::text,status,facts,shipping,custom_fields,external_source,external_reference,external_on::text,undone_return_id,(SELECT r.number::text FROM commerce_sales_documents r WHERE r.tenant_id=commerce_sales_documents.tenant_id AND r.company_id=commerce_sales_documents.company_id AND r.id=commerce_sales_documents.undone_return_id)";
 
 fn row(r: &Row, kind: &str, company: i64) -> Result<Record> {
     if company < 1 {
@@ -23,6 +23,8 @@ fn row(r: &Row, kind: &str, company: i64) -> Result<Record> {
         external_source: r.try_get(7)?,
         external_reference: r.try_get(8)?,
         external_on: r.try_get(9)?,
+        undone_return_id: r.try_get(10)?,
+        undone_return_number: r.try_get(11)?,
         kind: kind.into(),
     })
 }
@@ -86,7 +88,7 @@ pub(crate) async fn list(
         .await?;
     rows.iter()
         .map(|r| {
-            let company: i64 = r.try_get(10)?;
+            let company: i64 = r.try_get(12)?;
             row(r, k, company)
         })
         .collect()

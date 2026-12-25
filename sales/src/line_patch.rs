@@ -19,6 +19,7 @@ const LINE_FIELDS: &[&str] = &[
     "quantity",
     "unit",
     "unit_price",
+    "price_includes_tax",
     "tax_code",
     "tax_rate",
 ];
@@ -61,6 +62,9 @@ fn copy_existing_line(line: &Value) -> Value {
     });
     if let Some(pid) = line["product_id"].as_i64().filter(|id| *id > 0) {
         out["product_id"] = json!(pid);
+    }
+    if let Some(incl) = line.get("price_includes_tax").and_then(Value::as_bool) {
+        out["price_includes_tax"] = json!(incl);
     }
     out
 }
@@ -111,6 +115,9 @@ fn merge_line(existing: &Value, patch: &Value, catalog_mounted: bool) -> Result<
     }
     if let Some(val) = patch.get("tax_code") {
         out["tax_code"] = val.clone();
+    }
+    if let Some(val) = patch.get("price_includes_tax") {
+        out["price_includes_tax"] = val.clone();
     }
 
     let patch_has_code = patch.get("tax_code").is_some();
@@ -312,28 +319,24 @@ fn apply_patch_changes(
 }
 
 pub(crate) fn validate_changes_shape(raw_changes: &[Value]) -> Result<()> {
-    if raw_changes.is_empty() {
+    if raw_changes.is_empty() || raw_changes.len() > 100 {
         return Err(bilibi_agent_api::invalid(
             "changes",
-            "Provide at least one line change.",
-        ));
-    }
-    if raw_changes.len() > 100 {
-        return Err(bilibi_agent_api::invalid(
-            "changes",
-            "Provide up to 100 line changes.",
+            if raw_changes.is_empty() {
+                "Provide at least one line change."
+            } else {
+                "Provide up to 100 line changes."
+            },
         ));
     }
     let mut seen = std::collections::BTreeSet::new();
     for item in raw_changes {
-        let Some(obj) = item.as_object() else {
-            return Err(bilibi_agent_api::invalid(
-                "changes",
-                "Each line change must be an object.",
-            ));
-        };
-        match prepare::text(item, "action") {
-            "update" => {
+        let obj = item.as_object().ok_or_else(|| {
+            bilibi_agent_api::invalid("changes", "Each line change must be an object.")
+        })?;
+        let action = prepare::text(item, "action");
+        match action {
+            "update" | "remove" => {
                 if item.get("insert_at").is_some_and(|v| !v.is_null()) {
                     return Err(bilibi_agent_api::invalid(
                         "changes",
@@ -350,42 +353,19 @@ pub(crate) fn validate_changes_shape(raw_changes: &[Value]) -> Result<()> {
                             "Provide a positive 1-based line_number for update and remove changes.",
                         )
                     })?;
-                if !LINE_FIELDS.iter().any(|field| obj.contains_key(*field)) {
+                let has_fields = LINE_FIELDS.iter().any(|field| obj.contains_key(*field));
+                if action == "update" && !has_fields {
                     return Err(bilibi_agent_api::invalid(
                         "changes",
                         format!("Provide at least one field to update on line {line_number}."),
                     ));
                 }
-                if !seen.insert(line_number) {
-                    return Err(bilibi_agent_api::invalid(
-                        "changes",
-                        format!("Line {line_number} is targeted more than once in the same patch."),
-                    ));
-                }
-            }
-            "remove" => {
-                if item.get("insert_at").is_some_and(|v| !v.is_null()) {
-                    return Err(bilibi_agent_api::invalid(
-                        "changes",
-                        "insert_at is only valid when action is 'add'.",
-                    ));
-                }
-                if LINE_FIELDS.iter().any(|field| obj.contains_key(*field)) {
+                if action == "remove" && has_fields {
                     return Err(bilibi_agent_api::invalid(
                         "changes",
                         "Remove changes take only action and line_number.",
                     ));
                 }
-                let line_number = item
-                    .get("line_number")
-                    .and_then(Value::as_i64)
-                    .filter(|n| *n >= 1)
-                    .ok_or_else(|| {
-                        bilibi_agent_api::invalid(
-                            "changes",
-                            "Provide a positive 1-based line_number for update and remove changes.",
-                        )
-                    })?;
                 if !seen.insert(line_number) {
                     return Err(bilibi_agent_api::invalid(
                         "changes",
@@ -400,13 +380,15 @@ pub(crate) fn validate_changes_shape(raw_changes: &[Value]) -> Result<()> {
                         "Use insert_at instead of line_number when adding a line.",
                     ));
                 }
-                if let Some(raw) = item.get("insert_at").filter(|v| !v.is_null()) {
-                    if !raw.as_i64().is_some_and(|n| n >= 1) {
-                        return Err(bilibi_agent_api::invalid(
-                            "changes",
-                            "insert_at must be a positive line number.",
-                        ));
-                    }
+                if item
+                    .get("insert_at")
+                    .filter(|v| !v.is_null())
+                    .is_some_and(|raw| !raw.as_i64().is_some_and(|n| n >= 1))
+                {
+                    return Err(bilibi_agent_api::invalid(
+                        "changes",
+                        "insert_at must be a positive line number.",
+                    ));
                 }
             }
             _ => {
@@ -508,6 +490,11 @@ async fn prepare_patch(
         .parse::<bilibi_product::Date>()
         .map_err(|_| bilibi_agent_api::invalid("price_on", "Choose a pricing date."))?;
 
+    let default_inclusive = old
+        .facts
+        .get("prices_include_tax")
+        .and_then(Value::as_bool)
+        .unwrap_or(false);
     let (lines, subtotal, tax_total) = prepare::resolve_lines(
         c,
         sql,
@@ -515,8 +502,8 @@ async fn prepare_patch(
         co,
         &customer_kind,
         customer_id,
-        &curr.code,
-        places,
+        &curr,
+        default_inclusive,
         &price_on,
         &merged_input,
         &svc.records,
@@ -722,6 +709,10 @@ fn schema(kind: &str) -> Value {
                             "maxLength": 30,
                             "nullable": true,
                             "description": "Unit price with up to 4 decimals, finer than the currency when needed (12.50 per 1000 is \"0.0125\"); it is kept as entered and only line amounts round. Omit on 'update' to keep the existing unit_price; pass null on a product line to re-resolve from customer price tiers or Core product prices."
+                        },
+                        "price_includes_tax": {
+                            "type": "boolean",
+                            "description": "Whether unit_price on this line includes tax."
                         },
                         "tax_code": {
                             "type": "string",

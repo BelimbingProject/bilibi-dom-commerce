@@ -303,6 +303,7 @@ fn event_line(line: &Value) -> Value {
         "description": line.get("description").cloned().unwrap_or(Value::Null),
         "quantity": line.get("quantity").cloned().unwrap_or(Value::Null),
         "unit_price": line.get("unit_price").cloned().unwrap_or(Value::Null),
+        "price_includes_tax": line.get("price_includes_tax").and_then(Value::as_bool).unwrap_or(false),
         "tax_code": tax_code,
         "tax_rate": tax_rate,
     })
@@ -508,6 +509,7 @@ async fn prepare(c: &dyn OperationClient, s: &Scope, v: &Value, lock: bool) -> R
                 "quantity": line.get("quantity").cloned().unwrap_or(Value::Null),
                 "unit": line.get("unit").cloned().unwrap_or(Value::Null),
                 "unit_price": line.get("unit_price").cloned().unwrap_or(Value::Null),
+                "price_includes_tax": line.get("price_includes_tax").and_then(Value::as_bool).unwrap_or(false),
                 "tax_code": line.get("tax_code").cloned().unwrap_or(Value::Null),
                 "tax_rate": line.get("tax_rate").cloned().unwrap_or(Value::Null),
             })
