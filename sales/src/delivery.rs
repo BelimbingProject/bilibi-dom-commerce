@@ -442,7 +442,7 @@ pub(crate) async fn prepare(
             {
                 return Err(bilibi_agent_api::invalid(
                     "status",
-                    "Ask your administrator to check the lot codes against the packing list before dispatch.",
+                    "Ask your administrator to verify the lot codes before dispatch.",
                 ));
             }
             confirmed_order(c, s, p.company, integer(&old.facts, "order_id")?).await?;

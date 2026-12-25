@@ -540,7 +540,10 @@ pub(crate) async fn run(
     .await?;
 
     let shared_prefix = "L".repeat(252);
-    for idx in 1..=101 {
+    let mut expected_lots: Vec<_> = (1..=101)
+        .map(|idx| format!("{shared_prefix}{idx:03}"))
+        .collect();
+    for (idx, code) in (1..=101).zip(&expected_lots) {
         enqueue_synthetic_packing_event(
             db,
             boundary,
@@ -561,7 +564,7 @@ pub(crate) async fn run(
                     "id": idx,
                     "line_number": 1,
                     "source_order_line_number": 1,
-                    "lot_code": format!("{shared_prefix}{idx:03}"),
+                    "lot_code": code,
                     "quantity": "1"
                 }
             }),
@@ -587,6 +590,7 @@ pub(crate) async fn run(
         split_dlv_rows.len() == 2,
         "oversized 101-lot packing list splits atomically into 2 bounded draft deliveries",
     )?;
+    let mut published_lots = Vec::new();
     for row in &split_dlv_rows {
         let did: i64 = row.get(0);
         write(
@@ -602,10 +606,24 @@ pub(crate) async fn run(
             }),
         )
         .await?;
+        let event: Value = checking
+            .query_one(
+                "SELECT payload FROM base_events WHERE tenant_id=$1 \
+                 AND name='commerce/sales.delivery_delivered' AND subject=$2",
+                &[&TENANT, &format!("delivery:{did}")],
+            )
+            .await?
+            .get(0);
+        for lot in event["lines"][0]["lots"].as_array().ok_or(Error::Invalid)? {
+            check(lot["quantity"] == "1", "each published lot retains one unit")?;
+            published_lots.push(lot["lot_code"].as_str().ok_or(Error::Invalid)?.to_owned());
+        }
     }
+    expected_lots.sort_unstable();
+    published_lots.sort_unstable();
     check(
-        true,
-        "both split deliveries from 101-lot packing list publish delivery_delivered cleanly",
+        published_lots == expected_lots,
+        "split delivery events publish all 101 original warehouse lot codes exactly once",
     )?;
     Ok(())
 }

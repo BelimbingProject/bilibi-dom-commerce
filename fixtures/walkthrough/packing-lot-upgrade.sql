@@ -45,19 +45,62 @@ SELECT 1, 2, n, k, n*10+k, 'pack:'||(n*10+k), 1,
               WHEN 8 THEN repeat('界',119)||' ' ELSE repeat('界',120) END, 1
 FROM generate_series(1, 13) n CROSS JOIN generate_series(1, 2) k;
 
+UPDATE commerce_sales_packing_parts SET product_id = 77 WHERE intake_id = 8;
+
 INSERT INTO base_events
 SELECT event_id, CASE WHEN intake_id = 5 THEN 99 ELSE 1 END, event_key,
        'supply_chain/warehouse', 'supply_chain/warehouse.packing_completed', 1,
        jsonb_build_object('company_id', 2, 'packing_list_id', intake_id, 'sales_order_id', 55,
          'part_index', part_index, 'part_count', 2,
-         'line', jsonb_build_object('source_order_line_number', 1,
+         'line', jsonb_build_object('source_order_line_number', 1, 'product_id', product_id,
            'quantity', CASE WHEN intake_id = 10 THEN '2' ELSE '1.0000' END,
            'lot_code', CASE WHEN intake_id IN (6,9) THEN lot_code
                             WHEN part_index = 1 THEN lot_code||'X' ELSE lot_code||'Y' END))
-FROM commerce_sales_packing_parts WHERE intake_id NOT IN (4,7);
+FROM commerce_sales_packing_parts WHERE intake_id NOT IN (4,7,9);
+UPDATE base_events
+SET payload = jsonb_set(payload, '{line,lot_code}',
+  to_jsonb(U&'\00A0' || (payload #>> '{line,lot_code}') || U&'\2003'))
+WHERE id IN (11,12);
 UPDATE base_events SET erased_at = now() WHERE id IN (121,122);
 UPDATE base_events SET event_key = 'other' WHERE id = 131;
 UPDATE base_events SET publisher = 'other' WHERE id = 132;
+
+INSERT INTO commerce_sales_documents (id, tenant_id, company_id, kind, number, status, facts)
+VALUES
+  (14, 1, 2, 'delivery', 14, 'draft', jsonb_build_object('lines', jsonb_build_array(
+    jsonb_build_object('product_id', 88, 'lot_code', repeat('界',120))))),
+  (15, 1, 2, 'delivery', 15, 'shipped', jsonb_build_object('lines', jsonb_build_array(
+    jsonb_build_object('lots', jsonb_build_array(jsonb_build_object(
+      'lot_code', repeat('界',119), 'quantity', '1')))))),
+  (16, 1, 3, 'delivery', 16, 'draft', jsonb_build_object('lines', jsonb_build_array(
+    jsonb_build_object('product_id', 88, 'lot_code', repeat('界',120)))));
+
+INSERT INTO commerce_sales_documents (id, tenant_id, company_id, kind, number, status, facts)
+SELECT n, 1, 2, 'delivery', n, 'draft',
+       jsonb_build_object('order_id', 55, 'packing_list_id', n,
+         'reference', CASE WHEN n = 18 THEN repeat('x',5000) ELSE '' END,
+         'lines', '[{"order_line_number":1,"quantity":"60"}]'::jsonb)
+FROM generate_series(17, 18) n;
+
+INSERT INTO commerce_sales_packing_intakes
+  (id, tenant_id, company_id, packing_list_id, packing_number, sales_order_id,
+   part_count, parts_received, status, delivery_id)
+SELECT n, 1, 2, n, n::text, 55, 60, 60, 'created', n
+FROM generate_series(17, 18) n;
+
+INSERT INTO commerce_sales_packing_parts
+  (tenant_id, company_id, intake_id, part_index, event_id, event_key,
+   source_order_line_number, lot_code, quantity)
+SELECT 1, 2, n, k, n*100+k, 'pack:'||(n*100+k), 1, repeat('😀',120), 1
+FROM generate_series(17, 18) n CROSS JOIN generate_series(1, 60) k;
+
+INSERT INTO base_events
+SELECT event_id, 1, event_key, 'supply_chain/warehouse', 'supply_chain/warehouse.packing_completed', 1,
+       jsonb_build_object('company_id', 2, 'packing_list_id', intake_id, 'sales_order_id', 55,
+         'part_index', part_index, 'part_count', 60,
+         'line', jsonb_build_object('source_order_line_number', 1, 'quantity', '1',
+           'lot_code', repeat('😀',248)||lpad(part_index::text,2,'0')))
+FROM commerce_sales_packing_parts WHERE intake_id IN (17,18);
 
 \ir ../../sales/migrations/011-draft-delivery-lots.sql
 DO $$
@@ -83,22 +126,31 @@ BEGIN
           AND facts #> '{lines,0,lot_code}' IS NULL AND revision = 2
           AND facts #>> '{lines,1,lot_code}' = 'EXPLICIT' AND NOT packing_lot_review
           FROM commerce_sales_documents WHERE id = 1), 'split in part order within reserved quantity';
-  ASSERT (SELECT array_agg(id ORDER BY id) = ARRAY[2,3,4,5]::bigint[]
-          FROM commerce_sales_documents WHERE packing_lot_review), 'manual, settled, missing and foreign evidence';
+  ASSERT (SELECT array_agg(id ORDER BY id) = ARRAY[2,3,4,5,14,15,18]::bigint[]
+          FROM commerce_sales_documents WHERE packing_lot_review), 'manual, settled, missing, foreign, copied and oversized allocations';
   ASSERT NOT EXISTS (SELECT FROM commerce_sales_documents d JOIN before_repair b USING (id)
-                     WHERE d.id NOT IN (1,8) AND d.facts <> b.facts), 'preserve all other allocations and history';
+                     WHERE d.id NOT IN (1,8,17) AND d.facts <> b.facts), 'preserve all other allocations and history';
   ASSERT (SELECT count(*) = 10 FROM commerce_sales_packing_parts
           WHERE intake_id IN (4,5,10,12,13) AND lot_code IS NULL AND legacy_lot_code = prefix),
          'missing, foreign or mismatched evidence must stop intake';
   ASSERT (SELECT count(*) = 2 FROM commerce_sales_packing_parts
           WHERE intake_id = 6 AND lot_code = prefix), 'a genuine 120-character lot is valid';
   ASSERT (SELECT count(*) = 2 FROM commerce_sales_packing_parts
-          WHERE intake_id = 9 AND lot_code = repeat('界',255)), 'keep full warehouse codes';
+          WHERE intake_id = 9 AND lot_code = repeat('界',255) AND legacy_lot_code IS NULL), 'keep full warehouse codes even without an event';
   ASSERT (SELECT count(DISTINCT lot_code) = 2 FROM commerce_sales_packing_parts
           WHERE intake_id = 11), 'ready intakes recover both lots';
   ASSERT (SELECT facts #>> '{lines,0,lots,1,lot_code}' = repeat('界',119)||' Y'
           AND status = 'shipped' AND NOT packing_lot_review
           FROM commerce_sales_documents WHERE id = 8), 'shipped delivery linked by packing list';
+  ASSERT (SELECT jsonb_array_length(facts #> '{lines,0,lots}') = 60
+             AND facts #>> '{lines,0,lots,59,lot_code}' = repeat('😀',248)||'60'
+             AND NOT packing_lot_review
+          FROM commerce_sales_documents WHERE id = 17), 'repair an event that fits above 60000 bytes';
+  BEGIN
+    UPDATE commerce_sales_packing_parts SET lot_code = prefix||'X'||U&'\00A0' WHERE intake_id = 10;
+    RAISE EXCEPTION 'an untrimmed correction must not release a held intake';
+  EXCEPTION WHEN check_violation THEN NULL;
+  END;
   BEGIN
     UPDATE commerce_sales_packing_parts SET lot_code = '' WHERE intake_id = 10;
     RAISE EXCEPTION 'an empty correction must not release a held intake';

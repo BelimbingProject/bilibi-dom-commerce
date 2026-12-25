@@ -6,11 +6,16 @@ DROP FUNCTION commerce_sales_backfill_packed_delivery_lots();
 ALTER TABLE commerce_sales_packing_parts ADD COLUMN legacy_lot_code text;
 ALTER TABLE commerce_sales_documents ADD COLUMN packing_lot_review boolean NOT NULL DEFAULT false;
 
+CREATE FUNCTION commerce_sales_trim_lot_code(code text)
+RETURNS text LANGUAGE sql IMMUTABLE STRICT AS $$
+  SELECT btrim(code, U&'\0009\000A\000B\000C\000D\0020\0085\00A0\1680\2000\2001\2002\2003\2004\2005\2006\2007\2008\2009\200A\2028\2029\202F\205F\3000')
+$$;
+
 -- Preserve the evidence. NULL with a legacy code means unknown, never FIFO.
 -- New parts already pass the subscriber's full 255-character validation.
 WITH candidates AS (
   SELECT p.id, p.tenant_id, p.company_id, p.lot_code,
-         btrim(e.payload #>> '{line,lot_code}') AS original
+         commerce_sales_trim_lot_code(e.payload #>> '{line,lot_code}') AS original
   FROM commerce_sales_packing_parts p
   LEFT JOIN commerce_sales_packing_intakes i
     ON (i.tenant_id, i.company_id, i.id) = (p.tenant_id, p.company_id, p.intake_id)
@@ -29,12 +34,12 @@ WITH candidates AS (
    AND jsonb_typeof(e.payload #> '{line,quantity}') = 'string'
    AND CASE WHEN e.payload #>> '{line,quantity}' ~ '^[0-9]{1,9}(\.[0-9]{1,4})?$'
             THEN (e.payload #>> '{line,quantity}')::numeric = p.quantity ELSE false END
-  WHERE char_length(p.lot_code) >= 120
+  WHERE char_length(p.lot_code) = 120
 )
 UPDATE commerce_sales_packing_parts p
 SET legacy_lot_code = c.lot_code,
     lot_code = CASE WHEN char_length(c.original) BETWEEN 120 AND 255
-                     AND c.original !~ '[[:cntrl:]]'
+                     AND c.original COLLATE "C" !~ U&'[\0001-\001F\007F-\009F]'
                      AND (c.original = c.lot_code OR left(c.original, 120) = c.lot_code)
                     THEN c.original END
 FROM candidates c
@@ -44,8 +49,8 @@ WHERE (p.tenant_id, p.company_id, p.id) = (c.tenant_id, c.company_id, c.id);
 -- held value with a blank that the worker would interpret as unallocated.
 ALTER TABLE commerce_sales_packing_parts ADD CONSTRAINT commerce_sales_verified_legacy_lot
   CHECK (legacy_lot_code IS NULL OR lot_code IS NULL OR (
-    char_length(lot_code) BETWEEN 120 AND 255 AND lot_code = btrim(lot_code)
-    AND lot_code !~ '[[:cntrl:]]'
+    char_length(lot_code) BETWEEN 120 AND 255 AND lot_code = commerce_sales_trim_lot_code(lot_code)
+    AND lot_code COLLATE "C" !~ U&'[\0001-\001F\007F-\009F]'
     AND (lot_code = legacy_lot_code OR left(lot_code, 120) = legacy_lot_code)
   ));
 
@@ -58,7 +63,8 @@ CREATE FUNCTION commerce_sales_upgrade_line_lots(
 ) RETURNS jsonb LANGUAGE sql STABLE AS $$
   WITH parts AS (
     SELECT part_index, quantity,
-           btrim(CASE WHEN legacy THEN coalesce(legacy_lot_code, lot_code) ELSE lot_code END) AS code,
+           CASE WHEN legacy THEN btrim(coalesce(legacy_lot_code, lot_code))
+                ELSE commerce_sales_trim_lot_code(lot_code) END AS code,
            sum(quantity) OVER (ORDER BY part_index) - quantity AS used
     FROM commerce_sales_packing_parts
     WHERE tenant_id = tenant AND company_id = company AND intake_id = intake
@@ -66,8 +72,9 @@ CREATE FUNCTION commerce_sales_upgrade_line_lots(
   ), lots AS (
     SELECT code, min(part_index) AS first_part, sum(least(quantity, line_qty - used)) AS qty
     FROM parts
-    WHERE used < line_qty AND code <> '' AND code !~ '[[:cntrl:]]'
-      AND (NOT legacy OR char_length(code) < 128)
+    WHERE used < line_qty AND code <> ''
+      AND CASE WHEN legacy THEN char_length(code) < 128 AND code !~ '[[:cntrl:]]'
+               ELSE code COLLATE "C" !~ U&'[\0001-\001F\007F-\009F]' END
     GROUP BY code
   ), allocation AS (
     SELECT jsonb_agg(jsonb_build_object('lot_code', code, 'quantity', trim_scale(qty)::text)
@@ -76,13 +83,66 @@ CREATE FUNCTION commerce_sales_upgrade_line_lots(
   )
   SELECT CASE
     WHEN (SELECT sum(quantity) FROM parts) < line_qty THEN NULL
-    WHEN items IS NULL OR jsonb_array_length(items) > 100 OR octet_length(items::text) > 60000
+    WHEN items IS NULL OR jsonb_array_length(items) > 100 OR (legacy AND octet_length(items::text) > 60000)
       THEN '{}'::jsonb
     WHEN jsonb_array_length(items) = 1 AND (items #>> '{0,quantity}')::numeric = line_qty
       THEN jsonb_build_object('lots', items, 'lot_code', items #>> '{0,lot_code}')
     ELSE jsonb_build_object('lots', items)
   END FROM allocation
 $$;
+
+WITH delivery_lines AS (
+  SELECT d.tenant_id, d.company_id, d.id, d.facts->>'packing_list_id' AS packing_list_id,
+         line, line->>'product_id' AS product_id
+  FROM commerce_sales_documents d
+  CROSS JOIN LATERAL jsonb_array_elements(
+    CASE WHEN jsonb_typeof(d.facts->'lines') = 'array' THEN d.facts->'lines' ELSE '[]'::jsonb END
+  ) AS line
+  WHERE d.kind = 'delivery'
+), suspect_parts AS (
+  SELECT tenant_id, company_id, intake_id, source_order_line_number, product_id,
+         commerce_sales_trim_lot_code(legacy_lot_code) AS code
+  FROM commerce_sales_packing_parts
+  WHERE legacy_lot_code IS NOT NULL AND lot_code IS DISTINCT FROM legacy_lot_code
+), suspect_choices AS (
+  SELECT tenant_id, company_id, product_id::text AS product_id, code FROM suspect_parts
+  UNION
+  SELECT p.tenant_id, p.company_id, l.product_id, p.code
+  FROM suspect_parts p
+  JOIN commerce_sales_packing_intakes i
+    ON (i.tenant_id, i.company_id, i.id) = (p.tenant_id, p.company_id, p.intake_id)
+  JOIN delivery_lines l
+    ON (l.tenant_id, l.company_id) = (i.tenant_id, i.company_id)
+   AND (l.id = i.delivery_id OR l.packing_list_id = i.packing_list_id::text)
+   AND l.line->>'order_line_number' = p.source_order_line_number::text
+  WHERE EXISTS (
+    SELECT 1 FROM jsonb_array_elements(
+      CASE WHEN jsonb_typeof(l.line->'lots') = 'array' THEN l.line->'lots' ELSE '[]'::jsonb END
+    ) AS lot
+    WHERE commerce_sales_trim_lot_code(lot->>'lot_code') = p.code
+  )
+)
+UPDATE commerce_sales_documents d
+SET packing_lot_review = true
+WHERE d.kind = 'delivery' AND d.status <> 'cancelled'
+  AND NOT EXISTS (
+    SELECT 1 FROM commerce_sales_packing_intakes i
+    WHERE (i.tenant_id, i.company_id) = (d.tenant_id, d.company_id)
+      AND (i.delivery_id = d.id OR i.packing_list_id::text = d.facts->>'packing_list_id')
+  )
+  AND EXISTS (
+    SELECT 1
+    FROM delivery_lines l
+    JOIN suspect_choices s USING (tenant_id, company_id)
+    WHERE (l.tenant_id, l.company_id, l.id) = (d.tenant_id, d.company_id, d.id)
+      AND (s.product_id = l.product_id OR coalesce(s.product_id, '') !~ '^[1-9][0-9]*$')
+      AND (commerce_sales_trim_lot_code(l.line->>'lot_code') = s.code OR EXISTS (
+        SELECT 1 FROM jsonb_array_elements(
+          CASE WHEN jsonb_typeof(l.line->'lots') = 'array' THEN l.line->'lots' ELSE '[]'::jsonb END
+        ) AS lot
+        WHERE commerce_sales_trim_lot_code(lot->>'lot_code') = s.code
+      ))
+  );
 
 DO $$
 DECLARE
@@ -95,6 +155,8 @@ DECLARE
   expected jsonb;
   repaired jsonb;
   review boolean;
+  payload jsonb;
+  part_count integer;
 BEGIN
   FOR doc IN
     WITH affected AS (
@@ -104,7 +166,7 @@ BEGIN
       FROM commerce_sales_packing_parts WHERE legacy_lot_code IS NOT NULL
       GROUP BY tenant_id, company_id, intake_id
     )
-    SELECT d.id, d.tenant_id, d.company_id, d.status, d.external_source, d.revision, d.facts,
+    SELECT d.id, d.tenant_id, d.company_id, d.status, d.external_source, d.revision, d.number, d.facts,
            i.id AS intake_id, i.sales_order_id, i.packing_list_id, a.unresolved, a.changed,
            count(*) OVER (PARTITION BY i.id) AS chunks,
            count(*) OVER (PARTITION BY d.id) AS links
@@ -131,6 +193,7 @@ BEGIN
            OR jsonb_typeof(doc.facts->'lines') IS DISTINCT FROM 'array';
     lines := '[]'::jsonb;
     IF NOT review THEN
+      part_count := jsonb_array_length(doc.facts->'lines');
       FOR line IN SELECT * FROM jsonb_array_elements(doc.facts->'lines') LOOP
         IF coalesce(line->>'order_line_number','') !~ '^[1-9][0-9]{0,8}$'
            OR coalesce(line->>'quantity','') !~ '^[0-9]+(\.[0-9]+)?$' THEN
@@ -161,6 +224,22 @@ BEGIN
               EXIT;
             END IF;
             line := bare_line || repaired;
+            payload := jsonb_build_object(
+              'company_id', doc.company_id, 'delivery_id', doc.id,
+              'delivery_number', doc.number::text, 'revision', 9223372036854775807::bigint,
+              'status', 'delivered', 'order_id', doc.facts->'order_id',
+              'order_number', doc.facts->'order_number', 'order_revision', doc.facts->'order_revision',
+              'customer_kind', doc.facts->'customer_kind', 'customer_id', doc.facts->'customer_id',
+              'customer_code', doc.facts->'customer_code', 'reference', doc.facts->'reference',
+              'part_index', jsonb_array_length(lines) + 1, 'part_count', part_count,
+              'lines', jsonb_build_array(line)
+            );
+            IF part_count > 100 OR octet_length(
+              regexp_replace(payload::text, '("(?:[^"\\]|\\.)*")| ', '\1', 'g')
+            ) > 65536 THEN
+              review := true;
+              EXIT;
+            END IF;
           END IF;
         END IF;
         lines := lines || jsonb_build_array(line);

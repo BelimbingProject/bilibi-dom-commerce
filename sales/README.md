@@ -81,11 +81,11 @@ SELECT i.packing_list_id, i.status, i.delivery_id, p.intake_id, p.part_index,
 FROM commerce_sales_packing_parts p
 JOIN commerce_sales_packing_intakes i
   ON (i.tenant_id,i.company_id,i.id) = (p.tenant_id,p.company_id,p.intake_id)
-WHERE p.tenant_id = $1 AND p.company_id = $2 AND char_length(p.lot_code) >= 120
+WHERE p.tenant_id = $1 AND p.company_id = $2 AND char_length(p.lot_code) = 120
 ORDER BY p.intake_id, p.part_index;
 ```
 
-Run the normal migration batch through 012 before restarting workers. Keep 011 applied. Migration 012 checks the original warehouse event and restores complete codes up to 255 characters. It rebuilds matching draft and shipped allocations in packing order, including partial quantities. It preserves the old code in `legacy_lot_code`. Check unresolved parts and flagged deliveries separately, including all chunks.
+Run the normal migration batch through 012 before restarting workers. Keep 011 applied. Migration 012 checks the original warehouse event and restores complete codes up to 255 characters. It rebuilds matching draft and shipped allocations in packing order, including partial quantities. It preserves the old code in `legacy_lot_code`. Check unresolved parts and flagged deliveries separately, including all chunks and deliveries without packing links that contain a suspected legacy code.
 
 ```sql
 SELECT intake_id, part_index, event_id, source_order_line_number, quantity, legacy_lot_code
@@ -98,7 +98,7 @@ WHERE tenant_id = $1 AND company_id = $2 AND packing_lot_review;
 ```
 
 - **Open intake.** The worker stops with `verify_packing_lot` before creating any draft. Match the warehouse packing list, order, part, product, line and quantity to the original document. In the upgrade repair transaction, set only that part's `lot_code` to its verified full code, matching tenant, company, intake, part index, event ID and the saved `legacy_lot_code` where `lot_code IS NULL`. Keep the evidence. Retry the cancelled packing job once every part is verified.
-- **Draft or shipped.** Compare every allocation with the warehouse document. Correct lots through `commerce.sales.delivery.update`. Clearing lots can issue the oldest stock. After verifying the saved lines, the upgrade operator can clear `packing_lot_review` on that delivery only, matching tenant, company, ID, status and the reviewed revision. A changed revision needs a fresh check. Cancellation remains available.
+- **Draft or shipped.** Verify every allocation against the warehouse document or the original lot record. Correct lots through `commerce.sales.delivery.update`. Clearing lots can issue the oldest stock. After verifying the saved lines, the upgrade operator can clear `packing_lot_review` on that delivery only, matching tenant, company, ID, status and the reviewed revision. A changed revision needs a fresh check. Cancellation remains available.
 - **Delivered or already posted.** Preserve delivery and event history. Compare outstanding deductions and posted quantities and costs by lot in Inventory before resuming posting or retries. Use Inventory's audited correction for any discrepancies. A Commerce upgrade cannot reverse an issue.
 
 Run [the upgrade walkthrough](../fixtures/walkthrough/packing-lot-upgrade.sql) with `psql -X -f fixtures/walkthrough/packing-lot-upgrade.sql` on a disposable database.
