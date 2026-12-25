@@ -143,6 +143,25 @@ fn source_kind(raw: &str) -> Option<&'static str> {
     }
 }
 
+// Both pages can be watching the same outstanding request.
+async fn notify_sale(
+    tx: &tokio_postgres::Transaction<'_>,
+    tenant: i64,
+    company: i64,
+    source: i64,
+) -> bilibi_database::Result<()> {
+    tx.query(
+        "SELECT pg_notify($4, concat_ws(':',i.tenant_id,i.company_id,i.id))
+         FROM commerce_sales_documents d JOIN commerce_sales_documents i
+           ON i.tenant_id=d.tenant_id AND i.company_id=d.company_id
+           AND (i.id=d.id OR i.id=d.quotation_id OR i.quotation_id=d.id)
+         WHERE d.tenant_id=$1 AND d.company_id=$2 AND d.id=$3",
+        &[&tenant, &company, &source, &NOTIFY_CHANNEL],
+    )
+    .await?;
+    Ok(())
+}
+
 async fn link_draft(
     tx: &tokio_postgres::Transaction<'_>,
     tenant: i64,
@@ -176,9 +195,7 @@ async fn link_draft(
     let id: i64 = row
         .try_get(0)
         .map_err(|_| bilibi_database::Error::Internal)?;
-    let notice = format!("{tenant}:{company}:{source}");
-    tx.execute("SELECT pg_notify($1, $2)", &[&NOTIFY_CHANNEL, &notice])
-        .await?;
+    notify_sale(tx, tenant, company, source).await?;
     Ok(vec![Change {
         kind: format!("commerce.sales.{kind}"),
         id,
@@ -232,9 +249,7 @@ async fn note_failure(
     let id: i64 = row
         .try_get(0)
         .map_err(|_| bilibi_database::Error::Internal)?;
-    let notice = format!("{tenant}:{company}:{source}");
-    tx.execute("SELECT pg_notify($1, $2)", &[&NOTIFY_CHANNEL, &notice])
-        .await?;
+    notify_sale(tx, tenant, company, source).await?;
     Ok(vec![Change {
         kind: format!("commerce.sales.{kind}"),
         id,
@@ -246,6 +261,7 @@ async fn note_failure(
 /// Human-readable message for a stored Finance refusal code. The raw code is never rendered.
 pub(crate) fn failure_message(reason: &str) -> &'static str {
     match reason {
+        "partial_delivery" => "Invoice the remaining deliveries in Receivables.",
         "actor_refused" => {
             "The Finance invoice worker is not allowed to create invoices for this company. Ask your administrator to check its permissions, then try again."
         }
@@ -264,9 +280,16 @@ pub(crate) async fn link(
     company: i64,
     id: i64,
 ) -> Result<(bool, Option<i64>, String)> {
+    // The commit holds the company write lock. A pending request on either
+    // side of a conversion reserves the sale even before Finance replies.
     let row = c
         .query_opt(
-            "SELECT invoice_draft, invoice_document_id, invoice_failure FROM commerce_sales_documents WHERE tenant_id=$1 AND company_id=$2 AND id=$3",
+            "SELECT i.invoice_draft, i.invoice_document_id, i.invoice_failure \
+             FROM commerce_sales_documents d \
+             JOIN commerce_sales_documents i ON i.tenant_id=d.tenant_id AND i.company_id=d.company_id \
+               AND (i.id=d.id OR i.id=d.quotation_id OR i.quotation_id=d.id) \
+             WHERE d.tenant_id=$1 AND d.company_id=$2 AND d.id=$3 \
+             ORDER BY (i.invoice_document_id IS NOT NULL) DESC, i.invoice_draft DESC, (i.id=d.id) DESC LIMIT 1",
             &[&tenant, &company, &id],
         )
         .await?;
@@ -419,6 +442,7 @@ impl WriteHandler for Invoice {
                             "company_id": company,
                             "id": id,
                             "kind": kind_for_event,
+                            "quotation_id": review["quotation_id"],
                             "customer_kind": review.get("customer_kind").cloned().unwrap_or(Value::Null),
                             "customer_id": review.get("customer_id").cloned().unwrap_or(Value::Null),
                             "currency_code": review.get("currency_code").cloned().unwrap_or(Value::Null),
@@ -433,7 +457,7 @@ impl WriteHandler for Invoice {
                 .await?;
             let mut saved = review;
             saved["invoice"]["requested"] = json!(true);
-            saved["invoice"]["status"] = json!("draft");
+            saved["invoice"]["status"] = json!("requested");
             Ok(saved.into())
         })
     }
@@ -537,6 +561,7 @@ async fn prepare(c: &dyn OperationClient, s: &Scope, v: &Value, lock: bool) -> R
         "kind": kind,
         "id": record.id,
         "code": record.code,
+        "quotation_id": record.facts["quotation_id"],
         "status": record.status,
         "revision": record.revision,
         "customer_kind": record.facts.get("customer_kind").cloned().unwrap_or(Value::Null),
@@ -550,7 +575,7 @@ async fn prepare(c: &dyn OperationClient, s: &Scope, v: &Value, lock: bool) -> R
         "lines": copied,
         "source": {"kind": kind, "id": record.id, "code": record.code},
         "invoice": {
-            "status": "draft",
+            "status": if document_id.is_some() {"linked"} else if requested {"requested"} else {"available"},
             "requested": requested,
             "document_id": document_id,
             "path": path,

@@ -175,13 +175,15 @@ Each takes one company (`?drop=company:<id>`, or a company dropped on the list) 
 
 Commerce declares these Base event types for downstream consumers. `order_confirmed`, `order_status_changed`, `return_received` and `invoice_requested` are at **version 2**, because their line prices can include tax (`price_includes_tax`); the others are at **version 1**:
 
-- `commerce/sales.invoice_requested`: a draft invoice was requested, carrying `prices_include_tax`, `subtotal`, `tax_total`, `total` and lines with their own `price_includes_tax`, `subtotal`, `tax_total` and `total`.
+- `commerce/sales.invoice_requested`: a draft invoice was requested, carrying the optional source order’s `quotation_id`, `prices_include_tax`, `subtotal`, `tax_total`, `total` and lines with their own `price_includes_tax`, `subtotal`, `tax_total` and `total`.
 - `commerce/sales.order_confirmed`: an order moved from draft to confirmed.
 - `commerce/sales.order_status_changed`: an order was confirmed or cancelled.
 - `commerce/sales.delivery_delivered`: a shipped delivery was marked delivered.
 - `commerce/sales.return_received`: a draft sales return order was marked received.
 - `commerce/sales.counter_sale_posted`: a counter sale was confirmed and delivered in one step, carrying its order/delivery IDs, customer, totals, `prices_include_tax`, resolved `tenders`, `paid_total` and `change_due`.
-- `commerce/sales.counter_sale_undone`: a posted counter sale was reversed in full through a received sales return (`return_id`, `return_number`, totals and `tenders`).
+- `commerce/sales.counter_sale_undone`: a posted counter sale was reversed in full through a received sales return (`return_id`, `return_number`, totals and `tenders`). The operation returns `original_tenders`. A return requests reversal of Finance receipts. Check card and QR refunds with the payment provider.
+
+A quotation and the order created from it share one pending invoice request and linked invoice. After partial billing, use the remaining deliveries for further invoices.
 
 Every consumer of `order_confirmed`, `order_status_changed`, `return_received` or `invoice_requested` must accept version 2 before this Commerce revision is mounted. Under ADR 46, a subscription that does not read the published version is switched off: the server starts, but that consumer does nothing for those events. So the consumer updates that accept versions 1 and 2 land first, in this merge order: Finance, Factory, Supply Chain, Planning, then Commerce. `invoice::receiver_mounted()` does not check this: it confirms that Finance publishes `finance/receivables.invoice_draft_created` version 1 and that its `invoice_requests` subscriber is mounted, not which `invoice_requested` versions that subscriber accepts.
 

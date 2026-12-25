@@ -432,6 +432,7 @@ impl DocState {
                     payment_label,
                     change_label,
                     receipt_url,
+                    refund: crate::counter_undo::refund_instruction(&payload["tenders"]),
                     undone_return_id: None,
                     undone_return_number: String::new(),
                 });

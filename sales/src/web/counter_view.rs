@@ -14,6 +14,7 @@ struct LastSaleView {
     total_label: String,
     payment_label: String,
     change_label: String,
+    refund: &'static str,
     undone: bool,
     return_number: String,
     return_url: String,
@@ -155,6 +156,7 @@ pub(super) fn render_counter_tab(state: &DocState) -> Result<Html> {
         total_label: last.total_label.clone(),
         payment_label: last.payment_label.clone(),
         change_label: last.change_label.clone(),
+        refund: last.refund,
         undone: last.undone_return_id.is_some(),
         return_number: last.undone_return_number.clone(),
         return_url: last
@@ -398,7 +400,7 @@ pub(super) fn order_detail_facts(record: &Record, framed: bool) -> Result<Vec<Fa
             if change > Decimal::ZERO {
                 let curr = text(&record.facts, "currency_code");
                 out.push(Fact {
-                    title: "Cash received",
+                    title: "Received before change",
                     id: "tendered_total",
                     value: Html::text(&format!(
                         "{} {curr}",

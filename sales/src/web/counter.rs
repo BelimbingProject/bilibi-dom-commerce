@@ -62,6 +62,7 @@ pub(super) struct LastCounterSale {
     pub payment_label: String,
     pub change_label: String,
     pub receipt_url: String,
+    pub refund: &'static str,
     pub undone_return_id: Option<i64>,
     pub undone_return_number: String,
 }

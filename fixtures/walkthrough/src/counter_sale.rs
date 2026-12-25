@@ -294,6 +294,8 @@ pub(crate) async fn run(
     let return_facts = &undone["return"]["record"]["facts"];
     check(
         undone["undone"] == true
+            && undone["original_tenders"] == retail["tenders"]
+            && undone.get("tenders_reversed").is_none()
             && return_id > 0
             && !return_number.is_empty()
             && undone["return"]["record"]["status"] == "received"

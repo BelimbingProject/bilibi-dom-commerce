@@ -27,6 +27,20 @@ pub(crate) const OPERATION_KEY: &str = "commerce.sales.counter_sale.undo";
 pub(crate) const COUNTER_SALE_UNDONE: &str = "commerce/sales.counter_sale_undone";
 const DEFAULT_REASON: &str = "Counter sale undone";
 
+pub(crate) fn refund_instruction(tenders: &Value) -> &'static str {
+    let has = |method: &str| {
+        tenders
+            .as_array()
+            .is_some_and(|items| items.iter().any(|t| t["method"] == method))
+    };
+    match (has("card"), has("qr")) {
+        (true, true) => "Check both the card and QR refunds with the payment providers.",
+        (true, false) => "Check the card refund at the terminal.",
+        (false, true) => "Check the QR refund with the payment provider.",
+        _ => "",
+    }
+}
+
 fn input_schema() -> Value {
     json!({
         "type": "object",
@@ -55,12 +69,12 @@ fn input_schema() -> Value {
 fn output_schema() -> Value {
     json!({
         "type": "object",
-        "required": ["id", "number", "undone", "return", "tenders_reversed"],
+        "required": ["id", "number", "undone", "return", "original_tenders"],
         "properties": {
             "id": { "type": "integer" },
             "number": { "type": "string" },
             "undone": { "type": "boolean" },
-            "tenders_reversed": { "type": "array" },
+            "original_tenders": { "type": "array", "description": "Payments on the original sale. Check card and QR refunds with the provider." },
             "return": {
                 "type": "object",
                 "required": ["id", "number", "record"],
@@ -166,7 +180,7 @@ impl WriteHandler for CounterUndo {
                 "tax_total": order.facts["tax_total"],
                 "total": order.facts["total"],
                 "currency_code": order.facts["currency_code"],
-                "tenders_reversed": order.facts.get("tenders").cloned().unwrap_or_else(|| json!([])),
+                "original_tenders": order.facts.get("tenders").cloned().unwrap_or_else(|| json!([])),
             })
             .into())
         })
@@ -345,7 +359,7 @@ impl WriteHandler for CounterUndo {
                 "id": order_id,
                 "number": order.code,
                 "undone": true,
-                "tenders_reversed": tenders,
+                "original_tenders": tenders,
                 "return": {
                     "id": return_id,
                     "number": return_number,

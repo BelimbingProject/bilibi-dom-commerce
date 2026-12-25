@@ -7,8 +7,9 @@
 <div class="flex flex-wrap items-center justify-between gap-2">
 <div class="flex flex-wrap items-center gap-2">
 {% if last.undone %}
-{% call ui::badge(kind=bilibi_ui::BadgeKind::Warning) %}Undone{% endcall %}
-<span class="text-sm font-medium text-ink">Sale #{{ last.order_number }} undone by return #{{ last.return_number }}</span>
+{% call ui::badge(kind=bilibi_ui::BadgeKind::Warning) %}Sale undone{% endcall %}
+<span class="text-sm font-medium text-ink tabular-nums">{{ last.total_label }} · {{ last.payment_label }}</span>
+{% if !last.refund.is_empty() %}<span class="text-sm font-medium text-ink">{{ last.refund }}</span>{% endif %}
 {% else %}
 {% call ui::badge(kind=bilibi_ui::BadgeKind::Success) %}Paid{% endcall %}
 <span class="text-sm font-medium text-ink tabular-nums">Sale #{{ last.order_number }} · {{ last.total_label }} · {{ last.payment_label }}</span>

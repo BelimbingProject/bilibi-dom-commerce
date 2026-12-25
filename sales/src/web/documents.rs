@@ -527,7 +527,7 @@ impl DocState {
                 if self.invoice_just_requested {
                     if document.is_some() {
                         self.invoice_just_requested = false;
-                        self.flash = Some((StatusKind::Success, "Draft invoice created.".into()));
+                        self.flash = Some((StatusKind::Success, "Invoice linked.".into()));
                     } else if !failure.is_empty() {
                         self.invoice_just_requested = false;
                         self.flash = None;

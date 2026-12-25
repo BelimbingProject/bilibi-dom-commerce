@@ -519,7 +519,12 @@ impl DocState {
                             self.just_posted_counter = false;
                             self.flash = Some((
                                 StatusKind::Success,
-                                format!("Sale #{} undone.", record.code),
+                                match crate::counter_undo::refund_instruction(
+                                    &record.facts["tenders"],
+                                ) {
+                                    "" => format!("Sale #{} undone.", record.code),
+                                    hint => hint.into(),
+                                },
                             ));
                         }
                         Err(e) => {
