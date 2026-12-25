@@ -232,12 +232,16 @@ fn format_address_lines(address: &bilibi_address::AddressInput) -> Vec<String> {
     lines
 }
 
-fn as_of_date(record: &Record) -> Result<CalendarDate> {
+async fn as_of_date(
+    client: &tokio_postgres::Client,
+    scope: &Scope,
+    record: &Record,
+) -> Result<CalendarDate> {
     let raw = text(&record.facts, "price_on");
     let chosen = if raw.len() == 10 && Date::from_str(raw).is_ok() {
         raw.to_owned()
     } else {
-        crate::prepare::today()
+        crate::prepare::today(client, scope, record.company_id).await?
     };
     CalendarDate::try_from(chosen).map_err(|_| Error::Internal)
 }
@@ -286,7 +290,7 @@ async fn load_issuer_block(
         Err(err) => return Err(err),
     }
     if let Ok(org_id) = bilibi_address::OrganisationId::new(company_id) {
-        if let Ok(date) = as_of_date(record) {
+        if let Ok(date) = as_of_date(client, scope, record).await {
             if let Ok(Some(attached)) =
                 billing_address(client, scope, AddressPartyId::Organisation(org_id), &date).await
             {
@@ -322,7 +326,7 @@ async fn load_customer_block(
         }
     }
     let mut lines = vec![name];
-    if let (Some(id), Ok(date)) = (customer_id, as_of_date(record)) {
+    if let (Some(id), Ok(date)) = (customer_id, as_of_date(client, scope, record).await) {
         let addr_owner = match customer_kind {
             "company" => bilibi_address::OrganisationId::new(id)
                 .ok()

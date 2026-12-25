@@ -71,6 +71,24 @@ fn revision_of(v: &Value) -> bilibi_agent_api::Result<i64> {
         .ok_or_else(|| bilibi_database::Error::Internal.into())
 }
 
+/// The input with its reference: the one given, else the day it is priced on.
+async fn with_reference(
+    c: &dyn bilibi_tenancy::ProofClient,
+    s: &Scope,
+    company: i64,
+    v: &Value,
+) -> bilibi_database::Result<Value> {
+    let mut input = v.clone();
+    if prepare::text(v, "reference").is_empty() {
+        let day = match prepare::text(v, "price_on") {
+            "" => prepare::today(c, s, company).await?,
+            day => day.to_owned(),
+        };
+        input["reference"] = json!(format!("Counter sale {day}"));
+    }
+    Ok(input)
+}
+
 struct CounterSale;
 
 impl WriteHandler for CounterSale {
@@ -82,15 +100,6 @@ impl WriteHandler for CounterSale {
     }
     fn owner(&self) -> &'static str {
         MODULE
-    }
-    fn bind_defaults(&self, input: &mut Value) {
-        if prepare::text(input, "reference").is_empty() {
-            let day = match prepare::text(input, "price_on") {
-                "" => prepare::today(),
-                day => day.to_owned(),
-            };
-            input["reference"] = json!(format!("Counter sale {day}"));
-        }
     }
     fn preview<'a>(
         &'a self,
@@ -112,7 +121,8 @@ impl WriteHandler for CounterSale {
                     "Add at least one line before posting a counter sale.",
                 ));
             }
-            let mut review = preview_write(ORDER_POSTED, c, s, v).await?;
+            let input = with_reference(c, s, company, v).await?;
+            let mut review = preview_write(ORDER_POSTED, c, s, &input).await?;
             review["counter_sale"] = json!({
                 "posts": "The order is confirmed and fully delivered in one step, so stock is issued and the customer invoice is prepared by the existing paths.",
                 "delivery": "Every line is delivered in full."
@@ -133,8 +143,7 @@ impl WriteHandler for CounterSale {
             crate::authorize(tx.sql(), s, company, CONFIRM).await?;
             crate::external::refuse_fields(v, "a counter sale")?;
 
-            let mut input = v.clone();
-            CounterSale.bind_defaults(&mut input);
+            let input = with_reference(tx.sql(), s, company, v).await?;
             let order = commit_write(ORDER_POSTED, tx, s, &input).await?;
             let order_id = id_of(&order)?;
             let order_number = order

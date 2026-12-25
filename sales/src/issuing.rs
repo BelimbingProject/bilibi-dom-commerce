@@ -36,8 +36,8 @@ WHERE c.tenant_id=$1 AND c.deleted_at IS NULL AND (\
   SELECT 1 FROM company_relationships r \
   JOIN company_relationship_roles role ON role.tenant_id=r.tenant_id AND role.id=r.role_id \
   WHERE r.tenant_id=$1 AND r.target_organisation_id=c.id AND r.unlinked_at IS NULL \
-  AND (r.effective_from IS NULL OR r.effective_from<=CURRENT_DATE) \
-  AND (r.effective_to IS NULL OR r.effective_to>=CURRENT_DATE) \
+  AND (r.effective_from IS NULL OR r.effective_from<=base_company_today(r.tenant_id,r.source_organisation_id)) \
+  AND (r.effective_to IS NULL OR r.effective_to>=base_company_today(r.tenant_id,r.source_organisation_id)) \
   AND role.code = ANY($2::text[])))";
 
 pub(crate) const NOT_ISSUING: &str =

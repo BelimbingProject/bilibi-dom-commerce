@@ -333,7 +333,7 @@ pub(crate) async fn run(
 
     // 4. Duplicate the `sent` quotation via MCP without overrides.
     let today_str: String = checking
-        .query_one("SELECT (now() AT TIME ZONE 'UTC')::date::text", &[])
+        .query_one("SELECT base_company_today(1,1)::text", &[])
         .await?
         .get(0);
     let dup_plan = plans

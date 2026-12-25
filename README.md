@@ -47,7 +47,7 @@ Choose a product by name using the shared picker, then enter quantity, tax code 
 
 Draft quotations and sales orders can be edited (header, lines, terms and custom fields) in place until sent or confirmed; confirmed document facts stay immutable. Shipping container and vessel metadata on sales orders remains editable until the order is fully delivered, finished or cancelled. Each accepted quotation can create at most one sales order. Copying it retains the quoted prices and tax, even if the product or selling price has changed, but the customer must still be active and usable; you cannot also enter a customer or lines, and a currency or customer type you enter must match the quotation. A reference (such as the customer's PO number) is kept on the order.
 
-“Sent” records that you sent the quotation yourself; Commerce does not send email. “Accept” and “Reject” record the customer's decision entered by a member of staff. A quotation may be accepted or rejected through its valid-until date. It can be expired after that date, using UTC calendar dates. Expiry is a staff action; there is no scheduled expiry job.
+“Sent” records that you sent the quotation yourself; Commerce does not send email. “Accept” and “Reject” record the customer's decision entered by a member of staff. A quotation may be accepted or rejected through its valid-until date. It can be expired after that date, counted where the company is. Expiry is a staff action; there is no scheduled expiry job.
 
 Confirmation freezes the order for the event handoff. Cancellation remains available and publishes a separate status fact so a future consumer can reconcile a cancelled order. Cancelling an order does not reverse an invoice.
 

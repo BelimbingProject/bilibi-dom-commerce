@@ -233,7 +233,7 @@ pub(crate) async fn preview_dependent_write(
     };
 
     if action.ends_with("transition") {
-        return preview_dependent_transition(c, company, kind, v);
+        return preview_dependent_transition(c, s, company, kind, v).await;
     }
     match action {
         "order.create" => preview_dependent_order_create(c, s, company, v).await,
@@ -247,8 +247,9 @@ pub(crate) async fn preview_dependent_write(
     }
 }
 
-fn preview_dependent_transition(
+async fn preview_dependent_transition(
     c: &dyn OperationClient,
+    s: &Scope,
     company: i64,
     kind: &str,
     v: &Value,
@@ -269,7 +270,7 @@ fn preview_dependent_transition(
     let to = prepare::required(v, "status", 20)?;
     match kind {
         "quotation" => {
-            let today = prepare::today();
+            let today = prepare::today(c, s, company).await?;
             transitions::check_quotation(current_status, &to, &today, &today)?;
         }
         "order" => transitions::check_order(current_status, &to)?,
@@ -556,7 +557,7 @@ async fn preview_dependent_update(
     }
     if kind == "quotation" && v.get("valid_until").is_some_and(|x| !x.is_null()) {
         let d = prepare::date(v, "valid_until")?;
-        if d < prepare::today() {
+        if d < prepare::today(c, s, company).await? {
             return Err(bilibi_agent_api::invalid(
                 "valid_until",
                 "Choose today or a later date.",
@@ -683,7 +684,7 @@ pub(crate) async fn preview_dependent_duplicate(
             "Choose a customer by customer_id or customer_code, not both.",
         ));
     }
-    let today_str = prepare::today();
+    let today_str = prepare::today(c, s, dest_company).await?;
     if v.get("price_on").is_some_and(|x| !x.is_null()) && !prepare::text(v, "price_on").is_empty() {
         let price_on = prepare::date(v, "price_on")?;
         let _ = price_on

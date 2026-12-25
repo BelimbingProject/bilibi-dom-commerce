@@ -79,11 +79,17 @@ pub(crate) fn date(v: &Value, k: &str) -> Result<String> {
     }
     Ok(s)
 }
-pub(crate) fn today() -> String {
-    jiff::Timestamp::now()
-        .to_zoned(jiff::tz::TimeZone::UTC)
-        .date()
-        .to_string()
+/// Today where `company` is.
+pub(crate) async fn today(
+    client: &dyn bilibi_tenancy::ProofClient,
+    scope: &Scope,
+    company: i64,
+) -> bilibi_database::Result<String> {
+    let company = bilibi_party_ids::OrganisationId::new(company)
+        .map_err(|_| bilibi_database::Error::Invalid)?;
+    Ok(bilibi_datetime::company_today(client, scope, Some(company))
+        .await?
+        .to_string())
 }
 
 pub(crate) struct Prepared {
@@ -338,7 +344,7 @@ pub(crate) async fn prepare(
         }
         let to = required(v, "status", 20)?;
         if kind == "quotation" {
-            let today = today();
+            let today = today(c, scope, co).await?;
             crate::transitions::check_quotation(
                 &old.status,
                 &to,
@@ -440,7 +446,7 @@ pub(crate) async fn prepare(
         let price_on = if v.get("price_on").is_some_and(|x| !x.is_null()) {
             let val = text(v, "price_on");
             if val.is_empty() {
-                today()
+                today(c, scope, co).await?
             } else {
                 date(v, "price_on")?
             }
@@ -472,7 +478,8 @@ pub(crate) async fn prepare(
             } else {
                 text(&old.facts, "valid_until").to_owned()
             };
-            if v.get("valid_until").is_some_and(|x| !x.is_null()) && d < today() {
+            if v.get("valid_until").is_some_and(|x| !x.is_null()) && d < today(c, scope, co).await?
+            {
                 return Err(bilibi_agent_api::invalid(
                     "valid_until",
                     "Choose today or a later date.",
@@ -696,7 +703,7 @@ pub(crate) async fn prepare(
     p.assigns_currency = Some(curr.code.clone());
     let places = curr.minor_units;
     let price_on = if text(v, "price_on").is_empty() {
-        today()
+        today(c, scope, co).await?
     } else {
         date(v, "price_on")?
     };
@@ -734,7 +741,7 @@ pub(crate) async fn prepare(
 
     let valid_until = if kind == "quotation" {
         let d = date(v, "valid_until")?;
-        if d < today() {
+        if d < today(c, scope, co).await? {
             return Err(bilibi_agent_api::invalid(
                 "valid_until",
                 "Choose today or a later date.",

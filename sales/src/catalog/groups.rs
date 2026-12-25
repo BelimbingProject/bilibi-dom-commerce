@@ -195,8 +195,8 @@ pub(crate) async fn affiliated_person_ids(
             "SELECT DISTINCT person_id FROM person_affiliations \
              WHERE tenant_id=$1 AND organisation_id=$2 AND person_id = ANY($3) \
                AND unlinked_at IS NULL \
-               AND (effective_from IS NULL OR effective_from <= (now() AT TIME ZONE 'UTC')::date) \
-               AND (effective_to IS NULL OR effective_to >= (now() AT TIME ZONE 'UTC')::date)",
+               AND (effective_from IS NULL OR effective_from <= (SELECT base_company_today($1,NULL))) \
+               AND (effective_to IS NULL OR effective_to >= (SELECT base_company_today($1,NULL)))",
             &[&tenant, &organisation_id, &person_ids],
         )
         .await?;
@@ -245,8 +245,8 @@ pub(crate) async fn verify_contact(
                 "SELECT 1 FROM person_affiliations \
                  WHERE tenant_id=$1 AND person_id=$2 AND organisation_id=$3 \
                    AND unlinked_at IS NULL \
-                   AND (effective_from IS NULL OR effective_from <= (now() AT TIME ZONE 'UTC')::date) \
-                   AND (effective_to IS NULL OR effective_to >= (now() AT TIME ZONE 'UTC')::date) \
+                   AND (effective_from IS NULL OR effective_from <= (SELECT base_company_today($1,NULL))) \
+                   AND (effective_to IS NULL OR effective_to >= (SELECT base_company_today($1,NULL))) \
                  LIMIT 1",
                 &[&scope.tenant(), &identity.record_id(), &customer_id],
             )
