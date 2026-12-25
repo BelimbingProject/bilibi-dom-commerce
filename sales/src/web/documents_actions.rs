@@ -430,15 +430,7 @@ impl DocState {
                     _ if counter_sale => "commerce.sales.counter_sale.post",
                     _ => "commerce.sales.order.create",
                 };
-                let mut payload = self.input(scope);
-                if counter_sale {
-                    if let Some(lines) = payload.get_mut("lines").and_then(Value::as_array_mut) {
-                        for line in lines.iter_mut().filter_map(Value::as_object_mut) {
-                            line.retain(|field, value| field != "tax_code" || !value.is_null());
-                        }
-                    }
-                }
-                self.submit(db, scope, credential, event, key, payload)
+                self.submit(db, scope, credential, event, key, self.input(scope))
                     .await?;
             }
             "save_quotation_field" | "save_order_field" => {
