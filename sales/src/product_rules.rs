@@ -1,4 +1,4 @@
-//! Per-product counter selling rules (`quick_pick` pin and `default_tax_code`).
+//! Per-product counter selling rules (`default_tax_code`).
 use crate::{
     counter_settings::check_company_writable,
     operations::services,
@@ -22,7 +22,6 @@ pub(crate) struct ProductRule {
     pub id: i64,
     pub product_id: i64,
     pub default_tax_code: Option<String>,
-    pub quick_pick: bool,
     pub revision: i64,
 }
 
@@ -32,7 +31,6 @@ impl ProductRule {
             "id": self.id,
             "product_id": self.product_id,
             "default_tax_code": self.default_tax_code,
-            "quick_pick": self.quick_pick,
             "revision": self.revision,
         })
     }
@@ -45,10 +43,10 @@ pub(crate) async fn list_product_rules(
 ) -> bilibi_database::Result<Vec<ProductRule>> {
     let rows = c
         .query(
-            "SELECT id, product_id, default_tax_code, quick_pick, revision \
+            "SELECT id, product_id, default_tax_code, revision \
              FROM commerce_sales_product_rules \
              WHERE tenant_id=$1 AND company_id=$2 \
-             ORDER BY quick_pick DESC, product_id ASC",
+             ORDER BY product_id ASC",
             &[&tenant, &company],
         )
         .await?;
@@ -58,8 +56,7 @@ pub(crate) async fn list_product_rules(
             id: row.get(0),
             product_id: row.get(1),
             default_tax_code: row.get(2),
-            quick_pick: row.get(3),
-            revision: row.get(4),
+            revision: row.get(3),
         })
         .collect())
 }
@@ -72,7 +69,7 @@ pub(crate) async fn get_product_rule(
 ) -> bilibi_database::Result<Option<ProductRule>> {
     let row = c
         .query_opt(
-            "SELECT id, product_id, default_tax_code, quick_pick, revision \
+            "SELECT id, product_id, default_tax_code, revision \
              FROM commerce_sales_product_rules \
              WHERE tenant_id=$1 AND company_id=$2 AND product_id=$3",
             &[&tenant, &company, &product_id],
@@ -82,8 +79,7 @@ pub(crate) async fn get_product_rule(
         id: r.get(0),
         product_id: r.get(1),
         default_tax_code: r.get(2),
-        quick_pick: r.get(3),
-        revision: r.get(4),
+        revision: r.get(3),
     }))
 }
 
@@ -118,7 +114,7 @@ async fn validate_product_rule(
     company: i64,
     v: &Value,
     tx: Option<&MutationTransaction<'_>>,
-) -> Result<(i64, Option<ProductRule>, Option<String>, bool)> {
+) -> Result<(i64, Option<ProductRule>, Option<String>)> {
     let product_id = integer(v, "product_id")?;
     let svc = services()?;
     svc.records
@@ -164,11 +160,7 @@ async fn validate_product_rule(
             }
         }
     };
-    let quick_pick = v
-        .get("quick_pick")
-        .and_then(Value::as_bool)
-        .unwrap_or_else(|| existing.as_ref().is_some_and(|r| r.quick_pick));
-    Ok((product_id, existing, normalized_tax, quick_pick))
+    Ok((product_id, existing, normalized_tax))
 }
 
 struct ProductRuleSave;
@@ -186,14 +178,13 @@ impl WriteHandler for ProductRuleSave {
             let company = integer(v, "company_id")?;
             crate::authorize(c, s, company, MANAGE).await?;
             check_company_writable(c, s, company, false).await?;
-            let (product_id, existing, default_tax_code, quick_pick) =
+            let (product_id, existing, default_tax_code) =
                 validate_product_rule(c, s, company, v, None).await?;
             Ok(json!({
                 "company_id": company,
                 "product_id": product_id,
                 "before": existing.as_ref().map(ProductRule::json),
                 "default_tax_code": default_tax_code,
-                "quick_pick": quick_pick,
             })
             .into())
         })
@@ -208,7 +199,7 @@ impl WriteHandler for ProductRuleSave {
             let company = integer(v, "company_id")?;
             crate::authorize(tx.sql(), s, company, MANAGE).await?;
             check_company_writable(tx.sql(), s, company, true).await?;
-            let (product_id, existing, default_tax_code, quick_pick) =
+            let (product_id, existing, default_tax_code) =
                 validate_product_rule(tx.sql(), s, company, v, Some(tx)).await?;
             let tenant = s.tenant();
             let before = existing
@@ -220,28 +211,20 @@ impl WriteHandler for ProductRuleSave {
                         let row = sql
                             .query_one(
                                 "INSERT INTO commerce_sales_product_rules \
-                                 (tenant_id, company_id, product_id, default_tax_code, quick_pick) \
-                                 VALUES ($1, $2, $3, $4, $5) \
+                                 (tenant_id, company_id, product_id, default_tax_code) \
+                                 VALUES ($1, $2, $3, $4) \
                                  ON CONFLICT (tenant_id, company_id, product_id) DO UPDATE \
                                  SET default_tax_code = EXCLUDED.default_tax_code, \
-                                     quick_pick = EXCLUDED.quick_pick, \
                                      revision = commerce_sales_product_rules.revision + 1 \
-                                 RETURNING id, product_id, default_tax_code, quick_pick, revision",
-                                &[
-                                    &tenant,
-                                    &company,
-                                    &product_id,
-                                    &default_tax_code,
-                                    &quick_pick,
-                                ],
+                                 RETURNING id, product_id, default_tax_code, revision",
+                                &[&tenant, &company, &product_id, &default_tax_code],
                             )
                             .await?;
                         let rule = ProductRule {
                             id: row.get(0),
                             product_id: row.get(1),
                             default_tax_code: row.get(2),
-                            quick_pick: row.get(3),
-                            revision: row.get(4),
+                            revision: row.get(3),
                         };
                         let change = Change {
                             kind: "commerce.sales.product_rule".into(),
@@ -268,8 +251,8 @@ inventory::submit! {
                 Operation {
                     key: PRODUCT_RULE_LIST_OP,
                     title: "List product counter rules",
-                    summary: "List per-product counter quick-pick flags and default tax codes for a selling company.",
-                    keywords: &["commerce", "sales", "counter", "product", "quick-pick", "tax"],
+                    summary: "List per-product counter default tax codes for a selling company.",
+                    keywords: &["commerce", "sales", "counter", "product", "tax"],
                     capability: VIEW,
                     input: || json!({
                         "type": "object",
@@ -284,8 +267,8 @@ inventory::submit! {
                 Operation {
                     key: PRODUCT_RULE_SAVE_OP,
                     title: "Save product counter rule",
-                    summary: "Pin or unpin a product on the counter tab and set its default selling tax code for a company.",
-                    keywords: &["commerce", "sales", "counter", "product", "quick-pick", "tax"],
+                    summary: "Set the default counter tax code of a product for a selling company.",
+                    keywords: &["commerce", "sales", "counter", "product", "tax"],
                     capability: MANAGE,
                     input: || json!({
                         "type": "object",
@@ -293,8 +276,7 @@ inventory::submit! {
                         "properties": {
                             "company_id": { "type": "integer", "minimum": 1 },
                             "product_id": { "type": "integer", "minimum": 1 },
-                            "default_tax_code": { "type": "string", "maxLength": 50, "nullable": true },
-                            "quick_pick": { "type": "boolean" }
+                            "default_tax_code": { "type": "string", "maxLength": 50, "nullable": true }
                         }
                     }),
                     output: || json!({ "type": "object" }),

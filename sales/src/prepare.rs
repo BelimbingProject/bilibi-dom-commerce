@@ -536,11 +536,43 @@ pub(crate) async fn prepare(
                         "Provide lines when changing the document currency.",
                     ));
                 }
-                let sub = Decimal::from_str(text(&old.facts, "subtotal"))
-                    .map_err(|_| bilibi_database::Error::Internal)?;
-                let tax = Decimal::from_str(text(&old.facts, "tax_total"))
-                    .map_err(|_| bilibi_database::Error::Internal)?;
-                (existing, sub, tax)
+                let was_inclusive = old.facts["prices_include_tax"].as_bool().unwrap_or(false);
+                if default_inclusive != was_inclusive {
+                    let input: Vec<Value> = existing
+                        .iter()
+                        .map(|line| {
+                            let mut copy = crate::line_patch::copy_existing_line(line);
+                            copy["price_includes_tax"] = json!(default_inclusive);
+                            copy
+                        })
+                        .collect();
+                    let tax_ctx = crate::tax::TaxContext {
+                        ports,
+                        existing: crate::tax::ExistingLines::PerLine(vec![true; input.len()]),
+                    };
+                    resolve_lines(
+                        c,
+                        sql,
+                        scope,
+                        co,
+                        &customer_kind,
+                        customer_id,
+                        &curr,
+                        default_inclusive,
+                        &price_on,
+                        &input,
+                        records,
+                        products,
+                        tax_ctx,
+                    )
+                    .await?
+                } else {
+                    let sub = Decimal::from_str(text(&old.facts, "subtotal"))
+                        .map_err(|_| bilibi_database::Error::Internal)?;
+                    let tax = Decimal::from_str(text(&old.facts, "tax_total"))
+                        .map_err(|_| bilibi_database::Error::Internal)?;
+                    (existing, sub, tax)
+                }
             };
 
         let mut facts = old.facts.clone();

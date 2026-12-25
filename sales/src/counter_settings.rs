@@ -195,6 +195,20 @@ async fn existing_default_walk_in(
     }))
 }
 
+async fn has_walk_in_config_row(
+    c: &dyn OperationClient,
+    tenant: i64,
+    company: i64,
+) -> bilibi_database::Result<bool> {
+    Ok(c.query_opt(
+        "SELECT revision FROM commerce_sales_counter_configs \
+         WHERE tenant_id=$1 AND company_id=$2",
+        &[&tenant, &company],
+    )
+    .await?
+    .is_some())
+}
+
 async fn persist_walk_in_config(
     tx: &mut MutationTransaction<'_>,
     tenant: i64,
@@ -318,8 +332,12 @@ pub(crate) async fn resolve_or_create_walk_in(
     if let Some(configured) = configured_walk_in(tx.sql(), scope, company).await? {
         return Ok(configured);
     }
+    let unset = !has_walk_in_config_row(tx.sql(), scope.tenant(), company).await?;
     if let Some(existing) = existing_default_walk_in(tx.sql(), scope).await? {
-        persist_walk_in_config(tx, scope.tenant(), company, &existing.kind, existing.id).await?;
+        if unset {
+            persist_walk_in_config(tx, scope.tenant(), company, &existing.kind, existing.id)
+                .await?;
+        }
         return Ok(existing);
     }
     let input = PersonInput {
@@ -352,7 +370,9 @@ pub(crate) async fn resolve_or_create_walk_in(
         code: created.code,
         name: created.name,
     };
-    persist_walk_in_config(tx, scope.tenant(), company, &customer.kind, customer.id).await?;
+    if unset {
+        persist_walk_in_config(tx, scope.tenant(), company, &customer.kind, customer.id).await?;
+    }
     Ok(customer)
 }
 

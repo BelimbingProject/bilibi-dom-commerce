@@ -19,10 +19,6 @@ CREATE TABLE commerce_sales_product_rules (
   company_id bigint NOT NULL,
   product_id bigint NOT NULL CHECK (product_id > 0),
   default_tax_code varchar(50),
-  quick_pick boolean NOT NULL DEFAULT false,
   revision bigint NOT NULL DEFAULT 1,
   UNIQUE (tenant_id, company_id, product_id)
 );
-
-CREATE INDEX commerce_sales_product_rules_company_idx
-  ON commerce_sales_product_rules(tenant_id, company_id, quick_pick, product_id);

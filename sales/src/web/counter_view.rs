@@ -203,11 +203,7 @@ pub(super) fn render_counter_tab(state: &DocState) -> Result<Html> {
         .shelf
         .iter()
         .map(|item| {
-            let mut meta_parts = Vec::new();
-            if item.quick_pick {
-                meta_parts.push("Pinned".to_owned());
-            }
-            meta_parts.push(item.unit.clone());
+            let mut meta_parts = vec![item.unit.clone()];
             if let Some(ref tc) = item.default_tax_code {
                 meta_parts.push(tc.clone());
             }
@@ -274,6 +270,15 @@ pub(super) fn render_counter_tab(state: &DocState) -> Result<Html> {
             .label("Cash received")
             .value(&c.cash_received)
             .placeholder("Exact cash"),
+        Field::in_form("form", "first_method")
+            .label("First payment")
+            .kind(InputKind::Select)
+            .value(&c.first_method)
+            .options(vec![
+                Choice::new("Cash", "cash"),
+                Choice::new("Card", "card"),
+                Choice::new("QR", "qr"),
+            ]),
         Field::in_form("form", "split_method")
             .label("Second payment")
             .kind(InputKind::Select)
@@ -283,7 +288,6 @@ pub(super) fn render_counter_tab(state: &DocState) -> Result<Html> {
                 Choice::new("Card", "card"),
                 Choice::new("QR", "qr"),
                 Choice::new("Cash", "cash"),
-                Choice::new("Other", "other"),
             ]),
         Field::in_form("form", "split_amount")
             .label("Second amount")

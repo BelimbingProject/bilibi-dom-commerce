@@ -89,7 +89,7 @@
 </div>
 <div class="flex items-center gap-1">
 <label for="counter-price-{{ line.index }}" class="text-xs text-ink-muted">{{ currency_code }}</label>
-<input id="counter-price-{{ line.index }}" type="text" inputmode="decimal" name="form[price_{{ line.index }}]" value="{{ line.unit_price }}" aria-label="Unit price for {{ line.name }}"{% if !can_sell %} readonly{% endif %} class="ui-touch-target h-6 w-24 rounded-md border border-control-line bg-surface px-2 text-right text-sm text-ink tabular-nums">
+<input id="counter-price-{{ line.index }}" type="text" inputmode="decimal" name="form[price_{{ line.index }}]" value="{{ line.unit_price }}" placeholder="Price" aria-label="Unit price for {{ line.name }}"{% if !can_sell %} readonly{% endif %} class="ui-touch-target h-6 w-24 rounded-md border border-control-line bg-surface px-2 text-right text-sm text-ink tabular-nums">
 </div>
 </div>
 </div>

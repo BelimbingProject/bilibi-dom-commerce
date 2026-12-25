@@ -4,21 +4,13 @@
 <div id="{{ panel_id }}" data-target="{{ panel_id }}" data-shared-ui>
 {% call feedback::flash_group(messages=flash) %}{% endcall %}
 {% call ui::card(id="commerce-product-counter", title="Counter sale") %}
-<div class="ui-stack">
-<div class="flex items-center justify-between gap-2">
-<label for="product-counter-pin" class="text-sm font-medium text-ink">Pin to counter</label>
-{{ pin_toggle }}
-</div>
-{% if let Some(combo) = tax_combo %}
 {% call forms::form(id="product-counter-tax-form", event="save_product_counter_rule") %}
-{% call forms::combobox(combo=combo) %}{% endcall %}
+{% call forms::combobox(combo=tax_combo) %}{% endcall %}
 {% if can_manage %}
 <div class="flex flex-wrap items-center gap-2">
 {% call ui::button(id="product-counter-save", button_type="submit", variant=bilibi_ui::ButtonVariant::Primary, working="Saving…") %}Save{% endcall %}
 </div>
 {% endif %}
 {% endcall %}
-{% endif %}
-</div>
 {% endcall %}
 </div>

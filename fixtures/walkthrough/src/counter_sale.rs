@@ -355,5 +355,202 @@ pub(crate) async fn run(
         double_undo.is_err(),
         "a counter sale that was already undone refuses a second undo",
     )?;
+
+    for (name, subject) in [
+        (
+            "commerce/sales.order_confirmed",
+            format!("order:{retail_id}"),
+        ),
+        (
+            "commerce/sales.order_status_changed",
+            format!("order:{retail_id}"),
+        ),
+        (
+            "commerce/sales.return_received",
+            format!("return:{return_id}"),
+        ),
+    ] {
+        let version: i64 = checking
+            .query_one(
+                "SELECT min(version)::bigint FROM base_events WHERE tenant_id=$1 AND name=$2 AND subject=$3",
+                &[&TENANT, &name, &subject],
+            )
+            .await?
+            .get(0);
+        check(
+            version == 2,
+            &format!("{name} is published at version 2 for tax-inclusive line prices"),
+        )?;
+    }
+
+    let undone_revision: i64 = checking
+        .query_one(
+            "SELECT revision FROM commerce_sales_documents WHERE tenant_id=$1 AND id=$2",
+            &[&TENANT, &retail_id],
+        )
+        .await?
+        .get(0);
+    let invoice = plans
+        .preview(
+            db,
+            &crate::Held(manager),
+            &[PlannedOperation {
+                key: "commerce.sales.document.invoice".into(),
+                input: json!({"company_id": COMPANY, "id": retail_id, "revision": undone_revision, "kind": "order"}),
+            }],
+        )
+        .await
+        .map_err(|_| bilibi_database::Error::Invalid)?;
+    check(
+        invoice["results"][0]["error"]["fields"]["status"][0]
+            .as_str()
+            .is_some_and(|message| message.contains("undone counter sale")),
+        "an undone counter sale cannot be invoiced",
+    )?;
+
+    let forged = write(
+        db,
+        plans,
+        manager,
+        "commerce.sales.counter_sale.post",
+        json!({
+            "company_id": COMPANY,
+            "currency_code": "MYR",
+            "lines": [{"description": "Tea", "quantity": "1", "unit": "cup", "unit_price": "3.00"}],
+            "_resolved_tenders": {
+                "items": [{"method": "cash", "amount": "1.00"}],
+                "paid_total": "1.00",
+                "summary": "Cash"
+            }
+        }),
+    )
+    .await;
+    check(
+        forged.is_err(),
+        "caller-supplied resolved tenders are refused",
+    )?;
+
+    let product = write(
+        db,
+        plans,
+        manager,
+        "core.product.create",
+        json!({"code": "COUNTER-TIER", "name": "Counter tier bun", "kind": "goods", "base_unit": "piece"}),
+    )
+    .await?;
+    let product_id = product["id"].as_i64().unwrap_or_default();
+    write(
+        db,
+        plans,
+        manager,
+        "commerce.sales.price_tier.create",
+        json!({
+            "company_id": COMPANY,
+            "target_kind": "customer",
+            "customer_kind": "company",
+            "customer_code": "company_002",
+            "product_id": product_id,
+            "currency_code": "MYR",
+            "unit_price": "7.25"
+        }),
+    )
+    .await?;
+    let tiered = write(
+        db,
+        plans,
+        manager,
+        "commerce.sales.counter_sale.post",
+        json!({
+            "company_id": COMPANY,
+            "customer_kind": "company",
+            "customer_code": "company_002",
+            "currency_code": "MYR",
+            "lines": [{"product_id": product_id, "quantity": "2", "tax_code": "ZERO", "tax_rate": "0"}],
+            "tenders": [
+                {"method": "card", "amount": "10.00"},
+                {"method": "qr", "amount": "4.50"}
+            ]
+        }),
+    )
+    .await?;
+    check(
+        tiered["order"]["facts"]["total"] == "14.50"
+            && tiered["order"]["facts"]["payment_summary"] == "Card + QR",
+        "a named customer's counter sale takes their price tier and splits across card and QR",
+    )?;
+
+    checking
+        .execute(
+            "UPDATE commerce_sales_counter_configs SET walk_in_customer_kind='person', walk_in_customer_id=999999999 WHERE tenant_id=$1 AND company_id=$2",
+            &[&TENANT, &COMPANY],
+        )
+        .await?;
+    let fallback = write(
+        db,
+        plans,
+        manager,
+        "commerce.sales.counter_sale.post",
+        json!({
+            "company_id": COMPANY,
+            "currency_code": "MYR",
+            "lines": [{"description": "Tea", "quantity": "1", "unit": "cup", "unit_price": "3.00"}]
+        }),
+    )
+    .await?;
+    let kept: i64 = checking
+        .query_one(
+            "SELECT walk_in_customer_id FROM commerce_sales_counter_configs WHERE tenant_id=$1 AND company_id=$2",
+            &[&TENANT, &COMPANY],
+        )
+        .await?
+        .get(0);
+    check(
+        fallback["order"]["facts"]["customer_id"].as_i64() == Some(walk_in_id)
+            && kept == 999_999_999,
+        "an unavailable configured walk-in customer is not overwritten by the fallback",
+    )?;
+    checking
+        .execute(
+            "UPDATE commerce_sales_counter_configs SET walk_in_customer_id=$3 WHERE tenant_id=$1 AND company_id=$2",
+            &[&TENANT, &COMPANY, &walk_in_id],
+        )
+        .await?;
+
+    let draft = write(
+        db,
+        plans,
+        manager,
+        "commerce.sales.order.create",
+        json!({
+            "company_id": COMPANY,
+            "customer_kind": "company",
+            "customer_code": "company_002",
+            "currency_code": "MYR",
+            "lines": [{"description": "Jam", "quantity": "1", "unit": "jar", "unit_price": "12.00", "tax_code": "SST6", "tax_rate": "6"}]
+        }),
+    )
+    .await?;
+    let flipped = write(
+        db,
+        plans,
+        manager,
+        "commerce.sales.order.update",
+        json!({
+            "company_id": COMPANY,
+            "id": draft["id"],
+            "revision": draft["record"]["revision"],
+            "prices_include_tax": true
+        }),
+    )
+    .await?;
+    let flipped_facts = &flipped["record"]["facts"];
+    check(
+        flipped_facts["prices_include_tax"] == true
+            && flipped_facts["lines"][0]["price_includes_tax"] == true
+            && flipped_facts["lines"][0]["subtotal"] == "11.32"
+            && flipped_facts["lines"][0]["tax_total"] == "0.68"
+            && flipped_facts["total"] == "12.00",
+        "changing only prices_include_tax recalculates the existing lines",
+    )?;
     Ok(())
 }

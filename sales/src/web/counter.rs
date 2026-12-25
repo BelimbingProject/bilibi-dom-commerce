@@ -2,6 +2,7 @@
 //! (`/commerce/sales-orders?tab=counter`).
 use super::{documents::DocState, render};
 use crate::{
+    catalog,
     counter_settings::{self, DEFAULT_WALK_IN_NAME},
     line, prepare,
     product_rules::{self, ProductRule},
@@ -24,7 +25,6 @@ pub(super) struct ShelfItem {
     pub unit_price: Option<Decimal>,
     pub default_tax_code: Option<String>,
     pub tax_rate: Decimal,
-    pub quick_pick: bool,
 }
 
 #[derive(Clone)]
@@ -34,7 +34,8 @@ pub(super) struct BasketItem {
     pub unit: String,
     pub quantity: Decimal,
     pub quantity_input: String,
-    pub unit_price: Decimal,
+    pub unit_price: Option<Decimal>,
+    pub price_overridden: bool,
     pub price_input: String,
     pub tax_code: Option<String>,
     pub tax_rate: Decimal,
@@ -49,9 +50,19 @@ pub(super) struct RestorableLine {
     pub name: String,
     pub unit: String,
     pub quantity: Decimal,
-    pub unit_price: Decimal,
+    pub unit_price: Option<Decimal>,
+    pub price_overridden: bool,
     pub tax_code: Option<String>,
     pub tax_rate: Decimal,
+}
+
+impl BasketItem {
+    pub(super) fn set_price(&mut self, price: Option<Decimal>, places: u32) {
+        self.unit_price = price;
+        self.price_input = price
+            .map(|p| bilibi_locale::unit_price(p, places).replace(',', ""))
+            .unwrap_or_default();
+    }
 }
 
 #[derive(Clone)]
@@ -88,6 +99,7 @@ pub(super) struct CounterState {
     pub customer_picker: Html,
     pub reference: String,
     pub cash_received: String,
+    pub first_method: String,
     pub split_method: String,
     pub split_amount: String,
     pub payment_ref: String,
@@ -126,6 +138,7 @@ impl CounterState {
             customer_picker: Html::EMPTY,
             reference: String::new(),
             cash_received: String::new(),
+            first_method: "cash".into(),
             split_method: String::new(),
             split_amount: String::new(),
             payment_ref: String::new(),
@@ -156,10 +169,16 @@ impl CounterState {
         let mut sub = Decimal::ZERO;
         let mut tax = Decimal::ZERO;
         for item in &mut self.basket {
+            let Some(price) = item.unit_price else {
+                item.net = Decimal::ZERO;
+                item.tax = Decimal::ZERO;
+                item.total = Decimal::ZERO;
+                continue;
+            };
             if let Ok((n, t)) = line::amounts(
                 places,
                 item.quantity,
-                item.unit_price,
+                price,
                 item.tax_rate,
                 self.prices_include_tax,
             ) {
@@ -183,12 +202,15 @@ impl CounterState {
         let Ok(handed) = Decimal::from_str(raw) else {
             return String::new();
         };
-        let split_amt = if !self.split_method.is_empty() && !self.split_amount.trim().is_empty() {
-            Decimal::from_str(self.split_amount.trim()).unwrap_or(Decimal::ZERO)
-        } else {
-            Decimal::ZERO
+        let second = Decimal::from_str(self.split_amount.trim())
+            .ok()
+            .filter(|_| !self.split_method.is_empty());
+        let cash_needed = match second {
+            Some(amount) if self.first_method == "cash" => (self.total - amount).max(Decimal::ZERO),
+            Some(amount) if self.split_method == "cash" => amount,
+            Some(_) => return String::new(),
+            None => self.total,
         };
-        let cash_needed = (self.total - split_amt).max(Decimal::ZERO);
         if handed < cash_needed {
             return String::new();
         }
@@ -295,8 +317,8 @@ impl DocState {
 
         let shelf = {
             let client = db.get().await?;
-            let today = prepare::today(&**client, scope, co)
-                .await?
+            let today_str = prepare::today(&**client, scope, co).await?;
+            let today = today_str
                 .parse::<bilibi_product::Date>()
                 .map_err(|_| Error::Internal)?;
             let (rows, _) = self
@@ -344,15 +366,38 @@ impl DocState {
                     unit_price: price,
                     default_tax_code: tax_code,
                     tax_rate,
-                    quick_pick: rule.is_some_and(|r| r.quick_pick),
                 });
             }
-            items.sort_by(|a, b| {
-                b.quick_pick
-                    .cmp(&a.quick_pick)
-                    .then_with(|| b.unit_price.is_some().cmp(&a.unit_price.is_some()))
-                    .then_with(|| a.name.cmp(&b.name))
-            });
+            if !self.counter.currency_code.is_empty() {
+                let tier = self
+                    .counter
+                    .customer
+                    .as_deref()
+                    .and_then(|chosen| chosen.split_once(':'))
+                    .and_then(|(kind, id)| Some((kind, id.parse::<i64>().ok()?)));
+                for item in self
+                    .counter
+                    .basket
+                    .iter_mut()
+                    .filter(|item| !item.price_overridden)
+                {
+                    let price = catalog::resolve_unit_price(
+                        &**client,
+                        scope,
+                        co,
+                        tier.map(|(kind, _)| kind),
+                        tier.map(|(_, id)| id),
+                        item.product_id,
+                        &self.counter.currency_code,
+                        item.quantity,
+                        &today_str,
+                        &self.products,
+                    )
+                    .await
+                    .map_err(|_| Error::Internal)?;
+                    item.set_price(price, self.counter.places);
+                }
+            }
             items
         };
         self.counter.shelf = shelf;

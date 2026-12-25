@@ -1,5 +1,5 @@
 //! Live record panel on `/products/{id}` (`EmbedContext::Record { kind: "core/product" }`)
-//! for per-company counter pinning and default selling tax code.
+//! for the per-company default counter tax code.
 use super::{contract_error_message, current_company, posted, render, Pages};
 use crate::{
     contributions::PAGES,
@@ -25,7 +25,6 @@ pub(super) struct ProductCounterPanel {
     product_id: i64,
     company_id: Option<i64>,
     can_manage: bool,
-    quick_pick: bool,
     default_tax_code: String,
     tax_codes: Option<Vec<bilibi_ports::TaxCode>>,
     flash: Option<(StatusKind, String)>,
@@ -36,9 +35,8 @@ pub(super) struct ProductCounterPanel {
 struct ProductPanelView<'a> {
     panel_id: &'a str,
     flash: FlashMap<'a>,
-    pin_toggle: Html,
     can_manage: bool,
-    tax_combo: Option<Combobox>,
+    tax_combo: Combobox,
 }
 
 impl ProductCounterPanel {
@@ -61,7 +59,6 @@ impl ProductCounterPanel {
             product_id,
             company_id: None,
             can_manage: false,
-            quick_pick: false,
             default_tax_code: String::new(),
             tax_codes: None,
             flash: None,
@@ -98,7 +95,6 @@ impl ProductCounterPanel {
                 self.product_id,
             )
             .await?;
-            self.quick_pick = rule.as_ref().is_some_and(|r| r.quick_pick);
             self.default_tax_code = rule.and_then(|r| r.default_tax_code).unwrap_or_default();
         }
         self.tax_codes = self.sales.tax_codes(db, scope, company).await?;
@@ -106,9 +102,9 @@ impl ProductCounterPanel {
     }
 
     pub(super) fn view(&self) -> Result<Html> {
-        if self.company_id.is_none() {
+        let (Some(_), Some(codes)) = (self.company_id, self.tax_codes.as_ref()) else {
             return Ok(Html::EMPTY);
-        }
+        };
         let mut flash = NO_FLASH;
         if let Some((kind, ref msg)) = self.flash {
             match kind {
@@ -116,35 +112,22 @@ impl ProductCounterPanel {
                 _ => flash.error = msg,
             }
         }
-        let pin_toggle = render(&Toggle {
-            on: self.quick_pick,
-            label: "Pin to counter",
-            id: "product-counter-pin",
-            event: "toggle_product_quick_pick",
-            name: "",
-            value: "",
-            disabled: !self.can_manage,
-        })?;
-
-        let tax_combo = self.tax_codes.as_ref().map(|codes| {
-            let mut choices = vec![Choice::new("Company default", "")];
-            for tc in codes {
-                let rate = tc.rate.normalize();
-                choices.push(
-                    Choice::new(format!("{} — {} ({rate}%)", tc.code, tc.name), &tc.code)
-                        .detail(&tc.code),
-                );
-            }
-            Combobox::new("product-counter-tax", "form[default_tax_code]")
-                .label("Default counter tax code")
-                .options(choices)
-                .value(self.default_tax_code.clone())
-        });
+        let mut choices = vec![Choice::new("Company default", "")];
+        for tc in codes {
+            let rate = tc.rate.normalize();
+            choices.push(
+                Choice::new(format!("{} — {} ({rate}%)", tc.code, tc.name), &tc.code)
+                    .detail(&tc.code),
+            );
+        }
+        let tax_combo = Combobox::new("product-counter-tax", "form[default_tax_code]")
+            .label("Default counter tax code")
+            .options(choices)
+            .value(self.default_tax_code.clone());
 
         render(&ProductPanelView {
             panel_id: &self.panel_id,
             flash,
-            pin_toggle,
             can_manage: self.can_manage,
             tax_combo,
         })
@@ -166,26 +149,6 @@ impl ProductCounterPanel {
             return Ok(());
         };
         match event {
-            "toggle_product_quick_pick" => {
-                let call = Call {
-                    scope,
-                    credential,
-                    service: PAGES,
-                    event: "toggle_product_quick_pick",
-                    contract: PRODUCT_RULE_SAVE_OP,
-                };
-                let input = json!({
-                    "company_id": company,
-                    "product_id": self.product_id,
-                    "quick_pick": !self.quick_pick,
-                });
-                match self.contracts.submit(db, &call, input).await {
-                    Ok(_) => self.flash = None,
-                    Err(err) => {
-                        self.flash = Some((StatusKind::Error, contract_error_message(&err)))
-                    }
-                }
-            }
             "save_product_counter_rule" => {
                 let form = posted(v);
                 let tax_code = form

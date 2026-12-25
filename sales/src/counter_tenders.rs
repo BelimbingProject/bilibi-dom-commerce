@@ -18,12 +18,10 @@ pub(crate) fn method_label(method: &str, malay: bool) -> &'static str {
     match (malay, method) {
         (false, "cash") => "Cash",
         (false, "card") => "Card",
-        (false, "qr") => "QR",
-        (false, _) => "Other",
         (true, "cash") => "Tunai",
         (true, "card") => "Kad",
-        (true, "qr") => "QR",
-        (true, _) => "Lain-lain",
+        (_, "qr") => "QR",
+        _ => "",
     }
 }
 
@@ -32,10 +30,9 @@ fn parse_method(raw: &str) -> Result<&'static str> {
         "cash" => Ok("cash"),
         "card" => Ok("card"),
         "qr" => Ok("qr"),
-        "other" => Ok("other"),
         _ => Err(bilibi_agent_api::invalid(
             "tenders",
-            "Choose a payment method: cash, card, qr or other.",
+            "Choose a payment method: cash, card or qr.",
         )),
     }
 }
@@ -61,14 +58,14 @@ fn parse_optional_money(item: &Value, key: &str, places: Places) -> Result<Optio
 pub(crate) fn schema() -> Value {
     json!({
         "type": "array",
-        "description": "Payment tenders collected at the counter (cash, card, QR or other).",
+        "description": "Payment tenders collected at the counter (cash, card or QR).",
         "items": {
             "type": "object",
             "required": ["method"],
             "properties": {
                 "method": {
                     "type": "string",
-                    "enum": ["cash", "card", "qr", "other"],
+                    "enum": ["cash", "card", "qr"],
                     "description": "Payment method."
                 },
                 "amount": {

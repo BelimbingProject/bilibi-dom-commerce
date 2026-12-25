@@ -51,7 +51,7 @@ fn parse_line_number(item: &Value, existing_len: usize) -> Result<usize> {
     Ok(raw as usize)
 }
 
-fn copy_existing_line(line: &Value) -> Value {
+pub(crate) fn copy_existing_line(line: &Value) -> Value {
     let mut out = json!({
         "description": prepare::text(line, "description"),
         "quantity": prepare::text(line, "quantity"),

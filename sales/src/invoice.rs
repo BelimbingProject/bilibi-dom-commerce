@@ -2,7 +2,7 @@
 //! a Finance draft invoice from a quotation or sales order.
 //!
 //! Finance receivables owns the invoice. Committing `commerce.sales.document.invoice`
-//! records `commerce/sales.invoice_requested` v1 inside the same transaction.
+//! records `commerce/sales.invoice_requested` v2 inside the same transaction.
 //! Subscribers to `finance/receivables.invoice_draft_created` v1 and
 //! `finance/receivables.invoice_draft_failed` v1 link the created Finance draft
 //! or record a refusal so the action can be tried again. Boot allows those
@@ -85,7 +85,7 @@ inventory::submit! {
         EVENTS,
         INVOICE_REQUESTED,
         Provenance { module: MODULE, source: file!(), line: line!() },
-        &bilibi_events::EventType { version: 1 },
+        &bilibi_events::EventType { version: 2 },
     )
 }
 inventory::submit! {
@@ -306,6 +306,9 @@ fn event_line(line: &Value) -> Value {
         "price_includes_tax": line.get("price_includes_tax").and_then(Value::as_bool).unwrap_or(false),
         "tax_code": tax_code,
         "tax_rate": tax_rate,
+        "subtotal": line.get("subtotal").cloned().unwrap_or(Value::Null),
+        "tax_total": line.get("tax_total").cloned().unwrap_or(Value::Null),
+        "total": line.get("total").cloned().unwrap_or(Value::Null),
     })
 }
 
@@ -419,6 +422,10 @@ impl WriteHandler for Invoice {
                             "customer_kind": review.get("customer_kind").cloned().unwrap_or(Value::Null),
                             "customer_id": review.get("customer_id").cloned().unwrap_or(Value::Null),
                             "currency_code": review.get("currency_code").cloned().unwrap_or(Value::Null),
+                            "prices_include_tax": review.get("prices_include_tax").and_then(Value::as_bool).unwrap_or(false),
+                            "subtotal": review.get("subtotal").cloned().unwrap_or(Value::Null),
+                            "tax_total": review.get("tax_total").cloned().unwrap_or(Value::Null),
+                            "total": review.get("total").cloned().unwrap_or(Value::Null),
                             "lines": lines,
                         }),
                     },
@@ -459,6 +466,12 @@ async fn prepare(c: &dyn OperationClient, s: &Scope, v: &Value, lock: bool) -> R
     // check, so the page says the other system is the master.
     if crate::external::is_marked(&record) || record.status == "finished" {
         return Err(crate::external::master("status"));
+    }
+    if record.undone_return_id.is_some() {
+        return Err(bilibi_agent_api::invalid(
+            "status",
+            "Cannot create a draft invoice from an undone counter sale.",
+        ));
     }
     if !receiver_mounted() {
         return Err(bilibi_agent_api::invalid(
@@ -512,6 +525,9 @@ async fn prepare(c: &dyn OperationClient, s: &Scope, v: &Value, lock: bool) -> R
                 "price_includes_tax": line.get("price_includes_tax").and_then(Value::as_bool).unwrap_or(false),
                 "tax_code": line.get("tax_code").cloned().unwrap_or(Value::Null),
                 "tax_rate": line.get("tax_rate").cloned().unwrap_or(Value::Null),
+                "subtotal": line.get("subtotal").cloned().unwrap_or(Value::Null),
+                "tax_total": line.get("tax_total").cloned().unwrap_or(Value::Null),
+                "total": line.get("total").cloned().unwrap_or(Value::Null),
             })
         })
         .collect();
@@ -527,6 +543,10 @@ async fn prepare(c: &dyn OperationClient, s: &Scope, v: &Value, lock: bool) -> R
         "customer_id": customer_id,
         "customer_code": record.facts.get("customer_code").cloned().unwrap_or(Value::Null),
         "currency_code": record.facts.get("currency_code").cloned().unwrap_or(Value::Null),
+        "prices_include_tax": record.facts.get("prices_include_tax").and_then(Value::as_bool).unwrap_or(false),
+        "subtotal": record.facts.get("subtotal").cloned().unwrap_or(Value::Null),
+        "tax_total": record.facts.get("tax_total").cloned().unwrap_or(Value::Null),
+        "total": record.facts.get("total").cloned().unwrap_or(Value::Null),
         "lines": copied,
         "source": {"kind": kind, "id": record.id, "code": record.code},
         "invoice": {

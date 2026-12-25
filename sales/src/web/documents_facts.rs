@@ -645,14 +645,6 @@ pub(super) fn render_shipping_facts(state: &DocState, record: &Record) -> Result
     if state.kind != "order" {
         return Ok(Html::EMPTY);
     }
-    let is_counter = record.facts.get("counter_sale") == Some(&serde_json::Value::Bool(true));
-    let has_shipping = record
-        .shipping
-        .as_object()
-        .is_some_and(|map| map.values().any(|v| !v.is_null() && v.as_str() != Some("")));
-    if is_counter && !has_shipping {
-        return Ok(Html::EMPTY);
-    }
     let editable = state.manage
         && matches!(record.status.as_str(), "draft" | "confirmed")
         && !state.fully_delivered
@@ -723,6 +715,7 @@ pub(super) fn render_invoice_header_action(state: &DocState, record: &Record) ->
     if state.manage
         && state.invoice_allowed
         && !state.invoice_draft
+        && record.undone_return_id.is_none()
         && matches!(state.kind, "quotation" | "order")
         && !matches!(
             record.status.as_str(),

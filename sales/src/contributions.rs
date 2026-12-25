@@ -264,10 +264,10 @@ inventory::submit! {
 }
 inventory::submit! {Contribution::new(EVENTS, crate::operations::ORDER_CREATED, provenance!(), &EventType{version:1})}
 inventory::submit! {Contribution::new(EVENTS, crate::operations::ORDER_TRANSITIONED, provenance!(), &EventType{version:1})}
-inventory::submit! {Contribution::new(EVENTS, crate::operations::CONFIRMED, provenance!(), &EventType{version:1})}
-inventory::submit! {Contribution::new(EVENTS, crate::operations::STATUS_CHANGED, provenance!(), &EventType{version:1})}
+inventory::submit! {Contribution::new(EVENTS, crate::operations::CONFIRMED, provenance!(), &EventType{version:2})}
+inventory::submit! {Contribution::new(EVENTS, crate::operations::STATUS_CHANGED, provenance!(), &EventType{version:2})}
 inventory::submit! {Contribution::new(EVENTS, crate::operations::DELIVERED, provenance!(), &EventType{version:1})}
-inventory::submit! {Contribution::new(EVENTS, crate::operations::RETURN_RECEIVED, provenance!(), &EventType{version:1})}
+inventory::submit! {Contribution::new(EVENTS, crate::operations::RETURN_RECEIVED, provenance!(), &EventType{version:2})}
 inventory::submit! {Contribution::new(EVENTS, crate::counter_sale::COUNTER_SALE_POSTED, provenance!(), &EventType{version:1})}
 inventory::submit! {Contribution::new(EVENTS, crate::counter_undo::COUNTER_SALE_UNDONE, provenance!(), &EventType{version:1})}
 inventory::submit! {
@@ -316,7 +316,6 @@ inventory::submit! {
                 ("counter_pay", "commerce.sales.counter_sale.post"),
                 ("counter_undo", "commerce.sales.counter_sale.undo"),
                 ("undo_counter_sale", "commerce.sales.counter_sale.undo"),
-                ("toggle_product_quick_pick", "commerce.sales.product_rule.save"),
                 ("save_product_counter_rule", "commerce.sales.product_rule.save"),
                 ("confirm_action", "commerce.sales.order.transition"),
                 ("create_invoice", "commerce.sales.document.invoice"),

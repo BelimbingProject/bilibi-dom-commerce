@@ -133,6 +133,9 @@ async fn enrich_counter_input(
     tx: Option<&MutationTransaction<'_>>,
 ) -> Result<Value> {
     let mut input = v.clone();
+    if let Some(object) = input.as_object_mut() {
+        object.remove("_resolved_tenders");
+    }
     if prepare::text(&input, "reference").is_empty() {
         let day = match prepare::text(&input, "price_on") {
             "" => prepare::today(c, scope, company).await?,
