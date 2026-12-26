@@ -49,7 +49,7 @@
 {% call forms::form(id="commerce-form",event="draft",change=true,submit_event=create_event) %}
 {% for (code, rate) in order_tax_baselines %}
 <input type="hidden" name="form[line_{{ loop.index0 }}_tax_code_baseline]" value="{{ code }}" />
-<input type="hidden" name="form[line_{{ loop.index0 }}_tax_rate_baseline]" value="{{ rate }}" />
+<input type="hidden" data-filled-value name="form[line_{{ loop.index0 }}_tax_rate_baseline]" value="{{ rate }}" />
 {% endfor %}
 {% call forms::field_row(fields=fields) %}{% endcall %}
 {% if kind == "quotation" || kind == "order" %}{{ customer_picker }}{% endif %}
