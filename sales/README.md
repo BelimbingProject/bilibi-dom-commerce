@@ -73,7 +73,9 @@ Each packed-line event is staged idempotently per packing list in `commerce_sale
 
 #### Check older packing lists for shortened lot codes
 
-New packing and delivery records accept complete lot codes up to 255 characters. Older packing records may contain only the first 120 characters. Before migration 011, or now if it already ran, bind the tenant and company IDs and run this read-only check.
+New packing intake and delivery writes preserve lot codes up to 255 characters after trimming surrounding whitespace. A nonblank code containing a control character or exceeding that limit is rejected.
+
+The old packing subscriber kept only the first 120 characters. Migration 011 allows codes of up to 127 characters in its backfill, so it can copy a shortened code into a draft delivery. Bind the tenant and company IDs and run this read-only check before migration 011, or after it if it has already run.
 
 ```sql
 SELECT i.packing_list_id, i.status, i.delivery_id, p.intake_id, p.part_index,
