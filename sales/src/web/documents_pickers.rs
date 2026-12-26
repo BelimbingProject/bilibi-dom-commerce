@@ -33,6 +33,9 @@ impl DocState {
             return Ok(());
         };
         self.tax_codes = self.sales.tax_codes(db, scope, company).await?;
+        if self.copies_quotation() {
+            return Ok(());
+        }
         let Some(codes) = self.tax_codes.as_deref() else {
             return Ok(());
         };

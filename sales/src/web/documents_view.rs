@@ -6,8 +6,8 @@ use super::{
         status_filter_options,
     },
     documents_facts::{
-        create_fields, format_date, line_fields, render_detail_facts, render_shipping_facts,
-        shipping_create_fields,
+        create_fields, displayed_tax_code, format_date, line_fields, render_detail_facts,
+        render_shipping_facts, shipping_create_fields,
     },
     format_money, format_price, format_quantity, header_action_slot, path_for_kind, render,
     title_case, title_for_kind,
@@ -651,6 +651,21 @@ pub(super) fn render_view(state: &DocState) -> Result<Html> {
         shipping_open,
         custom_controls: state.create_custom_html.clone(),
         lines: line_fields(state),
+        order_tax_baselines: if state.kind == "order" {
+            (0..state.line_count)
+                .map(|i| {
+                    (
+                        displayed_tax_code(state, &format!("line_{i}_tax_code")),
+                        state
+                            .form
+                            .get(&format!("line_{i}_tax_rate"))
+                            .map_or("", String::as_str),
+                    )
+                })
+                .collect()
+        } else {
+            Vec::new()
+        },
         source_lines: state.source_line_controls.clone(),
         pickers: state.pickers.clone(),
         line_description: match state.kind {
@@ -726,6 +741,7 @@ struct View<'a> {
     shipping_open: bool,
     custom_controls: Vec<Html>,
     lines: Vec<Vec<Field>>,
+    order_tax_baselines: Vec<(&'a str, &'a str)>,
     source_lines: Vec<Html>,
     pickers: Vec<Html>,
     line_count: usize,
