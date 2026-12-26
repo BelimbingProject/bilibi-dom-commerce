@@ -301,6 +301,7 @@ impl DocState {
             "currency_code": self.counter.currency_code,
             "prices_include_tax": self.counter.prices_include_tax,
             "lines": lines,
+            "expected_lines": self.counter.expected_sale_lines(),
             "tenders": tenders,
         });
         if !self.counter.customer_kind.is_empty() && !self.counter.customer_code.is_empty() {
@@ -436,10 +437,22 @@ impl CounterState {
                 if item.price_overridden {
                     l["unit_price"] = json!(item.price_input.trim().replace(',', ""));
                 }
-                if let Some(ref code) = item.tax_code {
-                    l["tax_code"] = json!(code);
-                }
                 l
+            })
+            .collect()
+    }
+
+    fn expected_sale_lines(&self) -> Vec<Value> {
+        self.basket
+            .iter()
+            .map(|item| {
+                json!({
+                    "product_id": item.product_id,
+                    "quantity": item.quantity.to_string(),
+                    "unit_price": item.price_input.trim().replace(',', ""),
+                    "tax_code": item.tax_code,
+                    "tax_rate": item.tax_rate.to_string(),
+                })
             })
             .collect()
     }

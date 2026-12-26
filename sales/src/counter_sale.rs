@@ -43,6 +43,26 @@ fn counter_schema() -> Value {
             }),
         );
         properties.insert("tenders".into(), counter_tenders::schema());
+        properties.insert(
+            "expected_lines".into(),
+            json!({
+                "type": "array",
+                "description": "Line pricing reviewed by the cashier, in sale line order.",
+                "minItems": 1,
+                "maxItems": 100,
+                "items": {
+                    "type": "object",
+                    "required": ["product_id", "quantity", "unit_price", "tax_rate"],
+                    "properties": {
+                        "product_id": {"type": "integer", "minimum": 1},
+                        "quantity": {"type": "string", "maxLength": 30},
+                        "unit_price": {"type": "string", "maxLength": 30},
+                        "tax_code": {"type": "string", "maxLength": 50, "nullable": true},
+                        "tax_rate": {"type": "string", "maxLength": 30}
+                    }
+                }
+            }),
+        );
     }
     schema["required"] = json!(["company_id", "lines"]);
     schema
@@ -83,6 +103,35 @@ fn revision_of(v: &Value) -> Result<i64> {
         .and_then(|r| r.get("revision"))
         .and_then(Value::as_i64)
         .ok_or_else(|| bilibi_database::Error::Internal.into())
+}
+
+fn check_expected_lines(input: &Value, facts: &Value) -> Result<()> {
+    let Some(expected) = input.get("expected_lines") else {
+        return Ok(());
+    };
+    let decimal = |line: &Value, field: &str| Decimal::from_str(prepare::text(line, field)).ok();
+    let tax_code = |line: &Value| crate::tax::code_key(line["tax_code"].as_str());
+    let matches = expected
+        .as_array()
+        .zip(facts["lines"].as_array())
+        .is_some_and(|(expected, actual)| {
+            expected.len() == actual.len()
+                && expected.iter().zip(actual).all(|(shown, prepared)| {
+                    shown["product_id"] == prepared["product_id"]
+                        && tax_code(shown) == tax_code(prepared)
+                        && ["quantity", "unit_price", "tax_rate"].iter().all(|field| {
+                            decimal(shown, field)
+                                .is_some_and(|value| decimal(prepared, field) == Some(value))
+                        })
+                })
+        });
+    if !matches {
+        return Err(bilibi_agent_api::invalid(
+            "lines",
+            "Check the updated basket before paying.",
+        ));
+    }
+    Ok(())
 }
 
 async fn resolve_default_currency(
@@ -243,6 +292,7 @@ impl WriteHandler for CounterSale {
             }
             let input = enrich_counter_input(c, s, company, v, None).await?;
             let mut review = preview_write(COUNTER_CREATED, c, s, &input).await?;
+            check_expected_lines(v, &review["facts"])?;
             let currency_code = prepare::text(&review["facts"], "currency_code");
             let total = Decimal::from_str(prepare::text(&review["facts"], "total"))
                 .map_err(|_| bilibi_database::Error::Internal)?;
@@ -301,6 +351,7 @@ impl WriteHandler for CounterSale {
             // Preview on the open transaction to compute exact rounded order total
             // and validate tenders before writing the draft order.
             let preview_doc = preview_on_tx(COUNTER_CREATED, tx, s, &input).await?;
+            check_expected_lines(v, &preview_doc["facts"])?;
             let currency_code = prepare::text(&preview_doc["facts"], "currency_code").to_owned();
             let total = Decimal::from_str(prepare::text(&preview_doc["facts"], "total"))
                 .map_err(|_| bilibi_database::Error::Internal)?;
@@ -318,6 +369,7 @@ impl WriteHandler for CounterSale {
             }
 
             let order = commit_write(COUNTER_CREATED, tx, s, &input).await?;
+            check_expected_lines(v, &order["record"]["facts"])?;
             // Writing resolves prices again. Roll back before confirmation if
             // the result differs from the payment validated against the preview.
             if let Some(tenders) = resolved_tenders {

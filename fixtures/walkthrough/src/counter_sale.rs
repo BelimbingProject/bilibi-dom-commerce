@@ -6,6 +6,88 @@ use bilibi_tenancy::Scope;
 use bilibi_walkthrough_fixture::Checking;
 use serde_json::json;
 
+async fn check_reviewed_prices(
+    db: &mut Db,
+    plans: &Plans,
+    checking: &Checking,
+    manager: &Scope,
+    first_product: i64,
+) -> Result<()> {
+    let product = write(
+        db,
+        plans,
+        manager,
+        "core.product.create",
+        json!({"code": "COUNTER-CUP", "name": "Counter cup", "kind": "goods", "base_unit": "piece"}),
+    )
+    .await?;
+    let second_product = product["id"]
+        .as_i64()
+        .ok_or(bilibi_database::Error::Invalid)?;
+    write(
+        db,
+        plans,
+        manager,
+        "commerce.sales.price_tier.create",
+        json!({
+            "company_id": COMPANY,
+            "target_kind": "customer",
+            "customer_kind": "company",
+            "customer_code": "company_002",
+            "product_id": second_product,
+            "currency_code": "MYR",
+            "unit_price": "12.75"
+        }),
+    )
+    .await?;
+    let order_count = "SELECT count(*) FROM commerce_sales_documents WHERE tenant_id=$1 AND company_id=$2 AND kind='order'";
+    let before: i64 = checking
+        .query_one(order_count, &[&TENANT, &COMPANY])
+        .await?
+        .get(0);
+    let mut sale = json!({
+        "company_id": COMPANY,
+        "customer_kind": "company",
+        "customer_code": "company_002",
+        "currency_code": "MYR",
+        "prices_include_tax": true,
+        "lines": [
+            {"product_id": first_product, "quantity": "1", "tax_code": "ZERO", "tax_rate": "0"},
+            {"product_id": second_product, "quantity": "1", "tax_code": "SST8", "tax_rate": "8"}
+        ],
+        "expected_lines": [
+            {"product_id": first_product, "quantity": "1", "unit_price": "6.25", "tax_code": "ZERO", "tax_rate": "0"},
+            {"product_id": second_product, "quantity": "1", "unit_price": "13.75", "tax_code": "SST8", "tax_rate": "8"}
+        ],
+        "tenders": [{"method": "card", "amount": "20.00"}]
+    });
+    let post = "commerce.sales.counter_sale.post";
+    let repriced = write(db, plans, manager, post, sale.clone()).await;
+    sale["expected_lines"][0]["unit_price"] = json!("7.25");
+    sale["expected_lines"][1]["unit_price"] = json!("12.75");
+    sale["expected_lines"][1]["tax_rate"] = json!("6");
+    let changed_tax = write(db, plans, manager, post, sale.clone()).await;
+    let after: i64 = checking
+        .query_one(order_count, &[&TENANT, &COMPANY])
+        .await?
+        .get(0);
+    check(
+        repriced.is_err() && changed_tax.is_err() && before == after,
+        "an unchanged MYR 20 payment cannot post unseen line prices or inclusive tax",
+    )?;
+
+    sale["expected_lines"][1]["tax_rate"] = json!("8.00");
+    let posted = write(db, plans, manager, post, sale).await?;
+    let facts = &posted["order"]["facts"];
+    check(
+        posted["order"]["status"] == "confirmed"
+            && facts["total"] == "20.00"
+            && facts["lines"][0]["unit_price"] == "7.25"
+            && facts["lines"][1]["unit_price"] == "12.75",
+        "the reviewed prices post at the same MYR 20 total",
+    )
+}
+
 pub(crate) async fn run(
     db: &mut Db,
     plans: &Plans,
@@ -488,6 +570,8 @@ pub(crate) async fn run(
             && tiered["order"]["facts"]["payment_summary"] == "Card + QR",
         "a named customer's counter sale takes their price tier and splits across card and QR",
     )?;
+
+    check_reviewed_prices(db, plans, checking, manager, product_id).await?;
 
     write(
         db,
