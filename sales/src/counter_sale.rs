@@ -318,6 +318,17 @@ impl WriteHandler for CounterSale {
             }
 
             let order = commit_write(COUNTER_CREATED, tx, s, &input).await?;
+            // Writing resolves prices again. Roll back before confirmation if
+            // the result differs from the payment validated against the preview.
+            if let Some(tenders) = resolved_tenders {
+                let posted = prepare::text(&order["record"]["facts"], "total");
+                if Decimal::from_str(posted).ok() != Some(tenders.paid_total) {
+                    return Err(bilibi_agent_api::invalid(
+                        "tenders",
+                        "Check the updated total before paying.",
+                    ));
+                }
+            }
             let order_id = id_of(&order)?;
             let order_number = order
                 .get("number")

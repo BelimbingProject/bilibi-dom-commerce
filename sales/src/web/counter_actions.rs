@@ -156,8 +156,15 @@ impl DocState {
                 Ok(true)
             }
             "counter_pay" => {
-                self.submit_counter_pay(db, scope, credential, text(v, "key"))
-                    .await?;
+                if text(v, "version") != self.counter.payment_version() {
+                    self.flash = Some((
+                        StatusKind::Error,
+                        "Check the updated basket before paying.".into(),
+                    ));
+                } else {
+                    self.submit_counter_pay(db, scope, credential, text(v, "key"))
+                        .await?;
+                }
                 Ok(true)
             }
             "counter_undo" => {

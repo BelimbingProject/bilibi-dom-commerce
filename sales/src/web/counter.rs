@@ -187,6 +187,25 @@ impl CounterState {
             .or_else(|| self.walk_in_customer.clone())
     }
 
+    // A queued payment belongs to the basket the cashier saw. Tender edits
+    // (including quick cash) alone must not invalidate that basket.
+    pub(super) fn payment_version(&self) -> String {
+        use std::hash::{DefaultHasher, Hash, Hasher};
+        let mut version = DefaultHasher::new();
+        self.company_id.hash(&mut version);
+        self.currency_code.hash(&mut version);
+        self.prices_include_tax.hash(&mut version);
+        for item in &self.basket {
+            item.key.hash(&mut version);
+            item.quantity.hash(&mut version);
+            item.unit_price.hash(&mut version);
+            item.tax_code.hash(&mut version);
+            item.tax_rate.hash(&mut version);
+        }
+        self.total.hash(&mut version);
+        format!("{:016x}", version.finish())
+    }
+
     pub(super) fn recalculate(&mut self) {
         // money-rounding: self.places comes from the loaded Core Currency minor_units.
         let places = Places::new(self.places);
@@ -402,12 +421,15 @@ impl DocState {
                 });
             }
             if !self.counter.currency_code.is_empty() {
-                for item in self
-                    .counter
-                    .basket
-                    .iter_mut()
-                    .filter(|item| !item.price_overridden)
-                {
+                for item in &mut self.counter.basket {
+                    let code = rules_map
+                        .get(&item.product_id)
+                        .and_then(|rule| rule.default_tax_code.as_deref())
+                        .or(self.counter.company_default_tax.as_deref());
+                    (item.tax_code, item.tax_rate) = rate_for_code(self.tax_codes.as_deref(), code);
+                    if item.price_overridden {
+                        continue;
+                    }
                     let price = catalog::resolve_unit_price(
                         &**client,
                         scope,

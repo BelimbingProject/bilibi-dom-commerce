@@ -85,3 +85,33 @@ fn retired_keys_cannot_edit_a_repeat_purchase() {
     assert_eq!(sale.basket[2].quantity, Decimal::from(2));
     assert_eq!(sale.total, Decimal::from(114));
 }
+
+#[test]
+fn payment_buttons_follow_the_displayed_basket_not_quick_cash() {
+    let mut sale = sale();
+    let shown = sale.payment_version();
+    let page = counter_tab(&sale, &[], true, true).unwrap();
+    for method in ["cash", "card", "qr", "split"] {
+        let button = page
+            .as_str()
+            .split_once(&format!("id=\"counter-pay-{method}\""))
+            .unwrap()
+            .1
+            .split_once('>')
+            .unwrap()
+            .0;
+        assert!(button.contains(&format!("data-value-version=\"{shown}\"")));
+    }
+    sale.cash_received = "150".into();
+    sale.recalculate();
+    assert_eq!(sale.payment_version(), shown);
+    sale.basket[1].set_price(Some(Decimal::from(12)), sale.places);
+    sale.recalculate();
+    assert_ne!(sale.payment_version(), shown);
+    assert_eq!(sale.total, Decimal::from(114));
+    // Equal totals do not make a different basket safe to charge.
+    sale.basket[0].set_price(Some(Decimal::ZERO), sale.places);
+    sale.recalculate();
+    assert_eq!(sale.total, Decimal::from(112));
+    assert_ne!(sale.payment_version(), shown);
+}

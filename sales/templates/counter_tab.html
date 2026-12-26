@@ -116,9 +116,9 @@
 </div>
 {% if can_sell %}
 <div class="grid grid-cols-3 gap-2">
-{% call ui::button(id="counter-pay-cash", button_type="button", variant=bilibi_ui::ButtonVariant::Primary, class="w-full ui-touch-target", event="counter_pay", data_key="cash", working="Posting…") %}Cash{% endcall %}
-{% call ui::button(id="counter-pay-card", button_type="button", class="w-full ui-touch-target", event="counter_pay", data_key="card", working="Posting…") %}Card{% endcall %}
-{% call ui::button(id="counter-pay-qr", button_type="button", class="w-full ui-touch-target", event="counter_pay", data_key="qr", working="Posting…") %}QR{% endcall %}
+{% call ui::button(id="counter-pay-cash", button_type="button", variant=bilibi_ui::ButtonVariant::Primary, class="w-full ui-touch-target", event="counter_pay", data_version=payment_version, data_key="cash", working="Posting…") %}Cash{% endcall %}
+{% call ui::button(id="counter-pay-card", button_type="button", class="w-full ui-touch-target", event="counter_pay", data_version=payment_version, data_key="card", working="Posting…") %}Card{% endcall %}
+{% call ui::button(id="counter-pay-qr", button_type="button", class="w-full ui-touch-target", event="counter_pay", data_version=payment_version, data_key="qr", working="Posting…") %}QR{% endcall %}
 </div>
 {% call ui::fold(id="counter-payment-fold", title="Cash change and split payment", open=payment_open) %}
 {% if !quick_cash.is_empty() %}
@@ -136,7 +136,7 @@
 </div>
 {% endif %}
 <div class="flex flex-wrap items-center gap-2">
-{% call ui::button(id="counter-pay-split", button_type="button", variant=bilibi_ui::ButtonVariant::Primary, class="ui-touch-target", event="counter_pay", data_key="split", working="Posting…") %}Complete sale{% endcall %}
+{% call ui::button(id="counter-pay-split", button_type="button", variant=bilibi_ui::ButtonVariant::Primary, class="ui-touch-target", event="counter_pay", data_version=payment_version, data_key="split", working="Posting…") %}Complete sale{% endcall %}
 {% call ui::button(id="counter-clear-basket", button_type="button", class="ui-touch-target", event="counter_clear_basket") %}Clear sale{% endcall %}
 </div>
 {% endcall %}
