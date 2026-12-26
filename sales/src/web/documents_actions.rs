@@ -520,8 +520,10 @@ impl DocState {
                             self.just_posted_counter = false;
                             self.flash = Some((
                                 StatusKind::Success,
-                                crate::counter_undo::refund_instruction(&payload["original_tenders"])
-                                    .into(),
+                                crate::counter_undo::refund_instruction(
+                                    &payload["original_tenders"],
+                                )
+                                .into(),
                             ));
                         }
                         Err(e) => {
