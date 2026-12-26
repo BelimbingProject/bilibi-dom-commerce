@@ -15,65 +15,44 @@ use std::{collections::BTreeMap, str::FromStr};
 const NO_PRICE: &str =
     "No default price found. Choose currency and pricing date or enter a unit price.";
 
-fn order_tax_default(
-    codes: &[bilibi_ports::TaxCode],
-    product: Option<&str>,
-    company: Option<&str>,
-) -> (String, String) {
-    let code = product.or(company).unwrap_or("NONE");
-    match codes.iter().find(|tc| tc.code.eq_ignore_ascii_case(code)) {
-        Some(tc) => (tc.code.clone(), tc.rate.normalize().to_string()),
-        // Show an inactive default for correction instead of silently dropping tax.
-        None => (code.to_owned(), String::new()),
-    }
-}
-
 impl DocState {
-    // Apply defaults once per company and product. A later draft event may
-    // carry a deliberate override, including NONE.
-    pub(super) async fn prefill_order_tax(
-        &mut self,
-        client: &dyn bilibi_agent_api::OperationClient,
-        scope: &Scope,
-        company: i64,
-    ) -> Result<()> {
-        let Some(codes) = self.tax_codes.as_deref() else {
+    pub(super) async fn load_order_tax(&mut self, db: &mut Db, scope: &Scope) -> Result<()> {
+        self.order_tax_defaults.clear();
+        let Some(company) = self.writing_company(scope) else {
+            self.tax_codes = None;
             return Ok(());
         };
-        let sources: Vec<_> = (0..self.line_count)
-            .map(|i| {
-                let product = self
-                    .form
-                    .get(&format!("line_{i}_product"))
-                    .and_then(|value| value.strip_prefix("product:"))
-                    .and_then(|id| id.parse::<i64>().ok());
-                (company, product)
-            })
-            .collect();
-        if sources == self.order_tax_sources {
+        self.tax_codes = self.sales.tax_codes(db, scope, company).await?;
+        let Some(codes) = self.tax_codes.as_deref().filter(|codes| !codes.is_empty()) else {
             return Ok(());
-        }
-        let company_code = crate::counter_settings::default_tax_code(client, scope, company)
+        };
+        let client = db.get().await?;
+        let company_code = crate::counter_settings::default_tax_code(&**client, scope, company)
             .await
             .map_err(|_| Error::Internal)?;
-        for (i, source) in sources.iter().enumerate() {
-            if self.order_tax_sources.get(i) == Some(source) {
-                continue;
-            }
-            let rule = match source.1 {
+        for i in 0..self.line_count {
+            let product = self
+                .form
+                .get(&format!("line_{i}_product"))
+                .and_then(|value| value.strip_prefix("product:"))
+                .and_then(|id| id.parse::<i64>().ok())
+                .filter(|id| *id > 0);
+            let rule = match product {
                 Some(id) => {
-                    crate::product_rules::get_product_rule(client, scope.tenant(), company, id)
+                    crate::product_rules::get_product_rule(&**client, scope.tenant(), company, id)
                         .await?
                 }
                 None => None,
             };
-            let product_code = rule.and_then(|r| r.default_tax_code);
-            let (code, rate) =
-                order_tax_default(codes, product_code.as_deref(), company_code.as_deref());
-            self.form.insert(format!("line_{i}_tax_code"), code);
-            self.form.insert(format!("line_{i}_tax_rate"), rate);
+            self.order_tax_defaults.push(
+                super::counter::default_tax(
+                    codes,
+                    rule.as_ref().and_then(|r| r.default_tax_code.as_deref()),
+                    company_code.as_deref(),
+                )
+                .cloned(),
+            );
         }
-        self.order_tax_sources = sources;
         Ok(())
     }
 
@@ -654,22 +633,30 @@ mod tests {
     use super::*;
 
     #[test]
-    fn order_tax_prefers_product_then_company_and_keeps_inactive_codes_visible() {
-        let codes = [6, 8].map(|rate| bilibi_ports::TaxCode {
+    fn automatic_tax_prefers_active_product_then_active_company() {
+        let mut codes = [6, 8].map(|rate| bilibi_ports::TaxCode {
             code: format!("T{rate}"),
             rate: Decimal::from(rate),
             name: String::new(),
         });
-        for (product, company, code, rate) in [
-            (Some("T6"), Some("T8"), "T6", "6"),
-            (None, Some("t8"), "T8", "8"),
-            (None, None, "NONE", ""),
-            (Some("OLD"), Some("T8"), "OLD", ""),
+        for (product, company, expected) in [
+            (Some(" t6 "), Some("T8"), Some(("T6", 6))),
+            (None, Some("t8"), Some(("T8", 8))),
+            (None, None, None),
+            (Some("OLD"), Some("T8"), Some(("T8", 8))),
+            (Some("OLD"), Some("INACTIVE"), None),
         ] {
             assert_eq!(
-                order_tax_default(&codes, product, company),
-                (code.into(), rate.into())
+                super::super::counter::default_tax(&codes, product, company)
+                    .map(|tax| (tax.code.as_str(), tax.rate)),
+                expected.map(|(code, rate)| (code, Decimal::from(rate))),
             );
         }
+
+        codes[0].rate = Decimal::from(7);
+        assert_eq!(
+            super::super::counter::default_tax(&codes, Some("T6"), Some("T8")).map(|tax| tax.rate),
+            Some(Decimal::from(7)),
+        );
     }
 }

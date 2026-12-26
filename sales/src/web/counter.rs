@@ -245,21 +245,15 @@ impl CounterState {
     }
 }
 
-fn rate_for_code(
-    codes: Option<&[bilibi_ports::TaxCode]>,
-    code: Option<&str>,
-) -> (Option<String>, Decimal) {
-    let Some(clean) = tax::code_key(code) else {
-        return (None, Decimal::ZERO);
-    };
-    let Some(list) = codes else {
-        return (None, Decimal::ZERO);
-    };
-    if let Some(found) = list.iter().find(|tc| tc.code.eq_ignore_ascii_case(&clean)) {
-        (Some(found.code.clone()), found.rate.normalize())
-    } else {
-        (None, Decimal::ZERO)
-    }
+pub(super) fn default_tax<'a>(
+    codes: &'a [bilibi_ports::TaxCode],
+    product: Option<&str>,
+    company: Option<&str>,
+) -> Option<&'a bilibi_ports::TaxCode> {
+    [product, company]
+        .into_iter()
+        .filter_map(tax::code_key)
+        .find_map(|code| codes.iter().find(|tc| tc.code.eq_ignore_ascii_case(&code)))
 }
 
 impl DocState {
@@ -386,10 +380,14 @@ impl DocState {
                     .map_err(|_| Error::Internal)?
                 };
                 let rule = rules_map.get(&prod.id);
-                let raw_tax = rule
-                    .and_then(|r| r.default_tax_code.as_deref())
-                    .or(self.counter.company_default_tax.as_deref());
-                let (tax_code, tax_rate) = rate_for_code(self.tax_codes.as_deref(), raw_tax);
+                let (tax_code, tax_rate) = default_tax(
+                    self.tax_codes.as_deref().unwrap_or_default(),
+                    rule.and_then(|r| r.default_tax_code.as_deref()),
+                    self.counter.company_default_tax.as_deref(),
+                )
+                .map_or((None, Decimal::ZERO), |tax| {
+                    (Some(tax.code.clone()), tax.rate.normalize())
+                });
                 items.push(ShelfItem {
                     id: prod.id,
                     name: prod.name,

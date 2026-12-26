@@ -92,6 +92,14 @@ impl DocState {
                     .get(&format!("line_{i}_tax_code"))
                     .map(|s| s.trim())
                     .filter(|s| !s.is_empty());
+                let tax_code = tax_code.or_else(|| {
+                    (self.kind == "order" && self.tax_codes.is_some()).then(|| {
+                        self.order_tax_defaults
+                            .get(i)
+                            .and_then(Option::as_ref)
+                            .map_or("NONE", |tax| tax.code.as_str())
+                    })
+                });
                 line["tax_code"] = json!(tax_code);
                 if let Some(code) = self
                     .form
@@ -126,7 +134,10 @@ impl DocState {
             .filter(|(k, _)| {
                 *k == "customer"
                     || *k == "contact"
-                    || (k.starts_with("line_") && k.ends_with("_product"))
+                    || (k.starts_with("line_")
+                        && (k.ends_with("_product")
+                            || (self.kind == "order"
+                                && (k.ends_with("_tax_code") || k.ends_with("_tax_rate")))))
                     || self
                         .custom_defs
                         .iter()
@@ -306,9 +317,13 @@ impl DocState {
                 if self.editing {
                     self.flash = None;
                 }
-                let prev_codes: Vec<Option<String>> = (0..self.line_count)
-                    .map(|i| self.form.get(&format!("line_{i}_tax_code")).cloned())
-                    .collect();
+                let prev_codes: Vec<Option<String>> = if self.kind == "quotation" {
+                    (0..self.line_count)
+                        .map(|i| self.form.get(&format!("line_{i}_tax_code")).cloned())
+                        .collect()
+                } else {
+                    Vec::new()
+                };
                 self.apply_posted_form(v);
                 if matches!(self.kind, "delivery" | "return") {
                     let wanted_co = self.writing_company(scope);
@@ -447,6 +462,9 @@ impl DocState {
                         self.line_count += 1;
                     }
                     return Ok(());
+                }
+                if self.kind == "order" {
+                    self.load_order_tax(db, scope).await?;
                 }
                 let counter_sale = self.kind == "order" && text(v, "intent") == "post_counter_sale";
                 let key = match self.kind {
