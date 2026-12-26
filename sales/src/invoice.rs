@@ -259,9 +259,8 @@ async fn note_failure(
 }
 
 /// Human-readable message for a stored Finance refusal code. The raw code is never rendered.
-pub(crate) fn failure_message(reason: &str) -> &'static str {
+fn failure_message(reason: &str) -> &'static str {
     match reason {
-        "partial_delivery" => "Invoice the remaining deliveries in Receivables.",
         "actor_refused" => {
             "The Finance invoice worker is not allowed to create invoices for this company. Ask your administrator to check its permissions, then try again."
         }
@@ -274,38 +273,70 @@ pub(crate) fn failure_message(reason: &str) -> &'static str {
     }
 }
 
+#[derive(Default)]
+pub(crate) struct InvoiceLink {
+    pub requested: bool,
+    pub document_id: Option<i64>,
+    pub notice: Option<String>,
+    pub blocked: bool,
+}
+
 pub(crate) async fn link(
     c: &dyn OperationClient,
     tenant: i64,
     company: i64,
     id: i64,
-) -> Result<(bool, Option<i64>, String)> {
+) -> Result<InvoiceLink> {
     // The commit holds the company write lock. A pending request on either
     // side of a conversion reserves the sale even before Finance replies.
     let row = c
         .query_opt(
-            "SELECT i.invoice_draft, i.invoice_document_id, i.invoice_failure \
+            "SELECT i.invoice_draft, i.invoice_document_id, i.invoice_failure, \
+                    (i.facts->'customer_kind', i.facts->'customer_id') \
+                        IS DISTINCT FROM (d.facts->'customer_kind', d.facts->'customer_id'), \
+                    i.facts->'currency_code' IS DISTINCT FROM d.facts->'currency_code', \
+                    (i.facts->>'total')::numeric IS DISTINCT FROM (d.facts->>'total')::numeric \
              FROM commerce_sales_documents d \
              JOIN commerce_sales_documents i ON i.tenant_id=d.tenant_id AND i.company_id=d.company_id \
                AND (i.id=d.id OR i.id=d.quotation_id OR i.quotation_id=d.id) \
              WHERE d.tenant_id=$1 AND d.company_id=$2 AND d.id=$3 \
-             ORDER BY (i.invoice_document_id IS NOT NULL) DESC, i.invoice_draft DESC, (i.id=d.id) DESC LIMIT 1",
+             ORDER BY (i.invoice_document_id IS NOT NULL) DESC, i.invoice_draft DESC, \
+                      (i.invoice_failure IS NOT NULL) DESC, (i.id=d.id) DESC LIMIT 1",
             &[&tenant, &company, &id],
         )
         .await?;
     let Some(row) = row else {
-        return Ok((false, None, String::new()));
+        return Ok(InvoiceLink::default());
     };
-    let failure: Option<String> = row
-        .try_get(2)
-        .map_err(|_| bilibi_database::Error::Internal)?;
-    Ok((
-        row.try_get(0)
-            .map_err(|_| bilibi_database::Error::Internal)?,
-        row.try_get(1)
-            .map_err(|_| bilibi_database::Error::Internal)?,
-        failure.unwrap_or_default(),
-    ))
+    let requested: bool = row.try_get(0).map_err(bilibi_database::Error::from)?;
+    let document_id: Option<i64> = row.try_get(1).map_err(bilibi_database::Error::from)?;
+    if document_id.is_some() {
+        let mut differences = Vec::new();
+        for (column, label) in [(3, "Customer"), (4, "Currency"), (5, "Total")] {
+            if row.try_get(column).map_err(bilibi_database::Error::from)? {
+                differences.push(label);
+            }
+        }
+        if !differences.is_empty() {
+            return Ok(InvoiceLink {
+                blocked: true,
+                notice: Some(format!(
+                    "Differences between the quotation and order: {}. Credit the existing invoice, then invoice the sales order in Receivables.",
+                    differences.join(", "),
+                )),
+                ..InvoiceLink::default()
+            });
+        }
+    }
+    let failure: Option<String> = row.try_get(2).map_err(bilibi_database::Error::from)?;
+    Ok(InvoiceLink {
+        requested: requested || document_id.is_some(),
+        document_id,
+        notice: failure
+            .filter(|_| !requested && document_id.is_none())
+            .map(|reason| failure_message(&reason).to_owned()),
+        blocked: false,
+    })
 }
 
 /// Maps a stored Commerce line to the Finance `commerce/sales.invoice_requested`
@@ -458,6 +489,7 @@ impl WriteHandler for Invoice {
             let mut saved = review;
             saved["invoice"]["requested"] = json!(true);
             saved["invoice"]["status"] = json!("requested");
+            saved["invoice"]["notice"] = Value::Null;
             Ok(saved.into())
         })
     }
@@ -537,7 +569,15 @@ async fn prepare(c: &dyn OperationClient, s: &Scope, v: &Value, lock: bool) -> R
             "Choose a valid customer before creating a draft invoice.",
         ));
     }
-    let (requested, document_id, _) = link(c, s.tenant(), company, id).await?;
+    let InvoiceLink {
+        requested,
+        document_id,
+        notice,
+        blocked,
+    } = link(c, s.tenant(), company, id).await?;
+    if let Some(message) = notice.as_deref().filter(|_| blocked) {
+        return Err(bilibi_agent_api::invalid("id", message));
+    }
     let copied: Vec<Value> = lines
         .iter()
         .map(|line| {
@@ -579,6 +619,7 @@ async fn prepare(c: &dyn OperationClient, s: &Scope, v: &Value, lock: bool) -> R
             "requested": requested,
             "document_id": document_id,
             "path": path,
+            "notice": notice,
         }
     }))
 }

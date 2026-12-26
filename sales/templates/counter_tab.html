@@ -9,7 +9,6 @@
 {% if last.undone %}
 {% call ui::badge(kind=bilibi_ui::BadgeKind::Warning) %}Sale undone{% endcall %}
 <span class="text-sm font-medium text-ink tabular-nums">{{ last.total_label }} · {{ last.payment_label }}</span>
-{% if !last.refund.is_empty() %}<span class="text-sm font-medium text-ink">{{ last.refund }}</span>{% endif %}
 {% else %}
 {% call ui::badge(kind=bilibi_ui::BadgeKind::Success) %}Paid{% endcall %}
 <span class="text-sm font-medium text-ink tabular-nums">Sale #{{ last.order_number }} · {{ last.total_label }} · {{ last.payment_label }}</span>

@@ -432,7 +432,6 @@ impl DocState {
                     payment_label,
                     change_label,
                     receipt_url,
-                    refund: crate::counter_undo::refund_instruction(&payload["tenders"]),
                     undone_return_id: None,
                     undone_return_number: String::new(),
                 });
@@ -491,7 +490,10 @@ impl DocState {
                     stored.undone_return_id = ret_id;
                     stored.undone_return_number = ret_num;
                 }
-                self.flash = None;
+                self.flash = Some((
+                    StatusKind::Success,
+                    crate::counter_undo::refund_instruction(&payload["original_tenders"]).into(),
+                ));
             }
             Err(err) => {
                 self.flash = Some((StatusKind::Error, contract_error_message(&err)));

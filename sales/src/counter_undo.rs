@@ -34,10 +34,10 @@ pub(crate) fn refund_instruction(tenders: &Value) -> &'static str {
             .is_some_and(|items| items.iter().any(|t| t["method"] == method))
     };
     match (has("card"), has("qr")) {
-        (true, true) => "Check both the card and QR refunds with the payment providers.",
-        (true, false) => "Check the card refund at the terminal.",
-        (false, true) => "Check the QR refund with the payment provider.",
-        _ => "",
+        (true, true) => "Return recorded. Refund the card payment at the terminal and the QR payment through the QR provider.",
+        (true, false) => "Return recorded. Refund the card payment at the terminal.",
+        (false, true) => "Return recorded. Refund the QR payment through the QR provider.",
+        _ => "Return recorded. No card or QR refund is required.",
     }
 }
 
@@ -74,7 +74,7 @@ fn output_schema() -> Value {
             "id": { "type": "integer" },
             "number": { "type": "string" },
             "undone": { "type": "boolean" },
-            "original_tenders": { "type": "array", "description": "Payments on the original sale. Check card and QR refunds with the provider." },
+            "original_tenders": { "type": "array", "description": "Payments on the original sale. Commit records the return. Refund any card payment at the terminal and any QR payment through the QR provider." },
             "return": {
                 "type": "object",
                 "required": ["id", "number", "record"],

@@ -133,12 +133,10 @@ pub(crate) async fn run(
             })?;
         let body = guide["body"].as_str().unwrap_or("");
         check(
-            body.contains("cannot be converted straight into an invoice")
-                && body.contains("sales order")
-                && body.contains("delivery")
-                && body.contains("Finance receivables")
-                && body.contains("finance.receivables.sales_order.invoice"),
-            "quotation guide explains quote -> order -> Finance invoice, direct order invoicing, and the optional delivery path",
+            body.contains("commerce.sales.document.invoice")
+                && body.contains("kind (quotation or order)")
+                && body.contains("finance.receivables.sales_delivery.invoice"),
+            "published quotation guide names the direct quotation and order invoice operation and the delivery invoice operation",
         )?;
     }
     db.release();

@@ -107,6 +107,7 @@ pub(super) struct DocState {
     pub(super) directory: Arc<bilibi_principal_directory::PrincipalDirectory>,
     pub(super) invoice_receiver_mounted: bool,
     pub(super) invoice_allowed: bool,
+    pub(super) invoice_blocked: bool,
     pub(super) invoice_draft: bool,
     pub(super) invoice_just_requested: bool,
     pub(super) invoice_document_id: Option<i64>,
@@ -216,6 +217,7 @@ impl DocState {
             directory: p.directory.clone(),
             invoice_receiver_mounted: false,
             invoice_allowed: false,
+            invoice_blocked: false,
             invoice_draft: false,
             invoice_just_requested: false,
             invoice_document_id: None,
@@ -513,22 +515,18 @@ impl DocState {
                     && crate::invoice::allowed(&**c, s, record.company_id)
                         .await
                         .map_err(|_| Error::Internal)?;
-                let (draft, document, failure) =
-                    crate::invoice::link(&**c, s.tenant(), record.company_id, record.id)
-                        .await
-                        .map_err(|_| Error::Internal)?;
-                self.invoice_draft = draft;
-                self.invoice_document_id = document;
-                self.invoice_notice = if document.is_none() && !failure.is_empty() {
-                    crate::invoice::failure_message(&failure).to_owned()
-                } else {
-                    String::new()
-                };
+                let link = crate::invoice::link(&**c, s.tenant(), record.company_id, record.id)
+                    .await
+                    .map_err(|_| Error::Internal)?;
+                self.invoice_draft = link.requested;
+                self.invoice_document_id = link.document_id;
+                self.invoice_blocked = link.blocked;
+                self.invoice_notice = link.notice.unwrap_or_default();
                 if self.invoice_just_requested {
-                    if document.is_some() {
+                    if link.document_id.is_some() {
                         self.invoice_just_requested = false;
                         self.flash = Some((StatusKind::Success, "Invoice linked.".into()));
-                    } else if !failure.is_empty() {
+                    } else if !link.requested {
                         self.invoice_just_requested = false;
                         self.flash = None;
                     }
@@ -536,6 +534,7 @@ impl DocState {
             } else {
                 self.invoice_receiver_mounted = false;
                 self.invoice_allowed = false;
+                self.invoice_blocked = false;
                 self.invoice_draft = false;
                 self.invoice_just_requested = false;
                 self.invoice_document_id = None;
