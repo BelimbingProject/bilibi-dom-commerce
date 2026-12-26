@@ -157,33 +157,10 @@ pub(super) fn line_fields(state: &DocState) -> Vec<Vec<Field>> {
                             .get(&format!("line_{i}_tax_code"))
                             .map(String::as_str)
                             .unwrap_or("");
-                        let mut options = tax_code_choices(codes, current);
-                        let selected = if state.kind == "order" {
-                            let label = state
-                                .order_tax_defaults
-                                .get(i)
-                                .and_then(Option::as_ref)
-                                .map_or_else(
-                                    || "Automatic — NONE (0%)".into(),
-                                    |tax| {
-                                        format!(
-                                            "Automatic — {} ({}%)",
-                                            tax.code,
-                                            tax.rate.normalize()
-                                        )
-                                    },
-                                );
-                            options.insert(0, Choice::new(label, ""));
-                            current
-                        } else if current.is_empty() {
-                            "NONE"
-                        } else {
-                            current
-                        };
                         field = field
                             .kind(InputKind::Select)
-                            .value(selected)
-                            .options(options);
+                            .value(if current.is_empty() { "NONE" } else { current })
+                            .options(tax_code_choices(codes, current));
                     }
                 } else if k == "tax_rate" && state.tax_codes.is_some() {
                     field = field.hint("Leave blank to use the tax code rate.");

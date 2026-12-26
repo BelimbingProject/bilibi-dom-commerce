@@ -97,7 +97,7 @@ pub(super) struct DocState {
     pub(super) payment_term_choices: Vec<Choice>,
     pub(super) incoterms: Vec<Incoterm>,
     pub(super) payment_terms: Vec<PaymentTerm>,
-    pub(super) order_tax_defaults: Vec<Option<bilibi_ports::TaxCode>>,
+    pub(super) order_tax_overrides: std::collections::HashSet<usize>,
     pub(super) tax_codes: Option<Vec<bilibi_ports::TaxCode>>,
     pub(super) custom_defs: Vec<Definition>,
     pub(super) create_custom_html: Vec<Html>,
@@ -233,7 +233,7 @@ impl DocState {
             payment_term_choices: Vec::new(),
             incoterms: Vec::new(),
             payment_terms: Vec::new(),
-            order_tax_defaults: Vec::new(),
+            order_tax_overrides: Default::default(),
             tax_codes: None,
             custom_defs: Vec::new(),
             create_custom_html: Vec::new(),
@@ -722,7 +722,7 @@ impl DocState {
     pub(super) fn open_new(&mut self) {
         self.editing = true;
         self.form.clear();
-        self.order_tax_defaults.clear();
+        self.order_tax_overrides.clear();
         self.form.insert("price_on".into(), self.today.clone());
         self.errors.clear();
         self.line_count = 1;

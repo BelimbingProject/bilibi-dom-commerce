@@ -15,42 +15,61 @@ use std::{collections::BTreeMap, str::FromStr};
 const NO_PRICE: &str =
     "No default price found. Choose currency and pricing date or enter a unit price.";
 
+fn default_tax<'a>(
+    codes: &'a [bilibi_ports::TaxCode],
+    product: Option<&str>,
+    company: Option<&str>,
+) -> Option<&'a bilibi_ports::TaxCode> {
+    [product, company]
+        .into_iter()
+        .filter_map(crate::tax::code_key)
+        .find_map(|code| codes.iter().find(|tc| tc.code.eq_ignore_ascii_case(&code)))
+}
+
 impl DocState {
     pub(super) async fn load_order_tax(&mut self, db: &mut Db, scope: &Scope) -> Result<()> {
-        self.order_tax_defaults.clear();
         let Some(company) = self.writing_company(scope) else {
             self.tax_codes = None;
             return Ok(());
         };
         self.tax_codes = self.sales.tax_codes(db, scope, company).await?;
-        let Some(codes) = self.tax_codes.as_deref().filter(|codes| !codes.is_empty()) else {
+        let Some(codes) = self.tax_codes.as_deref() else {
             return Ok(());
         };
         let client = db.get().await?;
         let company_code = crate::counter_settings::default_tax_code(&**client, scope, company)
             .await
             .map_err(|_| Error::Internal)?;
-        for i in 0..self.line_count {
-            let product = self
-                .form
-                .get(&format!("line_{i}_product"))
-                .and_then(|value| value.strip_prefix("product:"))
-                .and_then(|id| id.parse::<i64>().ok())
-                .filter(|id| *id > 0);
-            let rule = match product {
-                Some(id) => {
-                    crate::product_rules::get_product_rule(&**client, scope.tenant(), company, id)
-                        .await?
-                }
-                None => None,
-            };
-            self.order_tax_defaults.push(
-                super::counter::default_tax(
-                    codes,
-                    rule.as_ref().and_then(|r| r.default_tax_code.as_deref()),
-                    company_code.as_deref(),
+        let products: Vec<_> = (0..self.line_count)
+            .filter(|i| !self.order_tax_overrides.contains(i))
+            .map(|i| {
+                (
+                    i,
+                    self.form
+                        .get(&format!("line_{i}_product"))
+                        .and_then(|value| value.strip_prefix("product:"))
+                        .and_then(|id| id.parse::<i64>().ok()),
                 )
-                .cloned(),
+            })
+            .collect();
+        let ids: Vec<_> = products.iter().filter_map(|(_, id)| *id).collect();
+        let rules =
+            crate::product_rules::tax_defaults(&**client, scope.tenant(), company, &ids).await?;
+        for (i, product) in products {
+            let product_code = product.and_then(|id| rules.get(&id));
+            let tax = default_tax(
+                codes,
+                product_code.map(String::as_str),
+                company_code.as_deref(),
+            );
+            self.form.insert(
+                format!("line_{i}_tax_code"),
+                tax.map_or("NONE", |t| &t.code).into(),
+            );
+            self.form.insert(
+                format!("line_{i}_tax_rate"),
+                tax.map(|t| t.rate.normalize().to_string())
+                    .unwrap_or_default(),
             );
         }
         Ok(())
@@ -647,15 +666,14 @@ mod tests {
             (Some("OLD"), Some("INACTIVE"), None),
         ] {
             assert_eq!(
-                super::super::counter::default_tax(&codes, product, company)
-                    .map(|tax| (tax.code.as_str(), tax.rate)),
+                default_tax(&codes, product, company).map(|tax| (tax.code.as_str(), tax.rate)),
                 expected.map(|(code, rate)| (code, Decimal::from(rate))),
             );
         }
 
         codes[0].rate = Decimal::from(7);
         assert_eq!(
-            super::super::counter::default_tax(&codes, Some("T6"), Some("T8")).map(|tax| tax.rate),
+            default_tax(&codes, Some("T6"), Some("T8")).map(|tax| tax.rate),
             Some(Decimal::from(7)),
         );
     }

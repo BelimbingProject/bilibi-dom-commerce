@@ -92,14 +92,6 @@ impl DocState {
                     .get(&format!("line_{i}_tax_code"))
                     .map(|s| s.trim())
                     .filter(|s| !s.is_empty());
-                let tax_code = tax_code.or_else(|| {
-                    (self.kind == "order" && self.tax_codes.is_some()).then(|| {
-                        self.order_tax_defaults
-                            .get(i)
-                            .and_then(Option::as_ref)
-                            .map_or("NONE", |tax| tax.code.as_str())
-                    })
-                });
                 line["tax_code"] = json!(tax_code);
                 if let Some(code) = self
                     .form
@@ -149,7 +141,35 @@ impl DocState {
             })
             .map(|(k, val)| (k.clone(), val.clone()))
             .collect();
-        self.form = posted(v);
+        let mut next = posted(v);
+        if self.kind == "order" {
+            if let Some(codes) = self.tax_codes.as_deref() {
+                for i in 0..self.line_count {
+                    let code = format!("line_{i}_tax_code");
+                    let rate = format!("line_{i}_tax_rate");
+                    let Some(selected) = next.get(&code).cloned() else {
+                        continue;
+                    };
+                    let previous = self.form.get(&code).map(String::as_str).unwrap_or("NONE");
+                    let rate_changed = next
+                        .get(&rate)
+                        .is_some_and(|r| r != self.form.get(&rate).map_or("", String::as_str));
+                    if selected != previous || rate_changed {
+                        self.order_tax_overrides.insert(i);
+                    }
+                    if !rate_changed {
+                        super::documents_facts::sync_tax_rate_for_code(
+                            codes,
+                            Some(previous),
+                            Some(&selected),
+                            &mut next,
+                            &rate,
+                        );
+                    }
+                }
+            }
+        }
+        self.form = next;
         for (k, val) in preserved {
             self.form.entry(k).or_insert(val);
         }
