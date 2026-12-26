@@ -25,7 +25,7 @@ pub(crate) fn method_label(method: &str, malay: bool) -> &'static str {
     }
 }
 
-pub(crate) fn parse_method(raw: &str) -> Result<&'static str> {
+fn parse_method(raw: &str) -> Result<&'static str> {
     match raw.trim().to_ascii_lowercase().as_str() {
         "cash" => Ok("cash"),
         "card" => Ok("card"),
@@ -37,11 +37,7 @@ pub(crate) fn parse_method(raw: &str) -> Result<&'static str> {
     }
 }
 
-pub(crate) fn parse_optional_money(
-    item: &Value,
-    key: &str,
-    places: Places,
-) -> Result<Option<Decimal>> {
+fn parse_optional_money(item: &Value, key: &str, places: Places) -> Result<Option<Decimal>> {
     let Some(raw) = optional_text(item, key, 30)? else {
         return Ok(None);
     };
@@ -106,15 +102,6 @@ pub(crate) fn resolve(
     let list = raw
         .as_array()
         .ok_or_else(|| bilibi_agent_api::invalid("tenders", "Provide tenders as a list."))?;
-    resolve_list(list, order_total, currency_code, places).map(Some)
-}
-
-pub(crate) fn resolve_list(
-    list: &[Value],
-    order_total: Decimal,
-    currency_code: &str,
-    places: Places,
-) -> Result<ResolvedTenders> {
     if list.is_empty() {
         return Err(bilibi_agent_api::invalid(
             "tenders",
@@ -279,13 +266,13 @@ pub(crate) fn resolve_list(
         .check(change_due)
         .map_err(|_| bilibi_database::Error::Internal)?;
 
-    Ok(ResolvedTenders {
+    Ok(Some(ResolvedTenders {
         items,
         tendered_total,
         paid_total,
         change_due,
         summary: methods_seen.join(" + "),
-    })
+    }))
 }
 
 /// Stamp counter-sale markers and resolved payment tenders onto initial draft

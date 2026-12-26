@@ -209,28 +209,6 @@ async fn enrich_counter_input(
     Ok(input)
 }
 
-pub(crate) async fn preview_order(
-    c: &dyn OperationClient,
-    scope: &Scope,
-    company: i64,
-    v: &Value,
-) -> Result<Value> {
-    crate::authorize(c, scope, company, MANAGE).await?;
-    crate::authorize(c, scope, company, CONFIRM).await?;
-    crate::external::refuse_fields(v, "a counter sale")?;
-    if v.get("lines")
-        .and_then(Value::as_array)
-        .is_none_or(Vec::is_empty)
-    {
-        return Err(bilibi_agent_api::invalid(
-            "lines",
-            "Add at least one line before posting a counter sale.",
-        ));
-    }
-    let input = enrich_counter_input(c, scope, company, v, None).await?;
-    preview_write(COUNTER_CREATED, c, scope, &input).await
-}
-
 struct CounterSale;
 
 impl WriteHandler for CounterSale {
@@ -251,7 +229,20 @@ impl WriteHandler for CounterSale {
     ) -> OperationFuture<'a> {
         Box::pin(async move {
             let company = prepare::integer(v, "company_id")?;
-            let mut review = preview_order(c, s, company, v).await?;
+            crate::authorize(c, s, company, MANAGE).await?;
+            crate::authorize(c, s, company, CONFIRM).await?;
+            crate::external::refuse_fields(v, "a counter sale")?;
+            if v.get("lines")
+                .and_then(Value::as_array)
+                .is_none_or(Vec::is_empty)
+            {
+                return Err(bilibi_agent_api::invalid(
+                    "lines",
+                    "Add at least one line before posting a counter sale.",
+                ));
+            }
+            let input = enrich_counter_input(c, s, company, v, None).await?;
+            let mut review = preview_write(COUNTER_CREATED, c, s, &input).await?;
             let currency_code = prepare::text(&review["facts"], "currency_code");
             let total = Decimal::from_str(prepare::text(&review["facts"], "total"))
                 .map_err(|_| bilibi_database::Error::Internal)?;
@@ -271,7 +262,7 @@ impl WriteHandler for CounterSale {
             review["counter_sale"] = json!({
                 "posts": "The order is confirmed and delivered in one step.",
                 "delivery": "Every line is delivered in full.",
-                "prices_include_tax": review["facts"]["prices_include_tax"],
+                "prices_include_tax": input["prices_include_tax"],
                 "tenders": resolved_tenders.as_ref().map(|t| &t.items),
                 "change_due": resolved_tenders.as_ref().map(|t| t.change_due.to_string()),
             });
@@ -327,17 +318,6 @@ impl WriteHandler for CounterSale {
             }
 
             let order = commit_write(COUNTER_CREATED, tx, s, &input).await?;
-            if let Some(tenders) = resolved_tenders {
-                let facts = &order["record"]["facts"];
-                let posted_total = Decimal::from_str(prepare::text(facts, "total"))
-                    .map_err(|_| bilibi_database::Error::Internal)?;
-                if posted_total != tenders.paid_total {
-                    return Err(bilibi_agent_api::invalid(
-                        "tenders",
-                        "The sale total changed. Review the updated basket before paying.",
-                    ));
-                }
-            }
             let order_id = id_of(&order)?;
             let order_number = order
                 .get("number")

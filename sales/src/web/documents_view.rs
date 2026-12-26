@@ -676,12 +676,7 @@ pub(super) fn render_view(state: &DocState) -> Result<Html> {
         tabs: super::counter_view::render_order_tabs(state)?,
         counter_active: state.counter.is_active(state.kind, state.id),
         counter_html: if state.counter.is_active(state.kind, state.id) {
-            super::counter_view::counter_tab(
-                &state.counter,
-                &state.companies,
-                state.manage,
-                state.confirm,
-            )?
+            super::counter_view::render_counter_tab(state)?
         } else {
             Html::EMPTY
         },
