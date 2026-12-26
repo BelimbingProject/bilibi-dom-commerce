@@ -143,15 +143,6 @@ pub(super) fn render_order_tabs(state: &DocState) -> Result<Html> {
     })
 }
 
-pub(super) fn render_counter_tab(state: &DocState) -> Result<Html> {
-    counter_tab(
-        &state.counter,
-        &state.companies,
-        state.manage,
-        state.confirm,
-    )
-}
-
 pub(super) fn counter_tab(
     c: &super::counter::CounterState,
     companies: &[crate::companies::Company],
@@ -338,7 +329,10 @@ pub(super) fn counter_tab(
         payment_open: c.payment_open,
         quick_cash: build_quick_cash_chips(c.total, places, curr),
         payment_fields,
-        change_preview: c.change_preview(),
+        change_preview: c
+            .change_preview()
+            .map(|change| format!("{} {curr}", bilibi_locale::money(change, places)))
+            .unwrap_or_default(),
         customer_open: c.customer_open,
         customer_summary,
         customer_picker: c.customer_picker.clone(),

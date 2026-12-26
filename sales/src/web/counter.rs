@@ -16,7 +16,8 @@ use bilibi_records::Reference;
 use bilibi_tenancy::Scope;
 use bilibi_ui::{Html, RecordPicker};
 use rust_decimal::Decimal;
-use std::{collections::HashMap, str::FromStr};
+use serde_json::json;
+use std::collections::HashMap;
 
 pub(super) struct ShelfItem {
     pub id: i64,
@@ -34,25 +35,46 @@ pub(super) struct BasketItem {
     pub product_id: i64,
     pub name: String,
     pub unit: String,
-    pub quantity: Decimal,
     pub quantity_input: String,
-    pub unit_price: Option<Decimal>,
     pub price_overridden: bool,
     pub price_input: String,
     pub tax_code: Option<String>,
     pub tax_rate: Decimal,
-    pub net: Decimal,
-    pub tax: Decimal,
     pub total: Decimal,
 }
 
 impl BasketItem {
-    pub(super) fn set_price(&mut self, price: Option<Decimal>, places: u32) {
-        self.unit_price = price;
-        self.price_input = price
-            .map(|p| bilibi_locale::unit_price(p, places).replace(',', ""))
-            .unwrap_or_default();
+    pub(super) fn quantity(&self) -> Option<Decimal> {
+        parse_quantity(&self.quantity_input)
     }
+
+    pub(super) fn increment(&mut self) {
+        if let Some(quantity) = self.quantity() {
+            let next = (quantity + Decimal::ONE).normalize().to_string();
+            if parse_quantity(&next).is_some() {
+                self.quantity_input = next;
+            }
+        }
+    }
+
+    pub(super) fn unit_price(&self, places: u32) -> Option<Decimal> {
+        line::unit_price(
+            &json!({ "unit_price": self.price_input.replace(',', "") }),
+            places,
+        )
+        .ok()
+    }
+
+    pub(super) fn set_price(&mut self, price: Option<Decimal>, places: u32) {
+        self.price_input = price.map(|p| p.to_string()).unwrap_or_default();
+        if let Some(price) = self.unit_price(places) {
+            self.price_input = price.to_string();
+        }
+    }
+}
+
+fn parse_quantity(raw: &str) -> Option<Decimal> {
+    prepare::decimal(&json!({ "quantity": raw }), "quantity", true).ok()
 }
 
 #[derive(Clone)]
@@ -193,21 +215,18 @@ impl CounterState {
         let mut sub = Decimal::ZERO;
         let mut tax = Decimal::ZERO;
         for item in &mut self.basket {
-            let Some(price) = item.unit_price else {
-                item.net = Decimal::ZERO;
-                item.tax = Decimal::ZERO;
-                item.total = Decimal::ZERO;
+            item.total = Decimal::ZERO;
+            let (Some(quantity), Some(price)) = (item.quantity(), item.unit_price(self.places))
+            else {
                 continue;
             };
             if let Ok((n, t)) = line::amounts(
                 places,
-                item.quantity,
+                quantity,
                 price,
                 item.tax_rate,
                 self.prices_include_tax,
             ) {
-                item.net = n;
-                item.tax = t;
                 item.total = n + t;
                 sub += n;
                 tax += t;
@@ -216,34 +235,6 @@ impl CounterState {
         self.subtotal = bilibi_locale::round_money(sub, self.places);
         self.tax_total = bilibi_locale::round_money(tax, self.places);
         self.total = bilibi_locale::round_money(sub + tax, self.places);
-    }
-
-    pub(super) fn change_preview(&self) -> String {
-        let raw = self.cash_received.trim();
-        if raw.is_empty() || self.total <= Decimal::ZERO {
-            return String::new();
-        }
-        let Ok(handed) = Decimal::from_str(raw) else {
-            return String::new();
-        };
-        let second = Decimal::from_str(self.split_amount.trim())
-            .ok()
-            .filter(|_| !self.split_method.is_empty());
-        let cash_needed = match second {
-            Some(amount) if self.first_method == "cash" => (self.total - amount).max(Decimal::ZERO),
-            Some(amount) if self.split_method == "cash" => amount,
-            Some(_) => return String::new(),
-            None => self.total,
-        };
-        if handed < cash_needed {
-            return String::new();
-        }
-        let change = bilibi_locale::round_money(handed - cash_needed, self.places);
-        format!(
-            "{} {}",
-            bilibi_locale::money(change, self.places),
-            self.currency_code
-        )
     }
 }
 
@@ -408,6 +399,9 @@ impl DocState {
                     .iter_mut()
                     .filter(|item| !item.price_overridden)
                 {
+                    let Some(quantity) = item.quantity() else {
+                        continue;
+                    };
                     let price = catalog::resolve_unit_price(
                         &**client,
                         scope,
@@ -416,7 +410,7 @@ impl DocState {
                         customer_id,
                         item.product_id,
                         &self.counter.currency_code,
-                        item.quantity,
+                        quantity,
                         &today,
                         &self.products,
                     )

@@ -5,7 +5,7 @@ use super::{
     documents::DocState,
     posted,
 };
-use crate::{contributions::PAGES, prepare::text};
+use crate::{contributions::PAGES, counter_tenders, prepare::text};
 use bilibi_agent_api::page::Call;
 use bilibi_currency::Places;
 use bilibi_database::{Db, Error, Result};
@@ -15,12 +15,6 @@ use bilibi_ui::StatusKind;
 use rust_decimal::Decimal;
 use serde_json::{json, Value};
 use std::str::FromStr;
-
-fn parse_price(raw: &str) -> Option<Decimal> {
-    Decimal::from_str(&raw.trim().replace(',', ""))
-        .ok()
-        .filter(|p| *p >= Decimal::ZERO && p.scale() <= 4)
-}
 
 impl DocState {
     pub(super) async fn handle_counter_event(
@@ -186,107 +180,20 @@ impl DocState {
             ));
             return Ok(());
         }
-        if let Some(item) = self
-            .counter
-            .basket
-            .iter()
-            .find(|item| item.unit_price.is_none() || parse_price(&item.price_input).is_none())
-        {
-            self.flash = Some((
-                StatusKind::Error,
-                format!(
-                    "Enter a valid price for {} before completing the sale.",
-                    item.name
-                ),
-            ));
-            return Ok(());
-        }
-        let lines = self.counter.sale_lines();
-
-        let pay_ref = {
-            let trimmed = self.counter.payment_ref.trim();
-            (!trimmed.is_empty()).then(|| trimmed.to_owned())
-        };
-        let cash_handed = {
-            let trimmed = self.counter.cash_received.trim();
-            (!trimmed.is_empty()).then(|| trimmed.to_owned())
-        };
-        let first_method = self.counter.first_method.trim();
-        let second_method = self.counter.split_method.trim();
-        let second_amt = self.counter.split_amount.trim();
-
-        let refusal = if mode == "split" {
-            if second_method.is_empty() || second_amt.is_empty() {
-                Some("Choose a second payment method and enter the second amount, or use Cash, Card, or QR.")
-            } else if first_method != "cash" && second_method != "cash" && cash_handed.is_some() {
-                Some("Clear Cash received when neither payment is cash.")
-            } else {
-                None
-            }
-        } else if !second_method.is_empty() || !second_amt.is_empty() {
-            Some("Clear the second payment fields before paying with a single method, or tap Complete sale.")
-        } else if matches!(mode, "card" | "qr") && cash_handed.is_some() {
-            Some("Clear Cash received before paying by card or QR, or use a split payment.")
-        } else {
-            None
-        };
-        if let Some(message) = refusal {
-            self.counter.payment_open = true;
-            self.flash = Some((StatusKind::Error, message.into()));
-            return Ok(());
-        }
-
-        let total = self.counter.total;
-        let tenders = if mode == "split" {
-            let second_dec = Decimal::from_str(second_amt)
-                .ok()
-                .and_then(|amount| Places::new(self.counter.places).check(amount).ok())
-                .filter(|amount| *amount > Decimal::ZERO && *amount < total);
-            let Some(second_dec) = second_dec else {
-                self.counter.payment_open = true;
-                self.flash = Some((
-                    StatusKind::Error,
-                    "Enter a second amount above zero and below the sale total.".into(),
-                ));
+        let lines = match self.counter.sale_lines() {
+            Ok(lines) => lines,
+            Err(message) => {
+                self.flash = Some((StatusKind::Error, message));
                 return Ok(());
-            };
-            let mut first = json!({
-                "method": first_method,
-                "amount": (total - second_dec).to_string(),
-            });
-            let mut second = json!({
-                "method": second_method,
-                "amount": second_dec.to_string(),
-            });
-            if let Some(ref handed) = cash_handed {
-                if first_method == "cash" {
-                    first["tendered_amount"] = json!(handed);
-                } else {
-                    second["tendered_amount"] = json!(handed);
-                }
             }
-            if let Some(ref r) = pay_ref {
-                if second_method == "cash" && first_method != "cash" {
-                    first["reference"] = json!(r);
-                } else {
-                    second["reference"] = json!(r);
-                }
+        };
+        let (tenders, _) = match self.counter.payment(mode) {
+            Ok(payment) => payment,
+            Err(message) => {
+                self.counter.payment_open = true;
+                self.flash = Some((StatusKind::Error, message));
+                return Ok(());
             }
-            vec![first, second]
-        } else {
-            let method = match mode {
-                "card" => "card",
-                "qr" => "qr",
-                _ => "cash",
-            };
-            let mut single = json!({ "method": method, "amount": total.to_string() });
-            if let Some(ref handed) = cash_handed {
-                single["tendered_amount"] = json!(handed);
-            }
-            if let Some(ref r) = pay_ref {
-                single["reference"] = json!(r);
-            }
-            vec![single]
         };
 
         let mut input = json!({
@@ -418,23 +325,122 @@ impl DocState {
 }
 
 impl CounterState {
-    fn sale_lines(&self) -> Vec<Value> {
+    fn sale_lines(&self) -> std::result::Result<Vec<Value>, String> {
         self.basket
             .iter()
             .map(|item| {
-                let mut l = json!({
+                let quantity = item.quantity().ok_or_else(|| {
+                    format!(
+                        "Enter a valid quantity for {} before completing the sale.",
+                        item.name
+                    )
+                })?;
+                let price = item.unit_price(self.places).ok_or_else(|| {
+                    format!(
+                        "Enter a valid price for {} before completing the sale.",
+                        item.name
+                    )
+                })?;
+                let mut line = json!({
                     "product_id": item.product_id,
-                    "quantity": item.quantity_input.trim(),
+                    "quantity": quantity.normalize().to_string(),
                 });
                 if item.price_overridden {
-                    l["unit_price"] = json!(item.price_input.trim().replace(',', ""));
+                    line["unit_price"] = json!(price.normalize().to_string());
                 }
                 if let Some(ref code) = item.tax_code {
-                    l["tax_code"] = json!(code);
+                    line["tax_code"] = json!(code);
                 }
-                l
+                Ok(line)
             })
             .collect()
+    }
+
+    fn payment(&self, mode: &str) -> std::result::Result<(Vec<Value>, Decimal), String> {
+        let payment_ref = self.payment_ref.trim();
+        let cash_received = self.cash_received.trim();
+        let has_cash_received = !cash_received.is_empty();
+        let split_method = self.split_method.trim();
+        let split_amount = self.split_amount.trim();
+        let places = Places::new(self.places);
+        let tenders = if mode == "split" {
+            if split_method.is_empty() || split_amount.is_empty() {
+                return Err("Choose a second payment method and enter the second amount, or use Cash, Card, or QR.".into());
+            }
+            let first_method = counter_tenders::parse_method(&self.first_method)
+                .map_err(|err| contract_error_message(&err))?;
+            let second_method = counter_tenders::parse_method(split_method)
+                .map_err(|err| contract_error_message(&err))?;
+            if first_method != "cash" && second_method != "cash" && has_cash_received {
+                return Err("Clear Cash received when neither payment is cash.".into());
+            }
+
+            let mut second = json!({ "method": second_method, "amount": split_amount });
+            let second_amount = counter_tenders::parse_optional_money(&second, "amount", places)
+                .map_err(|err| contract_error_message(&err))?
+                .filter(|amount| *amount > Decimal::ZERO && *amount < self.total)
+                .ok_or_else(|| {
+                    "Enter a second amount above zero and below the sale total.".to_owned()
+                })?;
+            let mut first = json!({
+                "method": first_method,
+                "amount": (self.total - second_amount).to_string(),
+            });
+            if has_cash_received {
+                let cash = if first_method == "cash" {
+                    &mut first
+                } else {
+                    &mut second
+                };
+                cash["tendered_amount"] = json!(cash_received);
+            }
+            if !payment_ref.is_empty() {
+                let referenced = if second_method == "cash" && first_method != "cash" {
+                    &mut first
+                } else {
+                    &mut second
+                };
+                referenced["reference"] = json!(payment_ref);
+            }
+            vec![first, second]
+        } else {
+            if !split_method.is_empty() || !split_amount.is_empty() {
+                return Err("Clear the second payment fields before paying with a single method, or tap Complete sale.".into());
+            }
+            let method =
+                counter_tenders::parse_method(mode).map_err(|err| contract_error_message(&err))?;
+            if method != "cash" && has_cash_received {
+                return Err(
+                    "Clear Cash received before paying by card or QR, or use a split payment."
+                        .into(),
+                );
+            }
+            let mut single = json!({ "method": method, "amount": self.total.to_string() });
+            if has_cash_received {
+                single["tendered_amount"] = json!(cash_received);
+            }
+            if !payment_ref.is_empty() {
+                single["reference"] = json!(payment_ref);
+            }
+            vec![single]
+        };
+        let resolved =
+            counter_tenders::resolve_list(&tenders, self.total, &self.currency_code, places)
+                .map_err(|err| contract_error_message(&err))?;
+        Ok((tenders, resolved.change_due))
+    }
+
+    pub(super) fn change_preview(&self) -> Option<Decimal> {
+        if self.cash_received.trim().is_empty() || self.basket.is_empty() {
+            return None;
+        }
+        self.sale_lines().ok()?;
+        let mode = if self.split_method.trim().is_empty() && self.split_amount.trim().is_empty() {
+            "cash"
+        } else {
+            "split"
+        };
+        self.payment(mode).ok().map(|(_, change)| change)
     }
 
     fn tap_product(&mut self, pid: i64) {
@@ -442,23 +448,18 @@ impl CounterState {
             return;
         }
         if let Some(existing) = self.basket.iter_mut().find(|item| item.product_id == pid) {
-            existing.quantity += Decimal::ONE;
-            existing.quantity_input = existing.quantity.normalize().to_string();
+            existing.increment();
         } else if let Some(prod) = self.shelf.iter().find(|p| p.id == pid) {
             let mut item = BasketItem {
                 key: uuid::Uuid::new_v4().simple().to_string(),
                 product_id: prod.id,
                 name: prod.name.clone(),
                 unit: prod.unit.clone(),
-                quantity: Decimal::ONE,
                 quantity_input: "1".into(),
-                unit_price: None,
                 price_overridden: false,
                 price_input: String::new(),
                 tax_code: prod.default_tax_code.clone(),
                 tax_rate: prod.tax_rate,
-                net: Decimal::ZERO,
-                tax: Decimal::ZERO,
                 total: Decimal::ZERO,
             };
             item.set_price(prod.unit_price, self.places);
@@ -472,14 +473,11 @@ impl CounterState {
             if event == "counter_remove_line" {
                 self.basket.remove(idx);
             } else if event == "counter_inc_line" {
-                let item = &mut self.basket[idx];
-                item.quantity += Decimal::ONE;
-                item.quantity_input = item.quantity.normalize().to_string();
-            } else {
-                let item = &mut self.basket[idx];
-                if item.quantity > Decimal::ONE {
-                    item.quantity -= Decimal::ONE;
-                    item.quantity_input = item.quantity.normalize().to_string();
+                self.basket[idx].increment();
+            } else if let Some(quantity) = self.basket[idx].quantity() {
+                if quantity > Decimal::ONE {
+                    self.basket[idx].quantity_input =
+                        (quantity - Decimal::ONE).normalize().to_string();
                 } else {
                     self.basket.remove(idx);
                 }
@@ -496,17 +494,11 @@ impl CounterState {
             let key = &item.key;
             if let Some(q_raw) = form.get(&format!("qty_{key}")) {
                 item.quantity_input = q_raw.clone();
-                if let Ok(q) = Decimal::from_str(q_raw.trim()) {
-                    if q > Decimal::ZERO && q.scale() <= 4 {
-                        item.quantity = q;
-                    }
-                }
             }
             if let Some(p_raw) = form.get(&format!("price_{key}")) {
                 let cleaned = p_raw.trim().replace(',', "");
                 if cleaned != item.price_input.trim().replace(',', "") {
                     item.price_overridden = true;
-                    item.unit_price = parse_price(&cleaned);
                 }
                 item.price_input = p_raw.clone();
             }
