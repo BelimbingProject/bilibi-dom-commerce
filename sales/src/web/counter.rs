@@ -29,6 +29,8 @@ pub(super) struct ShelfItem {
 
 #[derive(Clone)]
 pub(super) struct BasketItem {
+    // A fresh key for each addition, even when a removed product is tapped again.
+    pub key: String,
     pub product_id: i64,
     pub name: String,
     pub unit: String,

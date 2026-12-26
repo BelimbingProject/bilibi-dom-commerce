@@ -27,8 +27,9 @@ struct ProductCardView {
 }
 
 struct BasketLineView {
-    index: usize,
-    index_str: String,
+    key: String,
+    qty_form: String,
+    price_form: String,
     name: String,
     meta: String,
     quantity: String,
@@ -143,8 +144,21 @@ pub(super) fn render_order_tabs(state: &DocState) -> Result<Html> {
 }
 
 pub(super) fn render_counter_tab(state: &DocState) -> Result<Html> {
-    let c = &state.counter;
-    let can_sell = state.manage && state.confirm;
+    counter_tab(
+        &state.counter,
+        &state.companies,
+        state.manage,
+        state.confirm,
+    )
+}
+
+pub(super) fn counter_tab(
+    c: &super::counter::CounterState,
+    companies: &[crate::companies::Company],
+    manage: bool,
+    confirm: bool,
+) -> Result<Html> {
+    let can_sell = manage && confirm;
     let places = c.places;
     let curr = c.currency_code.as_str();
 
@@ -163,7 +177,7 @@ pub(super) fn render_counter_tab(state: &DocState) -> Result<Html> {
             .unwrap_or_default(),
     });
 
-    let real_companies: Vec<_> = state.companies.iter().filter(|co| co.id > 0).collect();
+    let real_companies: Vec<_> = companies.iter().filter(|co| co.id > 0).collect();
     let company_field = Field::in_form("form", "company_id")
         .label("Company")
         .kind(InputKind::Select)
@@ -237,8 +251,7 @@ pub(super) fn render_counter_tab(state: &DocState) -> Result<Html> {
     let basket: Vec<BasketLineView> = c
         .basket
         .iter()
-        .enumerate()
-        .map(|(idx, line)| {
+        .map(|line| {
             let tax_note = match &line.tax_code {
                 Some(code) => format!(" · {code} ({}%)", line.tax_rate.normalize()),
                 None if line.tax_rate > Decimal::ZERO => {
@@ -246,20 +259,21 @@ pub(super) fn render_counter_tab(state: &DocState) -> Result<Html> {
                 }
                 None => String::new(),
             };
-            let index_str = idx.to_string();
+            let key = &line.key;
             BasketLineView {
-                index: idx,
-                index_str: index_str.clone(),
+                key: key.clone(),
+                qty_form: format!("counter-qty-form-{key}"),
+                price_form: format!("counter-price-form-{key}"),
                 name: line.name.clone(),
                 meta: format!("per {}{tax_note}", line.unit),
                 quantity: line.quantity_input.clone(),
                 unit_price: line.price_input.clone(),
                 total_label: format!("{} {curr}", bilibi_locale::money(line.total, places)),
-                dec_id: format!("counter-dec-{idx}"),
+                dec_id: format!("counter-dec-{key}"),
                 dec_label: format!("Decrease quantity for {}", line.name),
-                inc_id: format!("counter-inc-{idx}"),
+                inc_id: format!("counter-inc-{key}"),
                 inc_label: format!("Increase quantity for {}", line.name),
-                remove_id: format!("counter-rm-{idx}"),
+                remove_id: format!("counter-rm-{key}"),
                 remove_label: format!("Remove {}", line.name),
             }
         })
@@ -307,7 +321,7 @@ pub(super) fn render_counter_tab(state: &DocState) -> Result<Html> {
         .value(&c.reference);
 
     render(&CounterTabTemplate {
-        manage: state.manage,
+        manage,
         can_sell,
         last_sale,
         show_company_picker: real_companies.len() > 1,
