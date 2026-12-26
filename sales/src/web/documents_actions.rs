@@ -141,30 +141,25 @@ impl DocState {
             })
             .map(|(k, val)| (k.clone(), val.clone()))
             .collect();
-        let mut next = posted(v);
+        let next = posted(v);
         if self.kind == "order" {
-            if let Some(codes) = self.tax_codes.as_deref() {
-                for i in 0..self.line_count {
-                    let code = format!("line_{i}_tax_code");
-                    let rate = format!("line_{i}_tax_rate");
-                    let Some(selected) = next.get(&code).cloned() else {
-                        continue;
-                    };
-                    let previous = self.form.get(&code).map(String::as_str).unwrap_or("NONE");
-                    let rate_changed = next
-                        .get(&rate)
-                        .is_some_and(|r| r != self.form.get(&rate).map_or("", String::as_str));
-                    if selected != previous || rate_changed {
-                        self.order_tax_overrides.insert(i);
-                    }
-                    if !rate_changed {
-                        super::documents_facts::sync_tax_rate_for_code(
-                            codes,
-                            Some(previous),
-                            Some(&selected),
-                            &mut next,
-                            &rate,
-                        );
+            for i in 0..self.line_count {
+                let code = format!("line_{i}_tax_code");
+                let rate = format!("line_{i}_tax_rate");
+                let previous_code = self.form.get(&code).map_or("", String::as_str);
+                let displayed_code = if previous_code.is_empty() && self.tax_codes.is_some() {
+                    "NONE"
+                } else {
+                    previous_code
+                };
+                if next.get(&code).is_some_and(|value| value != displayed_code) {
+                    self.order_tax_overrides.insert(code);
+                }
+                if let Some(value) = next.get(&rate) {
+                    if value.trim().is_empty() {
+                        self.order_tax_overrides.remove(&rate);
+                    } else if value != self.form.get(&rate).map_or("", String::as_str) {
+                        self.order_tax_overrides.insert(rate);
                     }
                 }
             }

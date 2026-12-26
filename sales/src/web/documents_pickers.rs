@@ -40,37 +40,46 @@ impl DocState {
         let company_code = crate::counter_settings::default_tax_code(&**client, scope, company)
             .await
             .map_err(|_| Error::Internal)?;
-        let products: Vec<_> = (0..self.line_count)
-            .filter(|i| !self.order_tax_overrides.contains(i))
+        let lines: Vec<_> = (0..self.line_count)
             .map(|i| {
+                let code = format!("line_{i}_tax_code");
+                let rate = format!("line_{i}_tax_rate");
+                let automatic_code = !self.order_tax_overrides.contains(&code);
                 (
-                    i,
+                    code,
+                    rate,
+                    automatic_code,
                     self.form
                         .get(&format!("line_{i}_product"))
+                        .filter(|_| automatic_code)
                         .and_then(|value| value.strip_prefix("product:"))
                         .and_then(|id| id.parse::<i64>().ok()),
                 )
             })
             .collect();
-        let ids: Vec<_> = products.iter().filter_map(|(_, id)| *id).collect();
+        let ids: Vec<_> = lines.iter().filter_map(|(_, _, _, id)| *id).collect();
         let rules =
             crate::product_rules::tax_defaults(&**client, scope.tenant(), company, &ids).await?;
-        for (i, product) in products {
-            let product_code = product.and_then(|id| rules.get(&id));
-            let tax = default_tax(
-                codes,
-                product_code.map(String::as_str),
-                company_code.as_deref(),
-            );
-            self.form.insert(
-                format!("line_{i}_tax_code"),
-                tax.map_or("NONE", |t| &t.code).into(),
-            );
-            self.form.insert(
-                format!("line_{i}_tax_rate"),
-                tax.map(|t| t.rate.normalize().to_string())
-                    .unwrap_or_default(),
-            );
+        for (code, rate, automatic_code, product) in lines {
+            let tax = if automatic_code {
+                let product_code = product.and_then(|id| rules.get(&id));
+                let tax = default_tax(
+                    codes,
+                    product_code.map(String::as_str),
+                    company_code.as_deref(),
+                );
+                self.form.insert(code, tax.map_or("NONE", |t| &t.code).into());
+                tax
+            } else {
+                default_tax(codes, self.form.get(&code).map(String::as_str), None)
+            };
+            if !self.order_tax_overrides.contains(&rate) {
+                self.form.insert(
+                    rate,
+                    tax.map(|t| t.rate.normalize().to_string())
+                        .unwrap_or_default(),
+                );
+            }
         }
         Ok(())
     }

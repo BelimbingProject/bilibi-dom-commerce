@@ -23,7 +23,7 @@ use bilibi_ui::{
 use rust_decimal::Decimal;
 use serde_json::{json, Value};
 use std::{
-    collections::{BTreeMap, HashMap},
+    collections::{BTreeMap, HashMap, HashSet},
     str::FromStr,
     sync::{Arc, LazyLock},
 };
@@ -97,7 +97,7 @@ pub(super) struct DocState {
     pub(super) payment_term_choices: Vec<Choice>,
     pub(super) incoterms: Vec<Incoterm>,
     pub(super) payment_terms: Vec<PaymentTerm>,
-    pub(super) order_tax_overrides: std::collections::HashSet<usize>,
+    pub(super) order_tax_overrides: HashSet<String>,
     pub(super) tax_codes: Option<Vec<bilibi_ports::TaxCode>>,
     pub(super) custom_defs: Vec<Definition>,
     pub(super) create_custom_html: Vec<Html>,
