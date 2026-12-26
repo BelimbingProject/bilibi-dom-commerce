@@ -71,6 +71,24 @@ Commerce subscribes to `supply_chain/warehouse.packing_completed` (version 1) as
 
 Each packed-line event is staged idempotently per packing list in `commerce_sales_packing_intakes` and `commerce_sales_packing_parts`. Packing lists without a `sales_order_id` or without order-line references are acknowledged without creating a delivery. Once all `part_count` parts arrive for a sales order's packing list, the subscriber hands off to the `commerce/sales/packing-delivery` queue worker running as the `commerce-sales` system principal (grant `commerce-sales` `commerce.sales.manage` and `domain-events` `events.delivery.deliver` on Automation access). The worker aggregates packed quantities and packed `lot_code` allocations per `source_order_line_number`, bounds each line (in `part_index` order) to the order's open available quantity, skips cleanly if the order is cancelled or has zero open quantity, splits oversized packing lists (>100 lots, >100 lines, or >64 KB delivery event payload) across bounded `packing_chunk` drafts in a single transaction, and commits `draft` delivery order(s) through `commerce.sales.delivery.create` recording `packing_list_id`, `packing_number` and per-line `lots`. Staff still review and transition the draft through shipped and delivered (or mark it delivered directly), so Factory stock deduction and Finance invoicing follow the existing path.
 
+#### Check older packing lists for shortened lot codes
+
+New packing intake and delivery writes preserve lot codes up to 255 characters after trimming surrounding whitespace. A nonblank code containing a control character or exceeding that limit is rejected.
+
+The old packing subscriber kept only the first 120 characters. Migration 011 allows codes of up to 127 characters in its backfill, so it can copy a shortened code into a draft delivery. Bind the tenant and company IDs and run this read-only check before migration 011, or after it if it has already run.
+
+```sql
+SELECT i.packing_list_id, i.status, i.delivery_id, p.intake_id, p.part_index,
+       p.source_order_line_number, p.quantity, p.lot_code, p.event_id, p.event_key
+FROM commerce_sales_packing_parts p
+JOIN commerce_sales_packing_intakes i
+  ON (i.tenant_id, i.company_id, i.id) = (p.tenant_id, p.company_id, p.intake_id)
+WHERE p.tenant_id = $1 AND p.company_id = $2 AND char_length(p.lot_code) = 120
+ORDER BY p.intake_id, p.part_index;
+```
+
+A genuine lot can be exactly 120 characters long. Compare each result with the original warehouse packing event or packing list before dispatch, stock issue or retry. Check any delivery that used the same code and reconcile posted issues by lot. This check does not change records or block posting.
+
 ## Record references
 
 Other modules can refer to `commerce.sales.quotation`, `commerce.sales.order`, `commerce.sales.delivery` and `commerce.sales.return` through Base Records, using the record ID as text. Names and links come from the matching Grid declaration. Each owner checks the tenant, document kind, company desk access and `commerce.sales.view` before revealing a record. Quotations (`commerce_sales_quotation`) and sales orders (`commerce_sales_order`) opt into `base/custom_fields`, storing values in `custom_fields` and exposing `cf_<key>` fields through Grid. Core owns the `product` kind and its single Products list and page; Commerce contributes only the company-scoped **Counter sale** embed (`commerce/sales.product-counter`, `EmbedContext::Record { kind: "core/product" }`) on `/products/{id}` for setting default selling tax codes when a tax catalogue is mounted.

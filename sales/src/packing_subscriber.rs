@@ -734,7 +734,7 @@ fn opt_lot_code(value: Option<&Value>) -> Result<Option<String>> {
     if raw.is_empty() {
         return Ok(None);
     }
-    if raw.chars().count() > 255 || raw.chars().any(char::is_control) {
+    if !crate::delivery_lots::valid_lot_code(raw) {
         return Err(Error::Invalid);
     }
     Ok(Some(raw.to_owned()))

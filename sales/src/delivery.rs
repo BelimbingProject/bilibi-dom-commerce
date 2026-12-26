@@ -96,8 +96,7 @@ pub(crate) async fn progress(
 }
 fn validate_lot_code(raw: &str, label: &str) -> Result<String> {
     let trimmed = raw.trim();
-    let count = trimmed.chars().count();
-    if !(1..=255).contains(&count) || trimmed.chars().any(char::is_control) {
+    if !crate::delivery_lots::valid_lot_code(trimmed) {
         return Err(bilibi_agent_api::invalid(
             "lines",
             format!("{label}: enter a lot code up to 255 characters."),
