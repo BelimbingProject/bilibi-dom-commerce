@@ -183,7 +183,7 @@ Commerce declares these Base event types for downstream consumers. `order_confir
 - `commerce/sales.counter_sale_posted`: a counter sale was confirmed and delivered in one step, carrying its order/delivery IDs, customer, totals, `prices_include_tax`, resolved `tenders`, `paid_total` and `change_due`.
 - `commerce/sales.counter_sale_undone` records a received sales return for a posted counter sale, including `return_id`, `return_number`, totals and `tenders`. A return requests reversal of Finance receipts. Refund card payments at the terminal and QR payments through the QR provider.
 
-A pending request on either document reserves the sale. A quotation and its sales order share a linked invoice only when the customer kind and stable ID, currency, and total match the terms sent to Finance. If an order differs from the invoiced quotation, credit the original invoice, then invoice the order in Receivables. Earlier invoices without saved terms remain on their original document for review. After partial billing, use the remaining deliveries for further invoices.
+A pending request on either document reserves the sale. A quotation and its sales order share a linked invoice when the customer kind and stable ID, currency, tax, totals and billed lines match the saved terms sent to Finance. If the sales order differs from the invoiced quotation, credit the quotation invoice, then invoice the sales order in Receivables. If the quotation differs from the invoiced sales order, open the sales order to review its invoice. Earlier invoices without saved terms stay linked to their original document.
 
 ### Upgrade notes for agents
 

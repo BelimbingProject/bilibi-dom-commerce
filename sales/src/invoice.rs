@@ -23,6 +23,7 @@ use bilibi_settings::{
     Definition, Editor, ScopeKind, Setting, Target, ValueType, DEFINITIONS as SETTINGS,
 };
 use bilibi_tenancy::Scope;
+use rust_decimal::Decimal;
 use serde_json::{json, Value};
 
 pub(crate) const SETTING: &str = "commerce.sales.invoice_from_document";
@@ -292,11 +293,7 @@ pub(crate) async fn link(
     let row = c
         .query_opt(
             "SELECT i.invoice_draft, i.invoice_document_id, i.invoice_failure, \
-                    (i.invoice_terms->'customer_kind', i.invoice_terms->'customer_id') \
-                        IS DISTINCT FROM (d.facts->'customer_kind', d.facts->'customer_id'), \
-                    i.invoice_terms->'currency_code' IS DISTINCT FROM d.facts->'currency_code', \
-                    (i.invoice_terms->>'total')::numeric IS DISTINCT FROM (d.facts->>'total')::numeric, \
-                    i.invoice_terms IS NULL, i.id=d.id, i.kind \
+                    i.invoice_terms, d.facts, i.id=d.id, i.kind \
              FROM commerce_sales_documents d \
              JOIN commerce_sales_documents i ON i.tenant_id=d.tenant_id AND i.company_id=d.company_id \
                AND (i.id=d.id OR i.id=d.quotation_id OR i.quotation_id=d.id) \
@@ -317,35 +314,30 @@ pub(crate) async fn link(
     let requested: bool = row.try_get(0).map_err(bilibi_database::Error::from)?;
     let document_id: Option<i64> = row.try_get(1).map_err(bilibi_database::Error::from)?;
     if requested || document_id.is_some() {
-        let unknown: bool = row.try_get(6).map_err(bilibi_database::Error::from)?;
-        let own: bool = row.try_get(7).map_err(bilibi_database::Error::from)?;
-        let source: &str = row.try_get(8).map_err(bilibi_database::Error::from)?;
-        let mut differences = Vec::new();
-        for (column, label) in [(3, "customer"), (4, "currency"), (5, "total")] {
-            if row.try_get(column).map_err(bilibi_database::Error::from)? {
-                differences.push(label);
-            }
-        }
-        let notice = if unknown && !own {
-            Some(format!(
+        let terms: Option<Value> = row.try_get(3).map_err(bilibi_database::Error::from)?;
+        let facts: Value = row.try_get(4).map_err(bilibi_database::Error::from)?;
+        let own: bool = row.try_get(5).map_err(bilibi_database::Error::from)?;
+        let source: &str = row.try_get(6).map_err(bilibi_database::Error::from)?;
+        let notice = match terms.filter(|terms| terms["lines"].is_array()) {
+            None if !own => Some(format!(
                 "Check the original invoice on the {source} before billing this sale."
-            ))
-        } else if !unknown && !differences.is_empty() {
-            let next = if document_id.is_none() {
-                "Wait for the invoice request to finish."
-            } else if source == "order" && !own {
-                "Open the sales order to review its invoice."
-            } else if source == "quotation" && own {
-                "Review the original invoice in Receivables."
-            } else {
-                "Credit the original invoice, then invoice the sales order in Receivables."
-            };
-            Some(format!(
-                "Invoice mismatch: {}. {next}",
-                differences.join(", ")
-            ))
-        } else {
-            None
+            )),
+            None => None,
+            Some(terms) => {
+                let differences = differing_terms(terms, finance_terms(&facts));
+                (!differences.is_empty()).then(|| {
+                    let next = if document_id.is_none() {
+                        "Wait for the invoice request to finish."
+                    } else if source == "order" && !own {
+                        "Open the sales order to review its invoice."
+                    } else if source == "quotation" && own {
+                        "Review the original invoice in Receivables."
+                    } else {
+                        "Credit the original invoice, then invoice the sales order in Receivables."
+                    };
+                    format!("Invoice mismatch: {}. {next}", differences.join(", "))
+                })
+            }
         };
         if notice.is_some() {
             return Ok(InvoiceLink {
@@ -394,6 +386,77 @@ fn event_line(line: &Value) -> Value {
     })
 }
 
+fn finance_terms(document: &Value) -> Value {
+    let lines: Vec<Value> = document["lines"]
+        .as_array()
+        .into_iter()
+        .flatten()
+        .map(event_line)
+        .collect();
+    json!({
+        "customer_kind": document["customer_kind"],
+        "customer_id": document["customer_id"],
+        "currency_code": document["currency_code"],
+        "prices_include_tax": document["prices_include_tax"].as_bool().unwrap_or(false),
+        "subtotal": document["subtotal"],
+        "tax_total": document["tax_total"],
+        "total": document["total"],
+        "lines": lines,
+    })
+}
+
+fn normalize_amounts(value: &mut Value, fields: &[&str]) {
+    for field in fields {
+        let amount = &mut value[*field];
+        let decimal = match amount {
+            Value::String(text) => Decimal::from_str_exact(text.trim()),
+            Value::Number(number) => Decimal::from_str_exact(&number.to_string()),
+            _ => continue,
+        };
+        if let Ok(decimal) = decimal {
+            *amount = json!(decimal.normalize().to_string());
+        }
+    }
+}
+
+fn differing_terms(mut frozen: Value, mut current: Value) -> Vec<&'static str> {
+    for terms in [&mut frozen, &mut current] {
+        normalize_amounts(terms, &["subtotal", "tax_total", "total"]);
+        if let Some(lines) = terms["lines"].as_array_mut() {
+            for line in lines {
+                normalize_amounts(
+                    line,
+                    &[
+                        "quantity",
+                        "unit_price",
+                        "tax_rate",
+                        "subtotal",
+                        "tax_total",
+                        "total",
+                    ],
+                );
+                line["tax_code"] = json!(tax::code_key(line["tax_code"].as_str()));
+            }
+        }
+    }
+    [
+        ("customer", &["customer_kind", "customer_id"][..]),
+        ("currency", &["currency_code"]),
+        ("subtotal", &["subtotal"]),
+        ("tax", &["prices_include_tax", "tax_total"]),
+        ("total", &["total"]),
+        ("lines", &["lines"]),
+    ]
+    .into_iter()
+    .filter_map(|(label, fields)| {
+        fields
+            .iter()
+            .any(|field| frozen[*field] != current[*field])
+            .then_some(label)
+    })
+    .collect()
+}
+
 struct Invoice;
 impl WriteHandler for Invoice {
     fn owner(&self) -> &'static str {
@@ -422,18 +485,18 @@ impl WriteHandler for Invoice {
             let id = integer(v, "id")?;
             let revision = integer(v, "revision")?;
             let kind = review["kind"].as_str().unwrap_or("order").to_owned();
-            let kind_for_event = kind.clone();
+            let subject = format!("{kind}:{id}");
+            let event_key = format!("invoice:{kind}:{id}:{revision}");
             let status = review["status"].as_str().unwrap_or("draft").to_owned();
             let user = s.user();
             let impersonator = s.impersonator().map(|operator| operator.user());
             let reason = HISTORY_NOTE.to_owned();
             // Freeze the exact values sent to Finance before either draft can change.
-            let terms = json!({
-                "customer_kind": review["customer_kind"],
-                "customer_id": review["customer_id"],
-                "currency_code": review["currency_code"],
-                "total": review["total"],
-            });
+            let terms = finance_terms(&review);
+            let mut payload = terms.clone();
+            payload["company_id"] = json!(company);
+            payload["id"] = json!(id);
+            payload["kind"] = json!(kind);
             let tenant = s.tenant();
             tx.mutate(move |sql| {
                 Box::pin(async move {
@@ -490,12 +553,6 @@ impl WriteHandler for Invoice {
                 })
             })
             .await?;
-            let subject = format!("{kind_for_event}:{id}");
-            let event_key = format!("invoice:{kind_for_event}:{id}:{revision}");
-            let lines: Vec<Value> = review["lines"]
-                .as_array()
-                .map(|rows| rows.iter().map(event_line).collect())
-                .unwrap_or_default();
             services()?
                 .events
                 .record(
@@ -504,19 +561,7 @@ impl WriteHandler for Invoice {
                         name: INVOICE_REQUESTED,
                         subject: &subject,
                         key: &event_key,
-                        payload: json!({
-                            "company_id": company,
-                            "id": id,
-                            "kind": kind_for_event,
-                            "customer_kind": review.get("customer_kind").cloned().unwrap_or(Value::Null),
-                            "customer_id": review.get("customer_id").cloned().unwrap_or(Value::Null),
-                            "currency_code": review.get("currency_code").cloned().unwrap_or(Value::Null),
-                            "prices_include_tax": review.get("prices_include_tax").and_then(Value::as_bool).unwrap_or(false),
-                            "subtotal": review.get("subtotal").cloned().unwrap_or(Value::Null),
-                            "tax_total": review.get("tax_total").cloned().unwrap_or(Value::Null),
-                            "total": review.get("total").cloned().unwrap_or(Value::Null),
-                            "lines": lines,
-                        }),
+                        payload,
                     },
                 )
                 .await?;
@@ -655,6 +700,59 @@ async fn prepare(c: &dyn OperationClient, s: &Scope, v: &Value, lock: bool) -> R
             "notice": notice,
         }
     }))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn invoice_terms_distinguish_tax_and_billed_lines_at_the_same_gross_total() {
+        let order = json!({
+            "customer_kind": "company", "customer_id": 42, "currency_code": "MYR",
+            "prices_include_tax": true, "subtotal": "100.00", "tax_total": "10.00", "total": "110.00",
+            "lines": [{
+                "description": "Part", "quantity": "1", "unit_price": "110.00",
+                "price_includes_tax": true, "tax_code": "SST10", "tax_rate": "10.00",
+                "subtotal": "100.00", "tax_total": "10.00", "total": "110.00",
+            }],
+        });
+        let mut quotation = order.clone();
+        quotation["total"] = json!("110");
+        quotation["lines"][0]["quantity"] = json!("1.00");
+        quotation["lines"][0]["tax_code"] = json!(" sst10 ");
+        quotation["lines"][0]["tax_rate"] = json!("10");
+        let order_terms = finance_terms(&order);
+        assert!(differing_terms(order_terms.clone(), finance_terms(&quotation)).is_empty());
+
+        quotation["lines"][0]["description"] = json!("Other part");
+        assert_eq!(
+            differing_terms(order_terms.clone(), finance_terms(&quotation)),
+            vec!["lines"]
+        );
+        quotation["lines"][0]["description"] = json!("Part");
+        quotation["lines"][0]["tax_code"] = json!("OTHER10");
+        assert_eq!(
+            differing_terms(order_terms.clone(), finance_terms(&quotation)),
+            vec!["lines"]
+        );
+
+        quotation["subtotal"] = json!("110.00");
+        quotation["tax_total"] = json!("0.00");
+        quotation["lines"][0]["tax_code"] = json!("NONE");
+        quotation["lines"][0]["tax_rate"] = json!("0");
+        quotation["lines"][0]["subtotal"] = json!("110.00");
+        quotation["lines"][0]["tax_total"] = json!("0");
+        let quotation_terms = finance_terms(&quotation);
+        assert_eq!(
+            differing_terms(quotation_terms.clone(), order_terms.clone()),
+            vec!["subtotal", "tax", "lines"]
+        );
+        assert_eq!(
+            differing_terms(order_terms, quotation_terms),
+            vec!["subtotal", "tax", "lines"]
+        );
+    }
 }
 
 inventory::submit! {
