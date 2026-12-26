@@ -2,7 +2,7 @@
 //! (`/commerce/sales-orders?tab=counter`).
 use super::{documents::DocState, render};
 use crate::{
-    catalog,
+    catalog, counter_sale,
     counter_settings::{self, DEFAULT_WALK_IN_NAME},
     line, prepare,
     product_rules::{self, ProductRule},
@@ -16,8 +16,8 @@ use bilibi_records::Reference;
 use bilibi_tenancy::Scope;
 use bilibi_ui::{Html, RecordPicker};
 use rust_decimal::Decimal;
-use serde_json::json;
-use std::collections::HashMap;
+use serde_json::{json, Value};
+use std::{collections::HashMap, str::FromStr};
 
 pub(super) struct ShelfItem {
     pub id: i64,
@@ -209,6 +209,41 @@ impl CounterState {
             .or_else(|| self.walk_in_customer.clone())
     }
 
+    pub(super) fn apply_prices(&mut self, facts: &Value) -> Result<bool> {
+        let amount = |value: &Value, key| {
+            Decimal::from_str(prepare::text(value, key)).map_err(|_| Error::Internal)
+        };
+        let lines = facts["lines"]
+            .as_array()
+            .filter(|lines| lines.len() == self.basket.len())
+            .ok_or(Error::Internal)?;
+        let subtotal = amount(facts, "subtotal")?;
+        let tax_total = amount(facts, "tax_total")?;
+        let total = amount(facts, "total")?;
+        let mut changed =
+            total != self.total || subtotal != self.subtotal || tax_total != self.tax_total;
+        for (item, line) in self.basket.iter_mut().zip(lines) {
+            let price = amount(line, "unit_price")?;
+            let rate = amount(line, "tax_rate")?;
+            let line_total = amount(line, "total")?;
+            let code = line["tax_code"].as_str();
+            changed |= item.unit_price(self.places) != Some(price)
+                || item.tax_code.as_deref() != code
+                || item.tax_rate != rate
+                || item.total != line_total;
+            if !item.price_overridden {
+                item.set_price(Some(price), self.places);
+            }
+            item.tax_code = code.map(str::to_owned);
+            item.tax_rate = rate;
+            item.total = line_total;
+        }
+        self.subtotal = subtotal;
+        self.tax_total = tax_total;
+        self.total = total;
+        Ok(changed)
+    }
+
     pub(super) fn recalculate(&mut self) {
         // money-rounding: self.places comes from the loaded Core Currency minor_units.
         let places = Places::new(self.places);
@@ -392,38 +427,20 @@ impl DocState {
                     tax_rate,
                 });
             }
-            if !self.counter.currency_code.is_empty() {
-                for item in self
-                    .counter
-                    .basket
-                    .iter_mut()
-                    .filter(|item| !item.price_overridden)
-                {
-                    let Some(quantity) = item.quantity() else {
-                        continue;
-                    };
-                    let price = catalog::resolve_unit_price(
-                        &**client,
-                        scope,
-                        co,
-                        kind,
-                        customer_id,
-                        item.product_id,
-                        &self.counter.currency_code,
-                        quantity,
-                        &today,
-                        &self.products,
-                    )
-                    .await
-                    .map_err(|_| Error::Internal)?;
-                    item.set_price(price, self.counter.places);
-                }
-            }
             items
         };
         self.counter.shelf = shelf;
         self.load_counter_customer_picker(db, scope).await?;
         self.counter.recalculate();
+        if self.manage && self.confirm && !self.counter.basket.is_empty() {
+            if let Ok(input) = self.counter.sale_input(co) {
+                let client = db.get().await?;
+                if let Ok(review) = counter_sale::preview_order(&**client, scope, co, &input).await
+                {
+                    self.counter.apply_prices(&review["facts"])?;
+                }
+            }
+        }
         Ok(())
     }
 

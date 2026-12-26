@@ -5,7 +5,7 @@ use super::{
     documents::DocState,
     posted,
 };
-use crate::{contributions::PAGES, counter_tenders, prepare::text};
+use crate::{contributions::PAGES, counter_sale, counter_tenders, prepare::text};
 use bilibi_agent_api::page::Call;
 use bilibi_currency::Places;
 use bilibi_database::{Db, Error, Result};
@@ -180,13 +180,32 @@ impl DocState {
             ));
             return Ok(());
         }
-        let lines = match self.counter.sale_lines() {
-            Ok(lines) => lines,
+        let mut input = match self.counter.sale_input(company) {
+            Ok(input) => input,
             Err(message) => {
                 self.flash = Some((StatusKind::Error, message));
                 return Ok(());
             }
         };
+        let review = {
+            let client = db.get().await?;
+            counter_sale::preview_order(&**client, scope, company, &input).await
+        };
+        let review = match review {
+            Ok(review) => review,
+            Err(err) => {
+                self.flash = Some((StatusKind::Error, contract_error_message(&err)));
+                return Ok(());
+            }
+        };
+        if self.counter.apply_prices(&review["facts"])? {
+            self.counter.payment_open = true;
+            self.flash = Some((
+                StatusKind::Error,
+                "Prices or tax changed. Review the updated basket before paying.".into(),
+            ));
+            return Ok(());
+        }
         let (tenders, _) = match self.counter.payment(mode) {
             Ok(payment) => payment,
             Err(message) => {
@@ -196,20 +215,7 @@ impl DocState {
             }
         };
 
-        let mut input = json!({
-            "company_id": company,
-            "currency_code": self.counter.currency_code,
-            "prices_include_tax": self.counter.prices_include_tax,
-            "lines": lines,
-            "tenders": tenders,
-        });
-        if !self.counter.customer_kind.is_empty() && !self.counter.customer_code.is_empty() {
-            input["customer_kind"] = json!(self.counter.customer_kind);
-            input["customer_code"] = json!(self.counter.customer_code);
-        }
-        if !self.counter.reference.trim().is_empty() {
-            input["reference"] = json!(self.counter.reference.trim());
-        }
+        input["tenders"] = json!(tenders);
 
         let call = Call {
             scope,
@@ -325,6 +331,23 @@ impl DocState {
 }
 
 impl CounterState {
+    pub(super) fn sale_input(&self, company: i64) -> std::result::Result<Value, String> {
+        let mut input = json!({
+            "company_id": company,
+            "currency_code": self.currency_code,
+            "prices_include_tax": self.prices_include_tax,
+            "lines": self.sale_lines()?,
+        });
+        if !self.customer_kind.is_empty() && !self.customer_code.is_empty() {
+            input["customer_kind"] = json!(self.customer_kind);
+            input["customer_code"] = json!(self.customer_code);
+        }
+        if !self.reference.trim().is_empty() {
+            input["reference"] = json!(self.reference.trim());
+        }
+        Ok(input)
+    }
+
     fn sale_lines(&self) -> std::result::Result<Vec<Value>, String> {
         self.basket
             .iter()
@@ -335,21 +358,18 @@ impl CounterState {
                         item.name
                     )
                 })?;
-                let price = item.unit_price(self.places).ok_or_else(|| {
-                    format!(
-                        "Enter a valid price for {} before completing the sale.",
-                        item.name
-                    )
-                })?;
                 let mut line = json!({
                     "product_id": item.product_id,
                     "quantity": quantity.normalize().to_string(),
                 });
                 if item.price_overridden {
+                    let price = item.unit_price(self.places).ok_or_else(|| {
+                        format!(
+                            "Enter a valid price for {} before completing the sale.",
+                            item.name
+                        )
+                    })?;
                     line["unit_price"] = json!(price.normalize().to_string());
-                }
-                if let Some(ref code) = item.tax_code {
-                    line["tax_code"] = json!(code);
                 }
                 Ok(line)
             })
@@ -407,8 +427,10 @@ impl CounterState {
             if !split_method.is_empty() || !split_amount.is_empty() {
                 return Err("Clear the second payment fields before paying with a single method, or tap Complete sale.".into());
             }
-            let method =
-                counter_tenders::parse_method(mode).map_err(|err| contract_error_message(&err))?;
+            let method = match mode {
+                "cash" | "card" | "qr" => mode,
+                _ => return Err("Choose Cash, Card, QR, or Complete sale.".into()),
+            };
             if method != "cash" && has_cash_received {
                 return Err(
                     "Clear Cash received before paying by card or QR, or use a split payment."
@@ -435,6 +457,13 @@ impl CounterState {
             return None;
         }
         self.sale_lines().ok()?;
+        if self
+            .basket
+            .iter()
+            .any(|item| item.unit_price(self.places).is_none())
+        {
+            return None;
+        }
         let mode = if self.split_method.trim().is_empty() && self.split_amount.trim().is_empty() {
             "cash"
         } else {
