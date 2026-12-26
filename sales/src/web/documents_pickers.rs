@@ -71,7 +71,8 @@ impl DocState {
                     product_code.map(String::as_str),
                     company_code.as_deref(),
                 );
-                self.form.insert(code, tax.map_or("NONE", |t| &t.code).into());
+                self.form
+                    .insert(code, tax.map_or("NONE", |t| &t.code).into());
                 tax
             } else {
                 default_tax(codes, self.form.get(&code).map(String::as_str), None)
