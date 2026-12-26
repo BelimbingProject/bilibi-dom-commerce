@@ -239,7 +239,7 @@ async fn note_failure(
     }
     let updated = tx
         .query_opt(
-            "UPDATE commerce_sales_documents SET invoice_draft=false, invoice_failure=$4 WHERE tenant_id=$1 AND company_id=$2 AND id=$3 AND kind=$5 AND invoice_document_id IS NULL RETURNING id",
+            "UPDATE commerce_sales_documents SET invoice_draft=false, invoice_terms=NULL, invoice_failure=$4 WHERE tenant_id=$1 AND company_id=$2 AND id=$3 AND kind=$5 AND invoice_document_id IS NULL RETURNING id",
             &[&tenant, &company, &source, &reason, &kind],
         )
         .await?;
@@ -292,17 +292,23 @@ pub(crate) async fn link(
     let row = c
         .query_opt(
             "SELECT i.invoice_draft, i.invoice_document_id, i.invoice_failure, \
-                    (i.facts->'customer_kind', i.facts->'customer_id') \
+                    (i.invoice_terms->'customer_kind', i.invoice_terms->'customer_id') \
                         IS DISTINCT FROM (d.facts->'customer_kind', d.facts->'customer_id'), \
-                    i.facts->'currency_code' IS DISTINCT FROM d.facts->'currency_code', \
-                    (i.facts->>'total')::numeric IS DISTINCT FROM (d.facts->>'total')::numeric \
+                    i.invoice_terms->'currency_code' IS DISTINCT FROM d.facts->'currency_code', \
+                    (i.invoice_terms->>'total')::numeric IS DISTINCT FROM (d.facts->>'total')::numeric, \
+                    i.invoice_terms IS NULL, i.id=d.id, i.kind \
              FROM commerce_sales_documents d \
              JOIN commerce_sales_documents i ON i.tenant_id=d.tenant_id AND i.company_id=d.company_id \
                AND (i.id=d.id OR i.id=d.quotation_id OR i.quotation_id=d.id) \
              WHERE d.tenant_id=$1 AND d.company_id=$2 AND d.id=$3 \
              ORDER BY (i.invoice_document_id IS NOT NULL) DESC, i.invoice_draft DESC, \
-                      (i.invoice_failure IS NOT NULL) DESC, (i.id=d.id) DESC LIMIT 1",
-            &[&tenant, &company, &id],
+                      (i.invoice_failure IS NOT NULL) DESC, \
+                      CASE WHEN i.invoice_failure IS NOT NULL THEN \
+                          (SELECT max(h.id) FROM commerce_sales_history h \
+                           WHERE h.tenant_id=i.tenant_id AND h.company_id=i.company_id \
+                             AND h.document_id=i.id AND h.reason=$4) \
+                      END DESC NULLS LAST, (i.id=d.id) DESC LIMIT 1",
+            &[&tenant, &company, &id, &HISTORY_NOTE],
         )
         .await?;
     let Some(row) = row else {
@@ -310,21 +316,43 @@ pub(crate) async fn link(
     };
     let requested: bool = row.try_get(0).map_err(bilibi_database::Error::from)?;
     let document_id: Option<i64> = row.try_get(1).map_err(bilibi_database::Error::from)?;
-    if document_id.is_some() {
+    if requested || document_id.is_some() {
+        let unknown: bool = row.try_get(6).map_err(bilibi_database::Error::from)?;
+        let own: bool = row.try_get(7).map_err(bilibi_database::Error::from)?;
+        let source: &str = row.try_get(8).map_err(bilibi_database::Error::from)?;
         let mut differences = Vec::new();
-        for (column, label) in [(3, "Customer"), (4, "Currency"), (5, "Total")] {
+        for (column, label) in [(3, "customer"), (4, "currency"), (5, "total")] {
             if row.try_get(column).map_err(bilibi_database::Error::from)? {
                 differences.push(label);
             }
         }
-        if !differences.is_empty() {
+        let notice = if unknown && !own {
+            Some(format!(
+                "Check the original invoice on the {source} before billing this sale."
+            ))
+        } else if !unknown && !differences.is_empty() {
+            let next = if document_id.is_none() {
+                "Wait for the invoice request to finish."
+            } else if source == "order" && !own {
+                "Open the sales order to review its invoice."
+            } else if source == "quotation" && own {
+                "Review the original invoice in Receivables."
+            } else {
+                "Credit the original invoice, then invoice the sales order in Receivables."
+            };
+            Some(format!(
+                "Invoice mismatch: {}. {next}",
+                differences.join(", ")
+            ))
+        } else {
+            None
+        };
+        if notice.is_some() {
             return Ok(InvoiceLink {
                 blocked: true,
-                notice: Some(format!(
-                    "Differences between the quotation and order: {}. Credit the existing invoice, then invoice the sales order in Receivables.",
-                    differences.join(", "),
-                )),
-                ..InvoiceLink::default()
+                requested: document_id.is_none(),
+                document_id: if own { document_id } else { None },
+                notice,
             });
         }
     }
@@ -399,13 +427,20 @@ impl WriteHandler for Invoice {
             let user = s.user();
             let impersonator = s.impersonator().map(|operator| operator.user());
             let reason = HISTORY_NOTE.to_owned();
+            // Freeze the exact values sent to Finance before either draft can change.
+            let terms = json!({
+                "customer_kind": review["customer_kind"],
+                "customer_id": review["customer_id"],
+                "currency_code": review["currency_code"],
+                "total": review["total"],
+            });
             let tenant = s.tenant();
             tx.mutate(move |sql| {
                 Box::pin(async move {
                     let updated = sql
                         .query_opt(
-                            "UPDATE commerce_sales_documents SET invoice_draft=true, invoice_failure=NULL, revision=revision+1 WHERE tenant_id=$1 AND company_id=$2 AND id=$3 AND kind=$5 AND revision=$4 AND invoice_draft=false RETURNING id",
-                            &[&tenant, &company, &id, &revision, &kind],
+                            "UPDATE commerce_sales_documents SET invoice_draft=true, invoice_failure=NULL, invoice_terms=$6, revision=revision+1 WHERE tenant_id=$1 AND company_id=$2 AND id=$3 AND kind=$5 AND revision=$4 AND invoice_draft=false RETURNING id",
+                            &[&tenant, &company, &id, &revision, &kind, &terms],
                         )
                         .await?;
                     let Some(updated) = updated else {
@@ -435,7 +470,7 @@ impl WriteHandler for Invoice {
                                 kind: format!("commerce.sales.{kind}"),
                                 id: saved,
                                 old: json!({"invoice_draft": false}),
-                                new: json!({"invoice_draft": true, "invoice_document_id": null}),
+                                new: json!({"invoice_draft": true, "invoice_document_id": null, "invoice_terms": terms}),
                             },
                             Change {
                                 kind: "commerce.sales.history".into(),
@@ -473,7 +508,6 @@ impl WriteHandler for Invoice {
                             "company_id": company,
                             "id": id,
                             "kind": kind_for_event,
-                            "quotation_id": review["quotation_id"],
                             "customer_kind": review.get("customer_kind").cloned().unwrap_or(Value::Null),
                             "customer_id": review.get("customer_id").cloned().unwrap_or(Value::Null),
                             "currency_code": review.get("currency_code").cloned().unwrap_or(Value::Null),
@@ -601,7 +635,6 @@ async fn prepare(c: &dyn OperationClient, s: &Scope, v: &Value, lock: bool) -> R
         "kind": kind,
         "id": record.id,
         "code": record.code,
-        "quotation_id": record.facts["quotation_id"],
         "status": record.status,
         "revision": record.revision,
         "customer_kind": record.facts.get("customer_kind").cloned().unwrap_or(Value::Null),

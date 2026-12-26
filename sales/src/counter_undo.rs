@@ -21,6 +21,7 @@ use bilibi_database::{Change, MutationTransaction};
 use bilibi_events::NewEvent;
 use bilibi_module_registry::{Contribution, Provenance};
 use bilibi_tenancy::Scope;
+use rust_decimal::Decimal;
 use serde_json::{json, Value};
 
 pub(crate) const OPERATION_KEY: &str = "commerce.sales.counter_sale.undo";
@@ -28,10 +29,17 @@ pub(crate) const COUNTER_SALE_UNDONE: &str = "commerce/sales.counter_sale_undone
 const DEFAULT_REASON: &str = "Counter sale undone";
 
 pub(crate) fn refund_instruction(tenders: &Value) -> &'static str {
+    let Some(items) = tenders.as_array().filter(|items| !items.is_empty()) else {
+        return "Return recorded. Check how the customer paid before refunding.";
+    };
     let has = |method: &str| {
-        tenders
-            .as_array()
-            .is_some_and(|items| items.iter().any(|t| t["method"] == method))
+        items.iter().any(|t| {
+            t["method"] == method
+                && t["amount"]
+                    .as_str()
+                    .and_then(|a| a.parse::<Decimal>().ok())
+                    .is_some_and(|amount| amount > Decimal::ZERO)
+        })
     };
     match (has("card"), has("qr")) {
         (true, true) => "Return recorded. Refund the card payment at the terminal and the QR payment through the QR provider.",

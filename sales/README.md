@@ -175,7 +175,7 @@ Each takes one company (`?drop=company:<id>`, or a company dropped on the list) 
 
 Commerce declares these Base event types for downstream consumers. `order_confirmed`, `order_status_changed`, `return_received` and `invoice_requested` are at **version 2**, because their line prices can include tax (`price_includes_tax`); the others are at **version 1**:
 
-- `commerce/sales.invoice_requested`: a draft invoice was requested, carrying the optional source order’s `quotation_id`, `prices_include_tax`, `subtotal`, `tax_total`, `total` and lines with their own `price_includes_tax`, `subtotal`, `tax_total` and `total`.
+- `commerce/sales.invoice_requested`: a draft invoice was requested, carrying `prices_include_tax`, `subtotal`, `tax_total`, `total` and lines with their own `price_includes_tax`, `subtotal`, `tax_total` and `total`.
 - `commerce/sales.order_confirmed`: an order moved from draft to confirmed.
 - `commerce/sales.order_status_changed`: an order was confirmed or cancelled.
 - `commerce/sales.delivery_delivered`: a shipped delivery was marked delivered.
@@ -183,9 +183,11 @@ Commerce declares these Base event types for downstream consumers. `order_confir
 - `commerce/sales.counter_sale_posted`: a counter sale was confirmed and delivered in one step, carrying its order/delivery IDs, customer, totals, `prices_include_tax`, resolved `tenders`, `paid_total` and `change_due`.
 - `commerce/sales.counter_sale_undone` records a received sales return for a posted counter sale, including `return_id`, `return_number`, totals and `tenders`. A return requests reversal of Finance receipts. Refund card payments at the terminal and QR payments through the QR provider.
 
-A pending request on either document reserves the sale. A quotation and its sales order share a linked invoice only when the customer kind and stable ID, currency, and total match. If those terms differ, credit the existing invoice, then invoice the sales order in Receivables. After partial billing, use the remaining deliveries for further invoices.
+A pending request on either document reserves the sale. A quotation and its sales order share a linked invoice only when the customer kind and stable ID, currency, and total match the terms sent to Finance. If an order differs from the invoiced quotation, credit the original invoice, then invoice the order in Receivables. Earlier invoices without saved terms remain on their original document for review. After partial billing, use the remaining deliveries for further invoices.
 
-### Upgrade note for operation callers
+### Upgrade notes for agents
+
+These changes break two operation response contracts.
 
 - `commerce.sales.counter_sale.undo` callers must read `original_tenders` in place of `tenders_reversed` in previews and commits. Use those tenders to identify any card or QR payments that still require a refund after the return is recorded.
 - `commerce.sales.document.invoice` callers must replace checks for `invoice.status == "draft"`. Use `available` when a request can be made, `requested` while Finance is processing it, and `linked` when `invoice.document_id` and `invoice.path` are available. If Finance refused a request and it can be retried, `invoice.notice` describes the refusal.
