@@ -12,6 +12,29 @@ use bilibi_ui::{params, StatusKind};
 use serde_json::{json, Value};
 
 impl DocState {
+    fn order_quotation_number(&self) -> Option<&str> {
+        self.form
+            .get("quotation_number")
+            .map(String::as_str)
+            .filter(|number| self.kind == "order" && !number.is_empty())
+    }
+
+    fn has_create_line(&self, i: usize) -> bool {
+        self.form
+            .get(&format!("line_{i}_product"))
+            .is_some_and(|value| !value.is_empty())
+            || ["description", "quantity"].iter().any(|field| {
+                self.form
+                    .get(&format!("line_{i}_{field}"))
+                    .is_some_and(|value| !value.trim().is_empty())
+            })
+    }
+
+    pub(super) fn copies_quotation(&self) -> bool {
+        self.order_quotation_number().is_some()
+            && !(0..self.line_count).any(|i| self.has_create_line(i))
+    }
+
     pub(super) fn input(&self, s: &Scope) -> Value {
         let Some(company) = self.writing_company(s) else {
             return json!({});
@@ -71,21 +94,27 @@ impl DocState {
                 }
             }
         }
-        if self.kind == "order" {
-            if let Some(q) = self.form.get("quotation_number").filter(|s| !s.is_empty()) {
-                v["quotation_number"] = json!(q.parse::<i64>().unwrap_or(0));
-                v.as_object_mut().expect("object input").remove("price_on");
-            }
+        if let Some(q) = self.order_quotation_number() {
+            v["quotation_number"] = json!(q.parse::<i64>().unwrap_or(0));
+            v.as_object_mut().expect("object input").remove("price_on");
         }
         let lines = (0..self.line_count)
-            .filter_map(|i| {
+            .filter(|&i| self.has_create_line(i))
+            .map(|i| {
                 let mut line = json!({});
-                for k in ["description", "quantity", "unit", "unit_price", "tax_rate"] {
+                for k in ["description", "quantity", "unit", "unit_price"] {
                     line[k] = json!(self
                         .form
                         .get(&format!("line_{i}_{k}"))
                         .cloned()
                         .unwrap_or_default());
+                }
+                let rate = format!("line_{i}_tax_rate");
+                if self.kind != "order"
+                    || self.tax_codes.is_none()
+                    || self.order_tax_overrides.contains(&rate)
+                {
+                    line["tax_rate"] = json!(self.form.get(&rate).map_or("", String::as_str));
                 }
                 let tax_code = self
                     .form
@@ -103,14 +132,7 @@ impl DocState {
                         .and_then(|id| id.parse::<i64>().ok())
                         .unwrap_or(0));
                 }
-                if text(&line, "description").is_empty()
-                    && line["product_id"].is_null()
-                    && text(&line, "quantity").is_empty()
-                {
-                    None
-                } else {
-                    Some(line)
-                }
+                line
             })
             .collect::<Vec<_>>();
         if !lines.is_empty() || v["quotation_number"].is_null() {
@@ -126,7 +148,10 @@ impl DocState {
             .filter(|(k, _)| {
                 *k == "customer"
                     || *k == "contact"
-                    || (k.starts_with("line_") && k.ends_with("_product"))
+                    || (k.starts_with("line_")
+                        && (k.ends_with("_product")
+                            || (self.kind == "order"
+                                && (k.ends_with("_tax_code") || k.ends_with("_tax_rate")))))
                     || self
                         .custom_defs
                         .iter()
@@ -138,7 +163,26 @@ impl DocState {
             })
             .map(|(k, val)| (k.clone(), val.clone()))
             .collect();
-        self.form = posted(v);
+        let mut next = posted(v);
+        if self.kind == "order" {
+            for i in 0..self.line_count {
+                for field in ["tax_code", "tax_rate"] {
+                    let key = format!("line_{i}_{field}");
+                    let baseline = next.remove(&format!("{key}_baseline"));
+                    let Some(value) = next.get_mut(&key) else {
+                        continue;
+                    };
+                    if field == "tax_rate" && value.trim().is_empty() {
+                        self.order_tax_overrides.remove(&key);
+                    } else if baseline.as_deref() != Some(value.as_str()) {
+                        self.order_tax_overrides.insert(key);
+                    } else if !self.order_tax_overrides.contains(&key) {
+                        *value = self.form.get(&key).cloned().unwrap_or_default();
+                    }
+                }
+            }
+        }
+        self.form = next;
         for (k, val) in preserved {
             self.form.entry(k).or_insert(val);
         }
@@ -306,9 +350,13 @@ impl DocState {
                 if self.editing {
                     self.flash = None;
                 }
-                let prev_codes: Vec<Option<String>> = (0..self.line_count)
-                    .map(|i| self.form.get(&format!("line_{i}_tax_code")).cloned())
-                    .collect();
+                let prev_codes: Vec<Option<String>> = if self.kind == "quotation" {
+                    (0..self.line_count)
+                        .map(|i| self.form.get(&format!("line_{i}_tax_code")).cloned())
+                        .collect()
+                } else {
+                    Vec::new()
+                };
                 self.apply_posted_form(v);
                 if matches!(self.kind, "delivery" | "return") {
                     let wanted_co = self.writing_company(scope);
@@ -447,6 +495,9 @@ impl DocState {
                         self.line_count += 1;
                     }
                     return Ok(());
+                }
+                if self.kind == "order" && !self.copies_quotation() {
+                    self.load_order_tax(db, scope).await?;
                 }
                 let counter_sale = self.kind == "order" && text(v, "intent") == "post_counter_sale";
                 let key = match self.kind {

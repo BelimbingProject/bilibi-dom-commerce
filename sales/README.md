@@ -125,7 +125,7 @@ Request:
 | `currency_code` | string | ISO 4217 |
 | `valid_until` | string | `YYYY-MM-DD`, today or later where the company is |
 | `reference` | string, optional | The caller's own number for it, at most 200 characters |
-| `lines` | array, 1 to 100 | Each line as in the contract: `quantity`, `tax_code` and `tax_rate`, with a Core `product_id` or a typed `description` and `unit`; `unit_price` is optional for a product line |
+| `lines` | array, 1 to 100 | Each line has `quantity` and a Core `product_id` or a typed `description` and `unit`. See [line input rules](#writes) for tax and unit price. |
 
 Any other field is refused. Decimals are exact strings.
 
@@ -149,7 +149,7 @@ Use the Base Ports write port `commerce/sales.order_create` when a caller needs 
 | `customer_id` | integer | The customer's Core record ID |
 | `currency_code` | string | ISO 4217 currency for the order |
 | `delivery_date` | string | Date in `YYYY-MM-DD` format, stored as the order's shipping ETA |
-| `lines` | array, 1 to 100 | Each line needs `quantity`, `tax_code` and `tax_rate`. Supply a Core `product_id` or enter `description`, `unit` and `unit_price` directly. |
+| `lines` | array, 1 to 100 | Each line has `quantity` and a Core `product_id` or a typed `description`, `unit` and `unit_price`. See [line input rules](#writes) for tax. |
 
 Use strings for decimals. A product must be active and selectable. For a product line you can omit its description and unit to use the product's values, and omit its unit price to resolve the price for the chosen selling company, customer and currency on today's date where the company is. Every line is checked before the port writes the order.
 

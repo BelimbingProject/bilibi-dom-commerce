@@ -61,6 +61,23 @@ pub(crate) async fn list_product_rules(
         .collect())
 }
 
+pub(crate) async fn tax_defaults(
+    c: &dyn OperationClient,
+    tenant: i64,
+    company: i64,
+    products: &[i64],
+) -> bilibi_database::Result<std::collections::HashMap<i64, String>> {
+    if products.is_empty() {
+        return Ok(Default::default());
+    }
+    let rows = c.query(
+        "SELECT product_id, default_tax_code FROM commerce_sales_product_rules
+         WHERE tenant_id=$1 AND company_id=$2 AND product_id=ANY($3) AND default_tax_code IS NOT NULL",
+        &[&tenant, &company, &products],
+    ).await?;
+    Ok(rows.into_iter().map(|r| (r.get(0), r.get(1))).collect())
+}
+
 pub(crate) async fn get_product_rule(
     c: &dyn OperationClient,
     tenant: i64,

@@ -23,7 +23,7 @@ use bilibi_ui::{
 use rust_decimal::Decimal;
 use serde_json::{json, Value};
 use std::{
-    collections::{BTreeMap, HashMap},
+    collections::{BTreeMap, HashMap, HashSet},
     str::FromStr,
     sync::{Arc, LazyLock},
 };
@@ -97,6 +97,7 @@ pub(super) struct DocState {
     pub(super) payment_term_choices: Vec<Choice>,
     pub(super) incoterms: Vec<Incoterm>,
     pub(super) payment_terms: Vec<PaymentTerm>,
+    pub(super) order_tax_overrides: HashSet<String>,
     pub(super) tax_codes: Option<Vec<bilibi_ports::TaxCode>>,
     pub(super) custom_defs: Vec<Definition>,
     pub(super) create_custom_html: Vec<Html>,
@@ -232,6 +233,7 @@ impl DocState {
             payment_term_choices: Vec::new(),
             incoterms: Vec::new(),
             payment_terms: Vec::new(),
+            order_tax_overrides: Default::default(),
             tax_codes: None,
             custom_defs: Vec::new(),
             create_custom_html: Vec::new(),
@@ -445,7 +447,9 @@ impl DocState {
                     .iter()
                     .map(|t| Choice::new(&t.description, &t.code).detail(&t.code))
                     .collect();
-                self.tax_codes = self.sales.tax_codes(db, s, co).await?;
+                if !(self.editing && self.kind == "order") {
+                    self.tax_codes = self.sales.tax_codes(db, s, co).await?;
+                }
             } else {
                 self.tax_codes = None;
             }
@@ -663,6 +667,9 @@ impl DocState {
         self.contact_detail_load(db, s).await?;
         self.name_actors(db, s).await?;
         self.load_counter(db, s).await?;
+        if self.editing && self.kind == "order" {
+            self.load_order_tax(db, s).await?;
+        }
         self.load_delivery_lot_choices(db, s).await?;
         self.source_line_controls = self.render_create_delivery_lines(s)?;
         self.create_custom_html = if self.editing && !self.custom_defs.is_empty() {
@@ -715,6 +722,7 @@ impl DocState {
     pub(super) fn open_new(&mut self) {
         self.editing = true;
         self.form.clear();
+        self.order_tax_overrides.clear();
         self.form.insert("price_on".into(), self.today.clone());
         self.errors.clear();
         self.line_count = 1;

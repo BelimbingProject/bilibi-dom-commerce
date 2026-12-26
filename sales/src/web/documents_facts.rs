@@ -57,6 +57,15 @@ pub(super) fn form_field(state: &DocState, key: &str, label: &str) -> Field {
         .errors(state.errors.get(key).cloned().unwrap_or_default())
 }
 
+pub(super) fn displayed_tax_code<'a>(state: &'a DocState, key: &str) -> &'a str {
+    let code = state.form.get(key).map_or("", String::as_str);
+    if code.is_empty() && state.tax_codes.is_some() {
+        "NONE"
+    } else {
+        code
+    }
+}
+
 fn company_field(state: &DocState) -> Field {
     form_field(state, "company_id", "Company")
         .kind(InputKind::Select)
@@ -152,14 +161,10 @@ pub(super) fn line_fields(state: &DocState) -> Vec<Vec<Field>> {
                 let mut field = form_field(state, &format!("line_{i}_{k}"), l);
                 if k == "tax_code" {
                     if let Some(codes) = &state.tax_codes {
-                        let current = state
-                            .form
-                            .get(&format!("line_{i}_tax_code"))
-                            .map(String::as_str)
-                            .unwrap_or("");
+                        let current = displayed_tax_code(state, &format!("line_{i}_tax_code"));
                         field = field
                             .kind(InputKind::Select)
-                            .value(if current.is_empty() { "NONE" } else { current })
+                            .value(current)
                             .options(tax_code_choices(codes, current));
                     }
                 } else if k == "tax_rate" && state.tax_codes.is_some() {
