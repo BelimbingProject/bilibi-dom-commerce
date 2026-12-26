@@ -172,12 +172,12 @@ impl DocState {
                     let Some(value) = next.get_mut(&key) else {
                         continue;
                     };
-                    if baseline.as_deref() == Some(value.as_str()) {
-                        *value = self.form.get(&key).cloned().unwrap_or_default();
-                    } else if field == "tax_rate" && value.trim().is_empty() {
+                    if field == "tax_rate" && value.trim().is_empty() {
                         self.order_tax_overrides.remove(&key);
-                    } else {
+                    } else if baseline.as_deref() != Some(value.as_str()) {
                         self.order_tax_overrides.insert(key);
+                    } else if !self.order_tax_overrides.contains(&key) {
+                        *value = self.form.get(&key).cloned().unwrap_or_default();
                     }
                 }
             }
