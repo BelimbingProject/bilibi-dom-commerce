@@ -68,6 +68,7 @@ inventory::submit! {
             ("commerce-sales-009-external-source", include_str!("../migrations/009-external-source.sql")),
             ("commerce-sales-010-retail-counter", include_str!("../migrations/010-retail-counter.sql")),
             ("commerce-sales-011-draft-delivery-lots", include_str!("../migrations/011-draft-delivery-lots.sql")),
+            ("commerce-sales-012-invoice-terms", include_str!("../migrations/012-invoice-terms.sql")),
         ],
         services: &[
             Service {

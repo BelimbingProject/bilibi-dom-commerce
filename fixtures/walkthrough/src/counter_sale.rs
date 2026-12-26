@@ -292,8 +292,18 @@ pub(crate) async fn run(
     let return_id = undone["return"]["id"].as_i64().unwrap_or_default();
     let return_number = undone["return"]["number"].as_str().unwrap_or_default();
     let return_facts = &undone["return"]["record"]["facts"];
+    let original_tenders = &undone["original_tenders"];
+    check(
+        original_tenders.as_array().is_some_and(|items| items.len() == 1)
+            && original_tenders[0]["method"] == "cash"
+            && original_tenders[0]["amount"] == "48.50"
+            && original_tenders[0]["tendered_amount"] == "50.00"
+            && original_tenders[0]["change_amount"] == "1.50",
+        "Undo reports the original MYR 50.00 cash tender with MYR 48.50 applied and MYR 1.50 change",
+    )?;
     check(
         undone["undone"] == true
+            && undone.get("tenders_reversed").is_none()
             && return_id > 0
             && !return_number.is_empty()
             && undone["return"]["record"]["status"] == "received"

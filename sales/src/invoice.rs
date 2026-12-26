@@ -23,6 +23,7 @@ use bilibi_settings::{
     Definition, Editor, ScopeKind, Setting, Target, ValueType, DEFINITIONS as SETTINGS,
 };
 use bilibi_tenancy::Scope;
+use rust_decimal::Decimal;
 use serde_json::{json, Value};
 
 pub(crate) const SETTING: &str = "commerce.sales.invoice_from_document";
@@ -143,6 +144,25 @@ fn source_kind(raw: &str) -> Option<&'static str> {
     }
 }
 
+// Both pages can be watching the same outstanding request.
+async fn notify_sale(
+    tx: &tokio_postgres::Transaction<'_>,
+    tenant: i64,
+    company: i64,
+    source: i64,
+) -> bilibi_database::Result<()> {
+    tx.query(
+        "SELECT pg_notify($4, concat_ws(':',i.tenant_id,i.company_id,i.id))
+         FROM commerce_sales_documents d JOIN commerce_sales_documents i
+           ON i.tenant_id=d.tenant_id AND i.company_id=d.company_id
+           AND (i.id=d.id OR i.id=d.quotation_id OR i.quotation_id=d.id)
+         WHERE d.tenant_id=$1 AND d.company_id=$2 AND d.id=$3",
+        &[&tenant, &company, &source, &NOTIFY_CHANNEL],
+    )
+    .await?;
+    Ok(())
+}
+
 async fn link_draft(
     tx: &tokio_postgres::Transaction<'_>,
     tenant: i64,
@@ -176,9 +196,7 @@ async fn link_draft(
     let id: i64 = row
         .try_get(0)
         .map_err(|_| bilibi_database::Error::Internal)?;
-    let notice = format!("{tenant}:{company}:{source}");
-    tx.execute("SELECT pg_notify($1, $2)", &[&NOTIFY_CHANNEL, &notice])
-        .await?;
+    notify_sale(tx, tenant, company, source).await?;
     Ok(vec![Change {
         kind: format!("commerce.sales.{kind}"),
         id,
@@ -222,7 +240,7 @@ async fn note_failure(
     }
     let updated = tx
         .query_opt(
-            "UPDATE commerce_sales_documents SET invoice_draft=false, invoice_failure=$4 WHERE tenant_id=$1 AND company_id=$2 AND id=$3 AND kind=$5 AND invoice_document_id IS NULL RETURNING id",
+            "UPDATE commerce_sales_documents SET invoice_draft=false, invoice_terms=NULL, invoice_failure=$4 WHERE tenant_id=$1 AND company_id=$2 AND id=$3 AND kind=$5 AND invoice_document_id IS NULL RETURNING id",
             &[&tenant, &company, &source, &reason, &kind],
         )
         .await?;
@@ -232,9 +250,7 @@ async fn note_failure(
     let id: i64 = row
         .try_get(0)
         .map_err(|_| bilibi_database::Error::Internal)?;
-    let notice = format!("{tenant}:{company}:{source}");
-    tx.execute("SELECT pg_notify($1, $2)", &[&NOTIFY_CHANNEL, &notice])
-        .await?;
+    notify_sale(tx, tenant, company, source).await?;
     Ok(vec![Change {
         kind: format!("commerce.sales.{kind}"),
         id,
@@ -244,7 +260,7 @@ async fn note_failure(
 }
 
 /// Human-readable message for a stored Finance refusal code. The raw code is never rendered.
-pub(crate) fn failure_message(reason: &str) -> &'static str {
+fn failure_message(reason: &str) -> &'static str {
     match reason {
         "actor_refused" => {
             "The Finance invoice worker is not allowed to create invoices for this company. Ask your administrator to check its permissions, then try again."
@@ -258,31 +274,89 @@ pub(crate) fn failure_message(reason: &str) -> &'static str {
     }
 }
 
+#[derive(Default)]
+pub(crate) struct InvoiceLink {
+    pub requested: bool,
+    pub document_id: Option<i64>,
+    pub notice: Option<String>,
+    pub blocked: bool,
+}
+
 pub(crate) async fn link(
     c: &dyn OperationClient,
     tenant: i64,
     company: i64,
     id: i64,
-) -> Result<(bool, Option<i64>, String)> {
+) -> Result<InvoiceLink> {
+    // The commit holds the company write lock. A pending request on either
+    // side of a conversion reserves the sale even before Finance replies.
     let row = c
         .query_opt(
-            "SELECT invoice_draft, invoice_document_id, invoice_failure FROM commerce_sales_documents WHERE tenant_id=$1 AND company_id=$2 AND id=$3",
-            &[&tenant, &company, &id],
+            "SELECT i.invoice_draft, i.invoice_document_id, i.invoice_failure, \
+                    i.invoice_terms, d.facts, i.id=d.id, i.kind \
+             FROM commerce_sales_documents d \
+             JOIN commerce_sales_documents i ON i.tenant_id=d.tenant_id AND i.company_id=d.company_id \
+               AND (i.id=d.id OR i.id=d.quotation_id OR i.quotation_id=d.id) \
+             WHERE d.tenant_id=$1 AND d.company_id=$2 AND d.id=$3 \
+             ORDER BY (i.invoice_document_id IS NOT NULL) DESC, i.invoice_draft DESC, \
+                      (i.invoice_failure IS NOT NULL) DESC, \
+                      CASE WHEN i.invoice_failure IS NOT NULL THEN \
+                          (SELECT max(h.id) FROM commerce_sales_history h \
+                           WHERE h.tenant_id=i.tenant_id AND h.company_id=i.company_id \
+                             AND h.document_id=i.id AND h.reason=$4) \
+                      END DESC NULLS LAST, (i.id=d.id) DESC LIMIT 1",
+            &[&tenant, &company, &id, &HISTORY_NOTE],
         )
         .await?;
     let Some(row) = row else {
-        return Ok((false, None, String::new()));
+        return Ok(InvoiceLink::default());
     };
-    let failure: Option<String> = row
-        .try_get(2)
-        .map_err(|_| bilibi_database::Error::Internal)?;
-    Ok((
-        row.try_get(0)
-            .map_err(|_| bilibi_database::Error::Internal)?,
-        row.try_get(1)
-            .map_err(|_| bilibi_database::Error::Internal)?,
-        failure.unwrap_or_default(),
-    ))
+    let requested: bool = row.try_get(0).map_err(bilibi_database::Error::from)?;
+    let document_id: Option<i64> = row.try_get(1).map_err(bilibi_database::Error::from)?;
+    if requested || document_id.is_some() {
+        let terms: Option<Value> = row.try_get(3).map_err(bilibi_database::Error::from)?;
+        let facts: Value = row.try_get(4).map_err(bilibi_database::Error::from)?;
+        let own: bool = row.try_get(5).map_err(bilibi_database::Error::from)?;
+        let source: &str = row.try_get(6).map_err(bilibi_database::Error::from)?;
+        let notice = match terms.filter(|terms| terms["lines"].is_array()) {
+            None if !own => Some(format!(
+                "Check the original invoice on the {source} before billing this sale."
+            )),
+            None => None,
+            Some(terms) => {
+                let differences = differing_terms(terms, finance_terms(&facts));
+                (!differences.is_empty()).then(|| {
+                    let next = if document_id.is_none() {
+                        "Wait for the invoice request to finish."
+                    } else if source == "order" && !own {
+                        "Open the sales order to review its invoice."
+                    } else if source == "quotation" && own {
+                        "Review the original invoice in Receivables."
+                    } else {
+                        "Credit the original invoice, then invoice the sales order in Receivables."
+                    };
+                    format!("Invoice mismatch: {}. {next}", differences.join(", "))
+                })
+            }
+        };
+        if notice.is_some() {
+            return Ok(InvoiceLink {
+                blocked: true,
+                requested: document_id.is_none(),
+                document_id: if own { document_id } else { None },
+                notice,
+            });
+        }
+    }
+    let failure: Option<String> = row.try_get(2).map_err(bilibi_database::Error::from)?;
+    Ok(InvoiceLink {
+        requested: requested || document_id.is_some(),
+        document_id,
+        notice: failure
+            .filter(|_| !requested && document_id.is_none())
+            .map(|reason| failure_message(&reason).to_owned()),
+        blocked: false,
+    })
 }
 
 /// Maps a stored Commerce line to the Finance `commerce/sales.invoice_requested`
@@ -310,6 +384,77 @@ fn event_line(line: &Value) -> Value {
         "tax_total": line.get("tax_total").cloned().unwrap_or(Value::Null),
         "total": line.get("total").cloned().unwrap_or(Value::Null),
     })
+}
+
+fn finance_terms(document: &Value) -> Value {
+    let lines: Vec<Value> = document["lines"]
+        .as_array()
+        .into_iter()
+        .flatten()
+        .map(event_line)
+        .collect();
+    json!({
+        "customer_kind": document["customer_kind"],
+        "customer_id": document["customer_id"],
+        "currency_code": document["currency_code"],
+        "prices_include_tax": document["prices_include_tax"].as_bool().unwrap_or(false),
+        "subtotal": document["subtotal"],
+        "tax_total": document["tax_total"],
+        "total": document["total"],
+        "lines": lines,
+    })
+}
+
+fn normalize_amounts(value: &mut Value, fields: &[&str]) {
+    for field in fields {
+        let amount = &mut value[*field];
+        let decimal = match amount {
+            Value::String(text) => Decimal::from_str_exact(text.trim()),
+            Value::Number(number) => Decimal::from_str_exact(&number.to_string()),
+            _ => continue,
+        };
+        if let Ok(decimal) = decimal {
+            *amount = json!(decimal.normalize().to_string());
+        }
+    }
+}
+
+fn differing_terms(mut frozen: Value, mut current: Value) -> Vec<&'static str> {
+    for terms in [&mut frozen, &mut current] {
+        normalize_amounts(terms, &["subtotal", "tax_total", "total"]);
+        if let Some(lines) = terms["lines"].as_array_mut() {
+            for line in lines {
+                normalize_amounts(
+                    line,
+                    &[
+                        "quantity",
+                        "unit_price",
+                        "tax_rate",
+                        "subtotal",
+                        "tax_total",
+                        "total",
+                    ],
+                );
+                line["tax_code"] = json!(tax::code_key(line["tax_code"].as_str()));
+            }
+        }
+    }
+    [
+        ("customer", &["customer_kind", "customer_id"][..]),
+        ("currency", &["currency_code"]),
+        ("subtotal", &["subtotal"]),
+        ("tax", &["prices_include_tax", "tax_total"]),
+        ("total", &["total"]),
+        ("lines", &["lines"]),
+    ]
+    .into_iter()
+    .filter_map(|(label, fields)| {
+        fields
+            .iter()
+            .any(|field| frozen[*field] != current[*field])
+            .then_some(label)
+    })
+    .collect()
 }
 
 struct Invoice;
@@ -340,18 +485,25 @@ impl WriteHandler for Invoice {
             let id = integer(v, "id")?;
             let revision = integer(v, "revision")?;
             let kind = review["kind"].as_str().unwrap_or("order").to_owned();
-            let kind_for_event = kind.clone();
+            let subject = format!("{kind}:{id}");
+            let event_key = format!("invoice:{kind}:{id}:{revision}");
             let status = review["status"].as_str().unwrap_or("draft").to_owned();
             let user = s.user();
             let impersonator = s.impersonator().map(|operator| operator.user());
             let reason = HISTORY_NOTE.to_owned();
+            // Freeze the exact values sent to Finance before either draft can change.
+            let terms = finance_terms(&review);
+            let mut payload = terms.clone();
+            payload["company_id"] = json!(company);
+            payload["id"] = json!(id);
+            payload["kind"] = json!(kind);
             let tenant = s.tenant();
             tx.mutate(move |sql| {
                 Box::pin(async move {
                     let updated = sql
                         .query_opt(
-                            "UPDATE commerce_sales_documents SET invoice_draft=true, invoice_failure=NULL, revision=revision+1 WHERE tenant_id=$1 AND company_id=$2 AND id=$3 AND kind=$5 AND revision=$4 AND invoice_draft=false RETURNING id",
-                            &[&tenant, &company, &id, &revision, &kind],
+                            "UPDATE commerce_sales_documents SET invoice_draft=true, invoice_failure=NULL, invoice_terms=$6, revision=revision+1 WHERE tenant_id=$1 AND company_id=$2 AND id=$3 AND kind=$5 AND revision=$4 AND invoice_draft=false RETURNING id",
+                            &[&tenant, &company, &id, &revision, &kind, &terms],
                         )
                         .await?;
                     let Some(updated) = updated else {
@@ -381,7 +533,7 @@ impl WriteHandler for Invoice {
                                 kind: format!("commerce.sales.{kind}"),
                                 id: saved,
                                 old: json!({"invoice_draft": false}),
-                                new: json!({"invoice_draft": true, "invoice_document_id": null}),
+                                new: json!({"invoice_draft": true, "invoice_document_id": null, "invoice_terms": terms}),
                             },
                             Change {
                                 kind: "commerce.sales.history".into(),
@@ -401,12 +553,6 @@ impl WriteHandler for Invoice {
                 })
             })
             .await?;
-            let subject = format!("{kind_for_event}:{id}");
-            let event_key = format!("invoice:{kind_for_event}:{id}:{revision}");
-            let lines: Vec<Value> = review["lines"]
-                .as_array()
-                .map(|rows| rows.iter().map(event_line).collect())
-                .unwrap_or_default();
             services()?
                 .events
                 .record(
@@ -415,25 +561,14 @@ impl WriteHandler for Invoice {
                         name: INVOICE_REQUESTED,
                         subject: &subject,
                         key: &event_key,
-                        payload: json!({
-                            "company_id": company,
-                            "id": id,
-                            "kind": kind_for_event,
-                            "customer_kind": review.get("customer_kind").cloned().unwrap_or(Value::Null),
-                            "customer_id": review.get("customer_id").cloned().unwrap_or(Value::Null),
-                            "currency_code": review.get("currency_code").cloned().unwrap_or(Value::Null),
-                            "prices_include_tax": review.get("prices_include_tax").and_then(Value::as_bool).unwrap_or(false),
-                            "subtotal": review.get("subtotal").cloned().unwrap_or(Value::Null),
-                            "tax_total": review.get("tax_total").cloned().unwrap_or(Value::Null),
-                            "total": review.get("total").cloned().unwrap_or(Value::Null),
-                            "lines": lines,
-                        }),
+                        payload,
                     },
                 )
                 .await?;
             let mut saved = review;
             saved["invoice"]["requested"] = json!(true);
-            saved["invoice"]["status"] = json!("draft");
+            saved["invoice"]["status"] = json!("requested");
+            saved["invoice"]["notice"] = Value::Null;
             Ok(saved.into())
         })
     }
@@ -513,7 +648,15 @@ async fn prepare(c: &dyn OperationClient, s: &Scope, v: &Value, lock: bool) -> R
             "Choose a valid customer before creating a draft invoice.",
         ));
     }
-    let (requested, document_id, _) = link(c, s.tenant(), company, id).await?;
+    let InvoiceLink {
+        requested,
+        document_id,
+        notice,
+        blocked,
+    } = link(c, s.tenant(), company, id).await?;
+    if let Some(message) = notice.as_deref().filter(|_| blocked) {
+        return Err(bilibi_agent_api::invalid("id", message));
+    }
     let copied: Vec<Value> = lines
         .iter()
         .map(|line| {
@@ -550,12 +693,66 @@ async fn prepare(c: &dyn OperationClient, s: &Scope, v: &Value, lock: bool) -> R
         "lines": copied,
         "source": {"kind": kind, "id": record.id, "code": record.code},
         "invoice": {
-            "status": "draft",
+            "status": if document_id.is_some() {"linked"} else if requested {"requested"} else {"available"},
             "requested": requested,
             "document_id": document_id,
             "path": path,
+            "notice": notice,
         }
     }))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn invoice_terms_distinguish_tax_and_billed_lines_at_the_same_gross_total() {
+        let order = json!({
+            "customer_kind": "company", "customer_id": 42, "currency_code": "MYR",
+            "prices_include_tax": true, "subtotal": "100.00", "tax_total": "10.00", "total": "110.00",
+            "lines": [{
+                "description": "Part", "quantity": "1", "unit_price": "110.00",
+                "price_includes_tax": true, "tax_code": "SST10", "tax_rate": "10.00",
+                "subtotal": "100.00", "tax_total": "10.00", "total": "110.00",
+            }],
+        });
+        let mut quotation = order.clone();
+        quotation["total"] = json!("110");
+        quotation["lines"][0]["quantity"] = json!("1.00");
+        quotation["lines"][0]["tax_code"] = json!(" sst10 ");
+        quotation["lines"][0]["tax_rate"] = json!("10");
+        let order_terms = finance_terms(&order);
+        assert!(differing_terms(order_terms.clone(), finance_terms(&quotation)).is_empty());
+
+        quotation["lines"][0]["description"] = json!("Other part");
+        assert_eq!(
+            differing_terms(order_terms.clone(), finance_terms(&quotation)),
+            vec!["lines"]
+        );
+        quotation["lines"][0]["description"] = json!("Part");
+        quotation["lines"][0]["tax_code"] = json!("OTHER10");
+        assert_eq!(
+            differing_terms(order_terms.clone(), finance_terms(&quotation)),
+            vec!["lines"]
+        );
+
+        quotation["subtotal"] = json!("110.00");
+        quotation["tax_total"] = json!("0.00");
+        quotation["lines"][0]["tax_code"] = json!("NONE");
+        quotation["lines"][0]["tax_rate"] = json!("0");
+        quotation["lines"][0]["subtotal"] = json!("110.00");
+        quotation["lines"][0]["tax_total"] = json!("0");
+        let quotation_terms = finance_terms(&quotation);
+        assert_eq!(
+            differing_terms(quotation_terms.clone(), order_terms.clone()),
+            vec!["subtotal", "tax", "lines"]
+        );
+        assert_eq!(
+            differing_terms(order_terms, quotation_terms),
+            vec!["subtotal", "tax", "lines"]
+        );
+    }
 }
 
 inventory::submit! {

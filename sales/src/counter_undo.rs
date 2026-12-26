@@ -21,11 +21,33 @@ use bilibi_database::{Change, MutationTransaction};
 use bilibi_events::NewEvent;
 use bilibi_module_registry::{Contribution, Provenance};
 use bilibi_tenancy::Scope;
+use rust_decimal::Decimal;
 use serde_json::{json, Value};
 
 pub(crate) const OPERATION_KEY: &str = "commerce.sales.counter_sale.undo";
 pub(crate) const COUNTER_SALE_UNDONE: &str = "commerce/sales.counter_sale_undone";
 const DEFAULT_REASON: &str = "Counter sale undone";
+
+pub(crate) fn refund_instruction(tenders: &Value) -> &'static str {
+    let Some(items) = tenders.as_array().filter(|items| !items.is_empty()) else {
+        return "Return recorded. Check how the customer paid before refunding.";
+    };
+    let has = |method: &str| {
+        items.iter().any(|t| {
+            t["method"] == method
+                && t["amount"]
+                    .as_str()
+                    .and_then(|a| a.parse::<Decimal>().ok())
+                    .is_some_and(|amount| amount > Decimal::ZERO)
+        })
+    };
+    match (has("card"), has("qr")) {
+        (true, true) => "Return recorded. Refund the card payment at the terminal and the QR payment through the QR provider.",
+        (true, false) => "Return recorded. Refund the card payment at the terminal.",
+        (false, true) => "Return recorded. Refund the QR payment through the QR provider.",
+        _ => "Return recorded. No card or QR refund is required.",
+    }
+}
 
 fn input_schema() -> Value {
     json!({
@@ -55,12 +77,12 @@ fn input_schema() -> Value {
 fn output_schema() -> Value {
     json!({
         "type": "object",
-        "required": ["id", "number", "undone", "return", "tenders_reversed"],
+        "required": ["id", "number", "undone", "return", "original_tenders"],
         "properties": {
             "id": { "type": "integer" },
             "number": { "type": "string" },
             "undone": { "type": "boolean" },
-            "tenders_reversed": { "type": "array" },
+            "original_tenders": { "type": "array", "description": "Payments on the original sale. Commit records the return. Refund any card payment at the terminal and any QR payment through the QR provider." },
             "return": {
                 "type": "object",
                 "required": ["id", "number", "record"],
@@ -166,7 +188,7 @@ impl WriteHandler for CounterUndo {
                 "tax_total": order.facts["tax_total"],
                 "total": order.facts["total"],
                 "currency_code": order.facts["currency_code"],
-                "tenders_reversed": order.facts.get("tenders").cloned().unwrap_or_else(|| json!([])),
+                "original_tenders": order.facts.get("tenders").cloned().unwrap_or_else(|| json!([])),
             })
             .into())
         })
@@ -345,7 +367,7 @@ impl WriteHandler for CounterUndo {
                 "id": order_id,
                 "number": order.code,
                 "undone": true,
-                "tenders_reversed": tenders,
+                "original_tenders": tenders,
                 "return": {
                     "id": return_id,
                     "number": return_number,

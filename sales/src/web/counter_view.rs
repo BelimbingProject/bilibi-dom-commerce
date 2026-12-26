@@ -398,7 +398,7 @@ pub(super) fn order_detail_facts(record: &Record, framed: bool) -> Result<Vec<Fa
             if change > Decimal::ZERO {
                 let curr = text(&record.facts, "currency_code");
                 out.push(Fact {
-                    title: "Cash received",
+                    title: "Received before change",
                     id: "tendered_total",
                     value: Html::text(&format!(
                         "{} {curr}",

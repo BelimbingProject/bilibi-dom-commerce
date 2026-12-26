@@ -667,6 +667,7 @@ pub(super) fn render_invoice_header_action(state: &DocState, record: &Record) ->
     }
     if state.manage
         && state.invoice_allowed
+        && !state.invoice_blocked
         && !state.invoice_draft
         && record.undone_return_id.is_none()
         && matches!(state.kind, "quotation" | "order")

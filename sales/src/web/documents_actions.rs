@@ -515,11 +515,15 @@ impl DocState {
                         "id": record.id,
                     });
                     match self.contracts.submit(db, &call, input).await {
-                        Ok(_) => {
+                        Ok(out) => {
+                            let payload = out.get("result").unwrap_or(&out);
                             self.just_posted_counter = false;
                             self.flash = Some((
                                 StatusKind::Success,
-                                format!("Sale #{} undone.", record.code),
+                                crate::counter_undo::refund_instruction(
+                                    &payload["original_tenders"],
+                                )
+                                .into(),
                             ));
                         }
                         Err(e) => {

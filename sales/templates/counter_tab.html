@@ -7,7 +7,7 @@
 <div class="flex flex-wrap items-center justify-between gap-2">
 <div class="flex flex-wrap items-center gap-2">
 {% if last.undone %}
-{% call ui::badge(kind=bilibi_ui::BadgeKind::Warning) %}Undone{% endcall %}
+{% call ui::badge(kind=bilibi_ui::BadgeKind::Warning) %}Sale undone{% endcall %}
 <span class="text-sm font-medium text-ink">Sale #{{ last.order_number }} undone by return #{{ last.return_number }}</span>
 {% else %}
 {% call ui::badge(kind=bilibi_ui::BadgeKind::Success) %}Paid{% endcall %}
