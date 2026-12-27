@@ -15,10 +15,6 @@ use std::{
     str::FromStr,
 };
 
-pub(crate) fn is_counter_order(order: &Record) -> bool {
-    order.facts["counter_sale"] == Value::Bool(true)
-}
-
 pub(crate) async fn quantities(
     c: &dyn OperationClient,
     s: &Scope,
@@ -377,7 +373,7 @@ async fn authorized_order(c: &dyn OperationClient, s: &Scope, co: i64, id: i64) 
     let order = store::get(c, s.tenant(), co, "order", id)
         .await?
         .ok_or(Error::NotFound)?;
-    if is_counter_order(&order) {
+    if order.is_counter_order() {
         crate::authorize(c, s, co, CONFIRM).await?;
     }
     if order.status != "confirmed" {

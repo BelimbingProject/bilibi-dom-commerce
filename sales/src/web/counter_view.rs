@@ -370,7 +370,7 @@ pub(super) fn is_undo_eligible(state: &DocState, record: &Record) -> bool {
         || record.status != "confirmed"
         || record.undone_return_id.is_some()
         || crate::external::is_marked(record)
-        || record.facts.get("counter_sale") != Some(&serde_json::Value::Bool(true))
+        || !record.is_counter_order()
     {
         return false;
     }
@@ -403,7 +403,7 @@ pub(super) fn order_detail_facts(record: &Record, framed: bool) -> Result<Vec<Fa
     if record.kind != "order" {
         return Ok(out);
     }
-    if record.facts.get("counter_sale") == Some(&serde_json::Value::Bool(true)) {
+    if record.is_counter_order() {
         if record.facts.get("prices_include_tax") == Some(&serde_json::Value::Bool(true)) {
             out.push(Fact {
                 title: "Pricing",

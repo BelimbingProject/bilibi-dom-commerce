@@ -78,6 +78,10 @@ pub struct Record {
     pub undone_return_number: Option<String>,
 }
 impl Record {
+    pub(crate) fn is_counter_order(&self) -> bool {
+        self.facts.get("counter_sale") == Some(&Value::Bool(true))
+    }
+
     pub fn snapshot(&self) -> Value {
         let mut v = serde_json::json!({
             "id": self.id,

@@ -110,7 +110,7 @@ async fn validate_target(
     if crate::external::is_marked(&order) {
         return Err(crate::external::master("id"));
     }
-    if order.facts.get("counter_sale") != Some(&Value::Bool(true)) {
+    if !order.is_counter_order() {
         return Err(bilibi_agent_api::invalid(
             "id",
             "Only counter sales can be undone in one step. Create a sales return for other orders.",

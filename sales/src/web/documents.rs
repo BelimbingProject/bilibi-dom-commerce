@@ -477,7 +477,7 @@ impl DocState {
                 let order = crate::store::get(&**c, s.tenant(), company, "order", order_id)
                     .await?
                     .ok_or(Error::NotFound)?;
-                self.return_stock_allowed = !crate::returns::is_counter_order(&order);
+                self.return_stock_allowed = !order.is_counter_order();
             }
             self.places = self
                 .currencies
@@ -678,7 +678,7 @@ impl DocState {
         if let Some(order) = self
             .source
             .as_ref()
-            .filter(|order| self.kind == "return" && crate::returns::is_counter_order(order))
+            .filter(|order| self.kind == "return" && order.is_counter_order())
         {
             let c = db.get().await?;
             self.return_stock_allowed = crate::companies::holds(&**c, s, order.company_id, MANAGE)
