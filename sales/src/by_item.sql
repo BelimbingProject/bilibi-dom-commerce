@@ -32,4 +32,4 @@ SELECT product_id, (array_agg(label ORDER BY last_id DESC))[1] AS description,
        sum(quantity)::text AS quantity, sum(sales)::text AS sales,
        jsonb_object_agg(period::text,jsonb_build_object('quantity',quantity::text,'sales',sales::text)) AS periods
 FROM periods GROUP BY product_id,typed,unit,currency
-ORDER BY description,product_id,unit,currency LIMIT 51 OFFSET $6
+ORDER BY product_id NULLS LAST,typed,unit,currency LIMIT 51 OFFSET $6

@@ -4,7 +4,7 @@ The `commerce/sales` module owns quotations, sales orders, delivery orders, sale
 
 ## Sales by item
 
-Open **Sales orders → Sales by item** to compare net sales or quantities for the last seven days. Choose **Monthly** for a calendar year. The company comes from the Orders filter or the current desk. Each row keeps one product, unit and currency together. Lines without a product use their description.
+Open **Sales orders → Sales by item** to compare net sales or quantities for the last seven days. Choose **Monthly** for a calendar year. The company comes from the Orders filter or the current desk. Each row keeps one product, unit and currency together. Lines without a product use their description. Items keep a fixed order, products first, so paging never repeats or skips one.
 
 Sales count confirmed orders on the local confirmation date, including counter sales. Received returns reduce sales on the local receipt date. Figures use stored line subtotals before tax and exclude cancelled orders. They measure orders, not invoices or cash collected.
 
