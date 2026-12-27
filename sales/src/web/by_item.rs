@@ -85,7 +85,7 @@ pub(super) async fn view(state: &DocState, client: &dyn ReadClient, scope: &Scop
         render(&Tabs {
             id: "item-measure",
             label: "Measure",
-            class: "basis-36 shrink-0",
+            class: "basis-32 min-w-40",
             tabs: vec![
                 Tab::patch(&address(end, monthly, false, page), "Net sales", !quantity),
                 Tab::patch(&address(end, monthly, true, page), "Quantity", quantity),
@@ -94,7 +94,7 @@ pub(super) async fn view(state: &DocState, client: &dyn ReadClient, scope: &Scop
         render(&Tabs {
             id: "item-period",
             label: "Period",
-            class: "basis-28 shrink-0",
+            class: "basis-32 shrink-0",
             tabs: vec![
                 Tab::patch(&address(end, false, quantity, 1), "Daily", !monthly),
                 Tab::patch(&address(end, true, quantity, 1), "Monthly", monthly),
