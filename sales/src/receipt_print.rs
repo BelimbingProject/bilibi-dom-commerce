@@ -131,7 +131,7 @@ impl ReceiptPrint {
             .sales
             .get(db, scope, company.get(), "order", id)
             .await?;
-        if record.facts.get("counter_sale") != Some(&serde_json::Value::Bool(true)) {
+        if !record.is_counter_order() {
             return Err(Error::NotFound);
         }
         let (inline, template_version, data_version) =

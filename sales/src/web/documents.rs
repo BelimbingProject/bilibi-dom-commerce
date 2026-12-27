@@ -77,6 +77,19 @@ pub(super) struct DocPanel {
     pub(super) spec: PanelSpec,
 }
 
+async fn can_sell_for(
+    client: &(impl tokio_postgres::GenericClient + Sync),
+    scope: &Scope,
+    company: i64,
+) -> bool {
+    crate::companies::holds(client, scope, company, MANAGE)
+        .await
+        .is_ok()
+        && crate::companies::holds(client, scope, company, CONFIRM)
+            .await
+            .is_ok()
+}
+
 fn just_posted(q: &HashMap<String, String>) -> bool {
     q.get("just_posted").map(String::as_str) == Some("1")
 }
@@ -133,6 +146,8 @@ pub(super) struct DocState {
     pub(super) record: Option<Record>,
     pub(super) fully_delivered: bool,
     pub(super) source: Option<Record>,
+    pub(super) can_post_counter_sale: bool,
+    pub(super) return_stock_allowed: bool,
     pub(super) loaded_source_key: Option<(i64, i64)>,
     pub(super) source_requested: bool,
     pub(super) source_line_controls: Vec<Html>,
@@ -265,6 +280,8 @@ impl DocState {
             record: None,
             fully_delivered: false,
             source: None,
+            can_post_counter_sale: false,
+            return_stock_allowed: true,
             loaded_source_key: None,
             source_requested: preload_order,
             source_line_controls: Vec::new(),
@@ -410,6 +427,14 @@ impl DocState {
                 current_company(s),
                 &allowed,
             );
+            if matches!(self.kind, "delivery" | "return")
+                && self.source_requested
+                && self.company_touched
+                && !self.form.contains_key("company_id")
+            {
+                let issuer = selected.ok_or(Error::NotFound)?;
+                self.form.insert("company_id".into(), issuer.to_string());
+            }
             self.list.filters.insert(
                 "company".into(),
                 selected.map(|id| id.to_string()).unwrap_or_default(),
@@ -426,6 +451,7 @@ impl DocState {
             Some(id) => crate::companies::holds(&**c, s, id, CONFIRM).await.is_ok(),
             None => false,
         };
+        self.return_stock_allowed = true;
 
         let term_company = if self.editing {
             self.writing_company(s).or(grant_company)
@@ -461,6 +487,13 @@ impl DocState {
             let company = company.ok_or(Error::NotFound)?;
             let record = self.sales.get(db, s, company, self.kind, id).await?;
             let c = db.get().await?;
+            if record.kind == "return" && record.status == "draft" && self.manage && !self.confirm {
+                let order_id = record.facts["order_id"].as_i64().ok_or(Error::Internal)?;
+                let order = crate::store::get(&**c, s.tenant(), company, "order", order_id)
+                    .await?
+                    .ok_or(Error::NotFound)?;
+                self.return_stock_allowed = !order.is_counter_order();
+            }
             self.places = self
                 .currencies
                 .get(&**c, s, text(&record.facts, "currency_code"))
@@ -657,6 +690,14 @@ impl DocState {
                 }
             }
         }
+        if let Some(order) = self
+            .source
+            .as_ref()
+            .filter(|order| self.kind == "return" && order.is_counter_order())
+        {
+            let c = db.get().await?;
+            self.return_stock_allowed = can_sell_for(&**c, s, order.company_id).await;
+        }
         if let Some(text) = self.dropped.take() {
             self.receive_drop(db, s, &text).await?;
         }
@@ -667,8 +708,14 @@ impl DocState {
         self.contact_detail_load(db, s).await?;
         self.name_actors(db, s).await?;
         self.load_counter(db, s).await?;
+        // After receive_drop: a dropped customer opens the form during this load.
+        self.can_post_counter_sale = false;
         if self.editing && self.kind == "order" {
             self.load_order_tax(db, s).await?;
+            if let Some(company) = self.writing_company(s) {
+                let c = db.get().await?;
+                self.can_post_counter_sale = can_sell_for(&**c, s, company).await;
+            }
         }
         self.load_delivery_lot_choices(db, s).await?;
         self.source_line_controls = self.render_create_delivery_lines(s)?;

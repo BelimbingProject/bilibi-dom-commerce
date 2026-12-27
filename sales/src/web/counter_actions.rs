@@ -17,6 +17,10 @@ use serde_json::{json, Value};
 use std::str::FromStr;
 
 impl DocState {
+    pub(super) fn can_sell_at_counter(&self) -> bool {
+        self.manage && self.confirm
+    }
+
     pub(super) async fn handle_counter_event(
         &mut self,
         db: &mut Db,

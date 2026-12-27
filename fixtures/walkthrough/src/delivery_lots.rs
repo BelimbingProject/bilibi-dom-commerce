@@ -165,7 +165,8 @@ pub(crate) async fn run(
         "backfill preserves shipped lots and oldest-first lines",
     )?;
     let pages = services.get::<PageService<Scope, Error>>("commerce/sales.pages")?;
-    let cred = "commerce-lot-ui-walkthrough";
+    let credential = crate::external_source::credential(db, services).await?;
+    let cred = credential.as_str();
     let empty_query = HashMap::new();
     let shipped_path = HashMap::from([("id".into(), upg_shipped_id.to_string())]);
     let mut shipped_page = pages
@@ -254,7 +255,7 @@ pub(crate) async fn run(
     //    discards stale typed lots, reloading same source preserves edits, and
     //    punctuation ("LOT: 4") + 4-digit ("1234") structured modal edits
     //    round-trip verbatim without comma/colon reinterpretation.
-    let contracts = services.get::<PageContracts>("base/agent_api.page_contracts")?;
+    let contracts = services.get::<PageContracts>(bilibi_agent_api::page::SERVICE)?;
 
     let (ord_a_id, ord_a_num) = create_confirmed_order(db, plans, manager, "PO-UI-A").await?;
     let (ord_b_id, ord_b_num) = create_confirmed_order(db, plans, manager, "PO-UI-B").await?;

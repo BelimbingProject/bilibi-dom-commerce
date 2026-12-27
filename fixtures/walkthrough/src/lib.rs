@@ -1069,7 +1069,7 @@ pub async fn run(url: &str) -> Result<()> {
         "an update that omits lines keeps the stored tax code and rate",
     )?;
     order_port::run(db, &services, &checking, &plans, &manager, &outsider).await?;
-    counter_sale::run(db, &plans, &checking, &manager).await?;
+    counter_sale::run(db, &plans, &checking, &manager, &grants, &admin).await?;
     let registry = services.get::<bilibi_agent_api::Registry>("base/agent_api.registry")?;
     check(
         !sales.tax_codes_available() && sales.tax_codes(db, &manager, COMPANY).await?.is_none(),
@@ -1108,7 +1108,7 @@ pub async fn run(url: &str) -> Result<()> {
         &admin, &manager, &outsider,
     )
     .await?;
-    unit_price::run(db, &services, &plans, &checking, &manager).await?;
+    unit_price::run(db, &services, &plans, &checking, &manager, &grants, &admin).await?;
     chaining::run(db, &registry, &plans, &checking, &manager, &outsider).await?;
     external_source::run(db, &services, &plans, &checking, &manager).await?;
     delivery_lots::run(

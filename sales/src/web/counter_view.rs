@@ -62,7 +62,6 @@ struct LabeledToggle<'a> {
 #[derive(Template)]
 #[template(path = "counter_tab.html")]
 struct CounterTabTemplate<'a> {
-    manage: bool,
     can_sell: bool,
     last_sale: Option<LastSaleView>,
     show_company_picker: bool,
@@ -146,7 +145,7 @@ pub(super) fn render_order_tabs(state: &DocState) -> Result<Html> {
 
 pub(super) fn render_counter_tab(state: &DocState) -> Result<Html> {
     let c = &state.counter;
-    let can_sell = state.manage && state.confirm;
+    let can_sell = state.can_sell_at_counter();
     let places = c.places;
     let curr = c.currency_code.as_str();
 
@@ -326,7 +325,6 @@ pub(super) fn render_counter_tab(state: &DocState) -> Result<Html> {
         }
     };
     render(&CounterTabTemplate {
-        manage: state.manage,
         can_sell,
         last_sale,
         show_company_picker: real_companies.len() > 1,
@@ -360,7 +358,7 @@ pub(super) fn render_counter_tab(state: &DocState) -> Result<Html> {
     })
 }
 
-pub(super) fn can_undo_counter_order(state: &DocState, record: &Record) -> bool {
+pub(super) fn is_undo_eligible(state: &DocState, record: &Record) -> bool {
     let just_created = state
         .history
         .first()
@@ -368,12 +366,11 @@ pub(super) fn can_undo_counter_order(state: &DocState, record: &Record) -> bool 
         .is_some_and(|at| jiff::Timestamp::now().duration_since(at).as_secs() <= 300);
     if !state.just_posted_counter
         || !just_created
-        || !state.manage
         || record.kind != "order"
         || record.status != "confirmed"
         || record.undone_return_id.is_some()
         || crate::external::is_marked(record)
-        || record.facts.get("counter_sale") != Some(&serde_json::Value::Bool(true))
+        || !record.is_counter_order()
     {
         return false;
     }
@@ -388,7 +385,7 @@ pub(super) fn can_undo_counter_order(state: &DocState, record: &Record) -> bool 
 }
 
 pub(super) fn render_undo_header_action(state: &DocState, record: &Record) -> Result<Html> {
-    if !can_undo_counter_order(state, record) {
+    if !state.can_sell_at_counter() || !is_undo_eligible(state, record) {
         return Ok(Html::EMPTY);
     }
     render(&Button {
@@ -406,7 +403,7 @@ pub(super) fn order_detail_facts(record: &Record, framed: bool) -> Result<Vec<Fa
     if record.kind != "order" {
         return Ok(out);
     }
-    if record.facts.get("counter_sale") == Some(&serde_json::Value::Bool(true)) {
+    if record.is_counter_order() {
         if record.facts.get("prices_include_tax") == Some(&serde_json::Value::Bool(true)) {
             out.push(Fact {
                 title: "Pricing",

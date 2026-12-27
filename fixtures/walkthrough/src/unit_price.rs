@@ -9,6 +9,7 @@ use bilibi_agent_api::{
     page::PageContracts,
     plans::{PlannedOperation, Plans},
 };
+use bilibi_authz::grants::{Direct, Grants};
 use bilibi_database::{page_write, Db, Error, Result};
 use bilibi_module_registry::Services;
 use bilibi_tenancy::Scope;
@@ -42,6 +43,8 @@ pub(crate) async fn run(
     plans: &Plans,
     checking: &Checking,
     manager: &Scope,
+    grants: &Grants,
+    admin: &Scope,
 ) -> Result<()> {
     let line = |price: &str, quantity: &str, rate: &str| {
         json!({
@@ -217,27 +220,52 @@ pub(crate) async fn run(
         json!({"company_id": COMPANY, "id": delivery["id"], "revision": 1, "status": "delivered"}),
     )
     .await?;
-    let returned = write(
-        db,
-        plans,
-        manager,
-        "commerce.sales.return.create",
-        json!({
-            "company_id": COMPANY, "order_id": order_id,
-            "lines": [
-                {"order_line_number": 1, "quantity": "500"},
-                {"order_line_number": 2, "quantity": "1"},
-            ],
-        }),
-    )
-    .await?;
+    grants
+        .set_direct(
+            db,
+            admin,
+            manager.user(),
+            "commerce.sales.confirm",
+            Some(Direct::Deny),
+        )
+        .await?;
+    let ordinary_return = async {
+        let returned = write(
+            db,
+            plans,
+            manager,
+            "commerce.sales.return.create",
+            json!({
+                "company_id": COMPANY, "order_id": order_id,
+                "lines": [
+                    {"order_line_number": 1, "quantity": "500"},
+                    {"order_line_number": 2, "quantity": "1"},
+                ],
+            }),
+        )
+        .await?;
+        write(
+            db,
+            plans,
+            manager,
+            "commerce.sales.return.transition",
+            json!({"company_id": COMPANY, "id": returned["id"], "revision": 1, "status": "received"}),
+        )
+        .await
+    }
+    .await;
+    grants
+        .set_direct(db, admin, manager.user(), "commerce.sales.confirm", None)
+        .await?;
+    let returned = ordinary_return?;
     check(
-        figures(&returned["record"]["facts"])
-            == (
-                vec![("0.0125", "6.25"), ("0.125", "0.13")],
-                ["6.38", "0.01", "6.39"],
-            ),
-        "a partial return credits the fine price for the returned quantity",
+        returned["record"]["status"] == "received"
+            && figures(&returned["record"]["facts"])
+                == (
+                    vec![("0.0125", "6.25"), ("0.125", "0.13")],
+                    ["6.38", "0.01", "6.39"],
+                ),
+        "an ordinary partial return can be created and received without Confirm and credits the fine price",
     )?;
 
     let download =
@@ -332,6 +360,25 @@ pub(crate) async fn run(
                 .as_str()
                 .is_some_and(|message| message.contains("up to four decimals")),
         "a fifth decimal is refused, not rounded",
+    )?;
+
+    let dropped = HashMap::from([("drop".to_string(), "company:2".to_string())]);
+    let form = pages
+        .0
+        .render(PageRequest {
+            db,
+            operation: "orders",
+            scope: Some(manager),
+            path: &empty,
+            query: &dropped,
+            body: &[],
+            framed: false,
+        })
+        .await?
+        .html;
+    check(
+        form.contains("New sales order") && form.contains(r#"value="post_counter_sale""#),
+        "an order started from a dropped customer can be posted as a counter sale",
     )?;
 
     let contracts = services.get::<PageContracts>(bilibi_agent_api::page::SERVICE)?;

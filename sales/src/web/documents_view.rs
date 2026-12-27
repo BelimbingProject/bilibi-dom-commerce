@@ -106,15 +106,21 @@ pub(super) fn render_view(state: &DocState) -> Result<Html> {
                 })
             });
             if has_available {
-                delivery_link = format!("/commerce/delivery-orders?order_number={}", record.code);
+                delivery_link = format!(
+                    "/commerce/delivery-orders?company={}&order_number={}",
+                    record.company_id, record.code
+                );
             }
             let has_returnable = record.facts["lines"].as_array().is_some_and(|lines| {
                 lines.iter().any(|l| {
                     Decimal::from_str(text(l, "returnable")).is_ok_and(|q| q > Decimal::ZERO)
                 })
             });
-            if has_returnable {
-                return_link = format!("/commerce/sales-returns?order_number={}", record.code);
+            if has_returnable && (!record.is_counter_order() || state.can_sell_at_counter()) {
+                return_link = format!(
+                    "/commerce/sales-returns?company={}&order_number={}",
+                    record.company_id, record.code
+                );
             }
         }
         if crate::external::is_marked(record) {
@@ -303,7 +309,8 @@ pub(super) fn render_view(state: &DocState) -> Result<Html> {
             _ => vec![],
         },
         "return" => match state.record.as_ref().map(|r| r.status.as_str()) {
-            Some("draft") => vec!["received", "cancelled"],
+            Some("draft") if state.return_stock_allowed => vec!["received", "cancelled"],
+            Some("draft") => vec!["cancelled"],
             _ => vec![],
         },
         _ => match state.record.as_ref().map(|r| r.status.as_str()) {
@@ -366,10 +373,9 @@ pub(super) fn render_view(state: &DocState) -> Result<Html> {
         Html::EMPTY
     };
     // The counter sale action is only offered where it can run: the person may
-    // confirm orders, and the form is not copying a quotation (which supplies
-    // its own customer and lines).
-    let counter_sale = state.kind == "order"
-        && state.confirm
+    // manage and confirm orders for the selected company, and the form is not
+    // copying a quotation (which supplies its own customer and lines).
+    let counter_sale = state.can_post_counter_sale
         && state
             .form
             .get("quotation_number")
@@ -590,7 +596,8 @@ pub(super) fn render_view(state: &DocState) -> Result<Html> {
         invoice_pending: state.invoice_receiver_mounted
             && state.invoice_draft
             && state.invoice_document_id.is_none(),
-        source_loaded: state.source.is_some(),
+        return_blocked: state.source.is_some() && !state.return_stock_allowed,
+        can_save_source: state.source.is_some() && state.return_stock_allowed,
         record_id: state.id.map(|id| id.to_string()).unwrap_or_default(),
         is_detail: state.id.is_some(),
         manage: state.manage,
@@ -726,7 +733,8 @@ struct View<'a> {
     external_notice: String,
     invoice_notice: String,
     invoice_pending: bool,
-    source_loaded: bool,
+    return_blocked: bool,
+    can_save_source: bool,
     is_detail: bool,
     manage: bool,
     editing: bool,
