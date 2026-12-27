@@ -451,15 +451,6 @@ impl DocState {
             Some(id) => crate::companies::holds(&**c, s, id, CONFIRM).await.is_ok(),
             None => false,
         };
-        self.can_post_counter_sale = if self.editing && self.kind == "order" {
-            match self.writing_company(s) {
-                Some(id) if Some(id) == grant_company => self.can_sell_at_counter(),
-                Some(id) => can_sell_for(&**c, s, id).await,
-                None => false,
-            }
-        } else {
-            false
-        };
         self.return_stock_allowed = true;
 
         let term_company = if self.editing {
@@ -717,8 +708,14 @@ impl DocState {
         self.contact_detail_load(db, s).await?;
         self.name_actors(db, s).await?;
         self.load_counter(db, s).await?;
+        // After receive_drop: a dropped customer opens the form during this load.
+        self.can_post_counter_sale = false;
         if self.editing && self.kind == "order" {
             self.load_order_tax(db, s).await?;
+            if let Some(company) = self.writing_company(s) {
+                let c = db.get().await?;
+                self.can_post_counter_sale = can_sell_for(&**c, s, company).await;
+            }
         }
         self.load_delivery_lot_choices(db, s).await?;
         self.source_line_controls = self.render_create_delivery_lines(s)?;

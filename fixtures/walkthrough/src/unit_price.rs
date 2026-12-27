@@ -362,6 +362,25 @@ pub(crate) async fn run(
         "a fifth decimal is refused, not rounded",
     )?;
 
+    let dropped = HashMap::from([("drop".to_string(), "company:2".to_string())]);
+    let form = pages
+        .0
+        .render(PageRequest {
+            db,
+            operation: "orders",
+            scope: Some(manager),
+            path: &empty,
+            query: &dropped,
+            body: &[],
+            framed: false,
+        })
+        .await?
+        .html;
+    check(
+        form.contains("New sales order") && form.contains(r#"value="post_counter_sale""#),
+        "an order started from a dropped customer can be posted as a counter sale",
+    )?;
+
     let contracts = services.get::<PageContracts>(bilibi_agent_api::page::SERVICE)?;
     let credential = services
         .get::<bilibi_user::UserService>("core/user.accounts")?

@@ -369,13 +369,24 @@ pub(crate) async fn prepare(
     Ok(p)
 }
 
-async fn authorized_order(c: &dyn OperationClient, s: &Scope, co: i64, id: i64) -> Result<Record> {
+/// The order a return is for, once the caller may return it.
+pub(crate) async fn source_order(
+    c: &dyn OperationClient,
+    s: &Scope,
+    co: i64,
+    id: i64,
+) -> Result<Record> {
     let order = store::get(c, s.tenant(), co, "order", id)
         .await?
         .ok_or(Error::NotFound)?;
     if order.is_counter_order() {
         crate::authorize(c, s, co, CONFIRM).await?;
     }
+    Ok(order)
+}
+
+async fn authorized_order(c: &dyn OperationClient, s: &Scope, co: i64, id: i64) -> Result<Record> {
+    let order = source_order(c, s, co, id).await?;
     if order.status != "confirmed" {
         return Err(bilibi_agent_api::invalid(
             "order_id",

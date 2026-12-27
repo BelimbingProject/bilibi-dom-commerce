@@ -471,6 +471,15 @@ pub(crate) async fn run(
                 "status": "received",
             }),
         },
+        PlannedOperation {
+            key: "commerce.sales.return.transition".into(),
+            input: json!({
+                "company_id": COMPANY,
+                "id": split_return["id"],
+                "revision": 99,
+                "status": "received",
+            }),
+        },
     ];
     let cancel_split_return = PlannedOperation {
         key: "commerce.sales.return.transition".into(),

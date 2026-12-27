@@ -295,6 +295,9 @@ pub(crate) async fn prepare(
                 .await?
                 .ok_or(Error::NotFound)?
         };
+        if action == "return.transition" && text(v, "status") == "received" {
+            crate::returns::source_order(c, scope, co, integer(&old.facts, "order_id")?).await?;
+        }
         if integer(v, "revision")? != old.revision {
             return Err(bilibi_agent_api::record_changed(old.revision));
         }
