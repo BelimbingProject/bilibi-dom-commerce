@@ -145,21 +145,8 @@ pub(super) fn render_order_tabs(state: &DocState) -> Result<Html> {
 }
 
 pub(super) fn render_counter_tab(state: &DocState) -> Result<Html> {
-    counter_tab(
-        &state.counter,
-        &state.companies,
-        state.manage,
-        state.confirm,
-    )
-}
-
-pub(super) fn counter_tab(
-    c: &super::counter::CounterState,
-    companies: &[crate::companies::Company],
-    manage: bool,
-    confirm: bool,
-) -> Result<Html> {
-    let can_sell = manage && confirm;
+    let c = &state.counter;
+    let can_sell = state.manage && state.confirm;
     let places = c.places;
     let curr = c.currency_code.as_str();
 
@@ -178,7 +165,7 @@ pub(super) fn counter_tab(
             .unwrap_or_default(),
     });
 
-    let real_companies: Vec<_> = companies.iter().filter(|co| co.id > 0).collect();
+    let real_companies: Vec<_> = state.companies.iter().filter(|co| co.id > 0).collect();
     let company_field = Field::in_form("form", "company_id")
         .label("Company")
         .kind(InputKind::Select)
@@ -249,6 +236,7 @@ pub(super) fn counter_tab(
         })?,
     })?;
 
+    let mut complete = true;
     let basket: Vec<BasketLineView> = c
         .basket
         .iter()
@@ -260,6 +248,15 @@ pub(super) fn counter_tab(
                 }
                 None => String::new(),
             };
+            let total_label = if line.parsed_quantity().is_none() {
+                complete = false;
+                "Check quantity".into()
+            } else if line.parsed_price().is_none() {
+                complete = false;
+                "Check price".into()
+            } else {
+                format!("{} {curr}", bilibi_locale::money(line.total, places))
+            };
             let key = &line.key;
             BasketLineView {
                 key: key.clone(),
@@ -269,7 +266,7 @@ pub(super) fn counter_tab(
                 meta: format!("per {}{tax_note}", line.unit),
                 quantity: line.quantity_input.clone(),
                 unit_price: line.price_input.clone(),
-                total_label: format!("{} {curr}", bilibi_locale::money(line.total, places)),
+                total_label,
                 dec_id: format!("counter-dec-{key}"),
                 dec_label: format!("Decrease quantity for {}", line.name),
                 inc_id: format!("counter-inc-{key}"),
@@ -321,8 +318,15 @@ pub(super) fn counter_tab(
         .label("Reference")
         .value(&c.reference);
 
+    let amount = |value| {
+        if complete {
+            format!("{} {curr}", bilibi_locale::money(value, places))
+        } else {
+            "—".into()
+        }
+    };
     render(&CounterTabTemplate {
-        manage,
+        manage: state.manage,
         can_sell,
         last_sale,
         show_company_picker: real_companies.len() > 1,
@@ -333,14 +337,22 @@ pub(super) fn counter_tab(
         tax_toggle,
         basket,
         currency_code: curr,
-        subtotal_label: format!("{} {curr}", bilibi_locale::money(c.subtotal, places)),
-        tax_label: format!("{} {curr}", bilibi_locale::money(c.tax_total, places)),
-        total_label: format!("{} {curr}", bilibi_locale::money(c.total, places)),
+        subtotal_label: amount(c.subtotal),
+        tax_label: amount(c.tax_total),
+        total_label: amount(c.total),
         payment_version: c.payment_version(),
         payment_open: c.payment_open,
-        quick_cash: build_quick_cash_chips(c.total, places, curr),
+        quick_cash: if complete {
+            build_quick_cash_chips(c.total, places, curr)
+        } else {
+            Vec::new()
+        },
         payment_fields,
-        change_preview: c.change_preview(),
+        change_preview: if complete {
+            c.change_preview()
+        } else {
+            String::new()
+        },
         customer_open: c.customer_open,
         customer_summary,
         customer_picker: c.customer_picker.clone(),

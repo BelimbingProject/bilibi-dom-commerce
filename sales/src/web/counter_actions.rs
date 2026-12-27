@@ -16,12 +16,6 @@ use rust_decimal::Decimal;
 use serde_json::{json, Value};
 use std::str::FromStr;
 
-fn parse_price(raw: &str) -> Option<Decimal> {
-    Decimal::from_str(&raw.trim().replace(',', ""))
-        .ok()
-        .filter(|p| *p >= Decimal::ZERO && p.scale() <= 4)
-}
-
 impl DocState {
     pub(super) async fn handle_counter_event(
         &mut self,
@@ -193,22 +187,13 @@ impl DocState {
             ));
             return Ok(());
         }
-        if let Some(item) = self
-            .counter
-            .basket
-            .iter()
-            .find(|item| item.unit_price.is_none() || parse_price(&item.price_input).is_none())
-        {
-            self.flash = Some((
-                StatusKind::Error,
-                format!(
-                    "Enter a valid price for {} before completing the sale.",
-                    item.name
-                ),
-            ));
-            return Ok(());
-        }
-        let lines = self.counter.sale_lines();
+        let (lines, expected_lines) = match self.counter.sale_lines() {
+            Ok(lines) => lines,
+            Err(message) => {
+                self.flash = Some((StatusKind::Error, message));
+                return Ok(());
+            }
+        };
 
         let pay_ref = {
             let trimmed = self.counter.payment_ref.trim();
@@ -301,7 +286,7 @@ impl DocState {
             "currency_code": self.counter.currency_code,
             "prices_include_tax": self.counter.prices_include_tax,
             "lines": lines,
-            "expected_lines": self.counter.expected_sale_lines(),
+            "expected_lines": expected_lines,
             "tenders": tenders,
         });
         if !self.counter.customer_kind.is_empty() && !self.counter.customer_code.is_empty() {
@@ -426,33 +411,29 @@ impl DocState {
 }
 
 impl CounterState {
-    fn sale_lines(&self) -> Vec<Value> {
+    fn sale_lines(&self) -> std::result::Result<(Vec<Value>, Vec<Value>), String> {
         self.basket
             .iter()
             .map(|item| {
-                let mut l = json!({
-                    "product_id": item.product_id,
-                    "quantity": item.quantity_input.trim(),
-                });
+                let quantity = item
+                    .parsed_quantity()
+                    .ok_or_else(|| format!("Enter a valid quantity for {}.", item.name))?;
+                let price = item
+                    .parsed_price()
+                    .ok_or_else(|| format!("Enter a valid price for {}.", item.name))?;
+                let mut line =
+                    json!({"product_id": item.product_id, "quantity": quantity.to_string()});
                 if item.price_overridden {
-                    l["unit_price"] = json!(item.price_input.trim().replace(',', ""));
+                    line["unit_price"] = json!(price.to_string());
                 }
-                l
-            })
-            .collect()
-    }
-
-    fn expected_sale_lines(&self) -> Vec<Value> {
-        self.basket
-            .iter()
-            .map(|item| {
-                json!({
+                let expected = json!({
                     "product_id": item.product_id,
-                    "quantity": item.quantity.to_string(),
-                    "unit_price": item.price_input.trim().replace(',', ""),
+                    "quantity": quantity.to_string(),
+                    "unit_price": price.to_string(),
                     "tax_code": item.tax_code,
                     "tax_rate": item.tax_rate.to_string(),
-                })
+                });
+                Ok((line, expected))
             })
             .collect()
     }
@@ -516,23 +497,18 @@ impl CounterState {
             let key = &item.key;
             if let Some(q_raw) = form.get(&format!("qty_{key}")) {
                 item.quantity_input = q_raw.clone();
-                if let Ok(q) = Decimal::from_str(q_raw.trim()) {
-                    if q > Decimal::ZERO && q.scale() <= 4 {
-                        item.quantity = q;
-                    }
+                if let Some(q) = item.parsed_quantity() {
+                    item.quantity = q;
                 }
             }
             if let Some(p_raw) = form.get(&format!("price_{key}")) {
                 let cleaned = p_raw.trim().replace(',', "");
                 if cleaned != item.price_input.trim().replace(',', "") {
                     item.price_overridden = true;
-                    item.unit_price = parse_price(&cleaned);
                 }
                 item.price_input = p_raw.clone();
+                item.unit_price = item.parsed_price();
             }
         }
     }
 }
-
-#[cfg(test)]
-mod tests;

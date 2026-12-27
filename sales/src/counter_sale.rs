@@ -216,7 +216,14 @@ async fn enrich_counter_input(
     input["prices_include_tax"] = json!(doc_inclusive);
 
     let svc = services()?;
-    let catalog_mounted = svc.ports.tax_codes_available();
+    let catalog = if let Some(sql) = c.transaction() {
+        svc.ports.tax_codes(sql, scope, company).await?
+    } else if svc.ports.tax_codes_available() {
+        let sql = c.sql_client().await?;
+        svc.ports.tax_codes(sql, scope, company).await?
+    } else {
+        None
+    };
     let rules = product_rules::list_product_rules(c, scope.tenant(), company).await?;
     let rule_tax: HashMap<i64, String> = rules
         .into_iter()
@@ -232,21 +239,19 @@ async fn enrich_counter_input(
             let code_blank = prepare::text(line, "tax_code").is_empty();
             let rate_blank = prepare::text(line, "tax_rate").is_empty();
             if code_blank && rate_blank {
-                let product_default = if line.get("tax_code").is_none() {
-                    line.get("product_id")
-                        .and_then(Value::as_i64)
-                        .and_then(|pid| rule_tax.get(&pid).cloned())
-                        .or_else(|| company_tax.clone())
-                } else {
-                    None
-                };
-                if let Some(code) = product_default {
-                    if catalog_mounted {
-                        line["tax_code"] = json!(code);
-                    } else {
-                        line["tax_rate"] = json!("0");
+                if let Some(codes) = catalog.as_deref() {
+                    if line.get("tax_code").is_none() {
+                        let product = line["product_id"]
+                            .as_i64()
+                            .and_then(|pid| rule_tax.get(&pid))
+                            .map(String::as_str);
+                        if let Some(code) =
+                            crate::tax::default_tax(codes, product, company_tax.as_deref())
+                        {
+                            line["tax_code"] = json!(code.code);
+                        }
                     }
-                } else if !catalog_mounted {
+                } else {
                     line["tax_rate"] = json!("0");
                 }
             }
