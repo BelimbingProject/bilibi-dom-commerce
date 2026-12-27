@@ -40,7 +40,7 @@ pub(super) async fn view(state: &DocState, client: &dyn ReadClient, scope: &Scop
     let q = &state.column_params;
     let company = match q.get("company").filter(|v| !v.is_empty()) {
         Some(raw) => raw.parse().ok(),
-        None => current_company(scope).or_else(|| match state.companies.as_slice() {
+        None => current_company(scope).or(match state.companies.as_slice() {
             [only] => Some(only.id),
             _ => None,
         }),
