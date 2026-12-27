@@ -552,7 +552,7 @@ impl DocState {
             }
             "undo_counter_sale" => {
                 if let Some(record) = self.record.clone().filter(|r| {
-                    r.company_id > 0 && super::counter_view::can_undo_counter_order(self, r)
+                    r.company_id > 0 && super::counter_view::is_undo_eligible(self, r)
                 }) {
                     let call = Call {
                         scope,

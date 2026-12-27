@@ -113,7 +113,9 @@ pub(super) fn render_view(state: &DocState) -> Result<Html> {
                     Decimal::from_str(text(l, "returnable")).is_ok_and(|q| q > Decimal::ZERO)
                 })
             });
-            if has_returnable {
+            if has_returnable
+                && (!crate::returns::is_counter_order(record) || state.can_sell_at_counter())
+            {
                 return_link = format!("/commerce/sales-returns?order_number={}", record.code);
             }
         }
@@ -303,7 +305,7 @@ pub(super) fn render_view(state: &DocState) -> Result<Html> {
             _ => vec![],
         },
         "return" => match state.record.as_ref().map(|r| r.status.as_str()) {
-            Some("draft") => vec!["received", "cancelled"],
+            Some("draft") if state.return_write_allowed => vec!["received", "cancelled"],
             _ => vec![],
         },
         _ => match state.record.as_ref().map(|r| r.status.as_str()) {
@@ -351,7 +353,9 @@ pub(super) fn render_view(state: &DocState) -> Result<Html> {
             .label("Reason")
             .hint("Required when rejecting or cancelling."),
     ];
-    let confirmation = if let Some((_, _key, input)) = &state.pending {
+    let confirmation = if let Some((_, _key, input)) =
+        state.pending.as_ref().filter(|_| state.return_write_allowed)
+    {
         let (consequence, detail, confirm) = quotation_confirm_copy(state.kind, input);
         render(&ConfirmDialog {
             id: "commerce-confirm",
@@ -590,7 +594,7 @@ pub(super) fn render_view(state: &DocState) -> Result<Html> {
         invoice_pending: state.invoice_receiver_mounted
             && state.invoice_draft
             && state.invoice_document_id.is_none(),
-        source_loaded: state.source.is_some(),
+        can_save_source: state.source.is_some() && state.return_write_allowed,
         record_id: state.id.map(|id| id.to_string()).unwrap_or_default(),
         is_detail: state.id.is_some(),
         manage: state.manage,
@@ -726,7 +730,7 @@ struct View<'a> {
     external_notice: String,
     invoice_notice: String,
     invoice_pending: bool,
-    source_loaded: bool,
+    can_save_source: bool,
     is_detail: bool,
     manage: bool,
     editing: bool,

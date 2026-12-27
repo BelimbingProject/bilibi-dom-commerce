@@ -428,28 +428,98 @@ pub(crate) async fn run(
         "split cash + QR counter sale reuses the company walk-in customer",
     )?;
 
-    let undo = [PlannedOperation {
-        key: "commerce.sales.counter_sale.undo".into(),
-        input: json!({"company_id": COMPANY, "id": retail_id}),
-    }];
+    let split_return = write(
+        db,
+        plans,
+        manager,
+        "commerce.sales.return.create",
+        json!({"company_id": COMPANY, "order_id": split["id"]}),
+    )
+    .await?;
+    let receive_input = json!({
+        "company_id": COMPANY,
+        "id": split_return["id"],
+        "revision": 1,
+        "status": "received",
+    });
+    let retail_order_number = retail_number
+        .parse::<i64>()
+        .map_err(|_| bilibi_database::Error::Invalid)?;
+    let protected_writes = [
+        PlannedOperation {
+            key: "commerce.sales.counter_sale.undo".into(),
+            input: json!({"company_id": COMPANY, "id": retail_id}),
+        },
+        PlannedOperation {
+            key: "commerce.sales.return.create".into(),
+            input: json!({"company_id": COMPANY, "order_id": retail_id}),
+        },
+        PlannedOperation {
+            key: "commerce.sales.return.create".into(),
+            input: json!({"company_id": COMPANY, "order_number": retail_order_number}),
+        },
+        PlannedOperation {
+            key: "commerce.sales.return.transition".into(),
+            input: receive_input.clone(),
+        },
+        PlannedOperation {
+            key: "commerce.sales.return.transition".into(),
+            input: json!({
+                "company_id": COMPANY,
+                "number": split_return["number"],
+                "revision": 1,
+                "status": "received",
+            }),
+        },
+        PlannedOperation {
+            key: "commerce.sales.return.transition".into(),
+            input: json!({
+                "company_id": COMPANY,
+                "id": split_return["id"],
+                "revision": 1,
+                "status": "cancelled",
+                "reason": "Wrong return quantities",
+            }),
+        },
+    ];
     for key in ["commerce.sales.manage", "commerce.sales.confirm"] {
         grants
             .set_direct(db, admin, manager.user(), key, Some(Direct::Deny))
             .await?;
-        let preview = plans.preview(db, &crate::Held(manager), &undo).await;
-        let commit = plans
-            .commit(db, manager, &crate::Held(manager), &undo)
-            .await;
+        let mut unexpected = Vec::new();
+        for operation in &protected_writes {
+            let step = std::slice::from_ref(operation);
+            let preview = plans.preview(db, &crate::Held(manager), step).await;
+            let commit = plans.commit(db, manager, &crate::Held(manager), step).await;
+            if !matches!(preview, Ok(v) if v["results"][0]["error"]["code"] == "missing_capability")
+                || !matches!(commit, Err(bilibi_agent_api::Error::PlanRejected(v))
+                    if v[0]["error"]["code"] == "missing_capability")
+            {
+                unexpected.push(operation.key.as_str());
+            }
+        }
         grants
             .set_direct(db, admin, manager.user(), key, None)
             .await?;
         check(
-            matches!(preview, Ok(v) if v["results"][0]["error"]["code"] == "missing_capability")
-                && matches!(commit, Err(bilibi_agent_api::Error::PlanRejected(v))
-                    if v[0]["error"]["code"] == "missing_capability"),
-            &format!("counter undo preview and commit require {key}"),
+            unexpected.is_empty(),
+            &format!(
+                "counter sale Undo and return preview and commit require {key}: {unexpected:?}"
+            ),
         )?;
     }
+    let received = write(
+        db,
+        plans,
+        manager,
+        "commerce.sales.return.transition",
+        receive_input,
+    )
+    .await?;
+    check(
+        received["record"]["status"] == "received",
+        "a draft counter sale return can be received after both grants are restored",
+    )?;
 
     // One-tap undo reverses stock (via received sales return) and money (via counter_sale_undone)
     // while keeping order, delivery and return numbers in history.

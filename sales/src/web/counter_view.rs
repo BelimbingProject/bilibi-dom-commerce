@@ -358,7 +358,7 @@ pub(super) fn render_counter_tab(state: &DocState) -> Result<Html> {
     })
 }
 
-pub(super) fn can_undo_counter_order(state: &DocState, record: &Record) -> bool {
+pub(super) fn is_undo_eligible(state: &DocState, record: &Record) -> bool {
     let just_created = state
         .history
         .first()
@@ -366,7 +366,6 @@ pub(super) fn can_undo_counter_order(state: &DocState, record: &Record) -> bool 
         .is_some_and(|at| jiff::Timestamp::now().duration_since(at).as_secs() <= 300);
     if !state.just_posted_counter
         || !just_created
-        || !state.can_sell_at_counter()
         || record.kind != "order"
         || record.status != "confirmed"
         || record.undone_return_id.is_some()
@@ -386,7 +385,7 @@ pub(super) fn can_undo_counter_order(state: &DocState, record: &Record) -> bool 
 }
 
 pub(super) fn render_undo_header_action(state: &DocState, record: &Record) -> Result<Html> {
-    if !can_undo_counter_order(state, record) {
+    if !state.can_sell_at_counter() || !is_undo_eligible(state, record) {
         return Ok(Html::EMPTY);
     }
     render(&Button {

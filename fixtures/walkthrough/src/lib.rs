@@ -1108,7 +1108,7 @@ pub async fn run(url: &str) -> Result<()> {
         &admin, &manager, &outsider,
     )
     .await?;
-    unit_price::run(db, &services, &plans, &checking, &manager).await?;
+    unit_price::run(db, &services, &plans, &checking, &manager, &grants, &admin).await?;
     chaining::run(db, &registry, &plans, &checking, &manager, &outsider).await?;
     external_source::run(db, &services, &plans, &checking, &manager).await?;
     delivery_lots::run(

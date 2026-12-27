@@ -133,6 +133,7 @@ pub(super) struct DocState {
     pub(super) record: Option<Record>,
     pub(super) fully_delivered: bool,
     pub(super) source: Option<Record>,
+    pub(super) return_write_allowed: bool,
     pub(super) loaded_source_key: Option<(i64, i64)>,
     pub(super) source_requested: bool,
     pub(super) source_line_controls: Vec<Html>,
@@ -265,6 +266,7 @@ impl DocState {
             record: None,
             fully_delivered: false,
             source: None,
+            return_write_allowed: true,
             loaded_source_key: None,
             source_requested: preload_order,
             source_line_controls: Vec::new(),
@@ -426,6 +428,7 @@ impl DocState {
             Some(id) => crate::companies::holds(&**c, s, id, CONFIRM).await.is_ok(),
             None => false,
         };
+        self.return_write_allowed = true;
 
         let term_company = if self.editing {
             self.writing_company(s).or(grant_company)
@@ -461,6 +464,13 @@ impl DocState {
             let company = company.ok_or(Error::NotFound)?;
             let record = self.sales.get(db, s, company, self.kind, id).await?;
             let c = db.get().await?;
+            if record.kind == "return" && record.status == "draft" && !self.can_sell_at_counter() {
+                let order_id = record.facts["order_id"].as_i64().ok_or(Error::Internal)?;
+                let order = crate::store::get(&**c, s.tenant(), company, "order", order_id)
+                    .await?
+                    .ok_or(Error::NotFound)?;
+                self.return_write_allowed = !crate::returns::is_counter_order(&order);
+            }
             self.places = self
                 .currencies
                 .get(&**c, s, text(&record.facts, "currency_code"))
@@ -656,6 +666,19 @@ impl DocState {
                     }
                 }
             }
+        }
+        if let Some(order) = self
+            .source
+            .as_ref()
+            .filter(|order| self.kind == "return" && crate::returns::is_counter_order(order))
+        {
+            let c = db.get().await?;
+            self.return_write_allowed = crate::companies::holds(&**c, s, order.company_id, MANAGE)
+                .await
+                .is_ok()
+                && crate::companies::holds(&**c, s, order.company_id, CONFIRM)
+                    .await
+                    .is_ok();
         }
         if let Some(text) = self.dropped.take() {
             self.receive_drop(db, s, &text).await?;
