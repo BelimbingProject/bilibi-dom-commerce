@@ -1,6 +1,7 @@
 //! Event handling and contract submission for quotations, sales orders, deliveries and returns.
 use super::{
-    contract_error_message, custom_ui, documents::DocState, path_for_kind, posted, review_refusal,
+    contract_error_message, custom_ui, documents::DocState, documents_pickers::PRICES_INCLUDE_TAX,
+    path_for_kind, posted, review_refusal,
 };
 use crate::{contributions::PAGES, custom, prepare::text};
 use bilibi_agent_api::page::Call;
@@ -94,6 +95,18 @@ impl DocState {
                 }
             }
         }
+        if self.kind == "order" {
+            // A quotation order takes its pricing from the quotation.
+            let shown = self.form.get(PRICES_INCLUDE_TAX);
+            match shown.filter(|_| !self.copies_quotation()) {
+                Some(shown) => v[PRICES_INCLUDE_TAX] = json!(shown == "true"),
+                None => {
+                    v.as_object_mut()
+                        .expect("object input")
+                        .remove(PRICES_INCLUDE_TAX);
+                }
+            }
+        }
         if let Some(q) = self.order_quotation_number() {
             v["quotation_number"] = json!(q.parse::<i64>().unwrap_or(0));
             v.as_object_mut().expect("object input").remove("price_on");
@@ -180,6 +193,16 @@ impl DocState {
                         *value = self.form.get(&key).cloned().unwrap_or_default();
                     }
                 }
+            }
+        }
+        if self.kind == "order" {
+            let shown = self.form.get(PRICES_INCLUDE_TAX);
+            if shown.is_some()
+                && next
+                    .get(PRICES_INCLUDE_TAX)
+                    .is_some_and(|p| Some(p) != shown)
+            {
+                self.order_tax_overrides.insert(PRICES_INCLUDE_TAX.into());
             }
         }
         self.form = next;

@@ -12,6 +12,9 @@ use rust_decimal::Decimal;
 use serde_json::{json, Value};
 use std::{collections::BTreeMap, str::FromStr};
 
+/// The order form's own pricing switch; its default follows the company setting.
+pub(super) const PRICES_INCLUDE_TAX: &str = "prices_include_tax";
+
 const NO_PRICE: &str =
     "No default price found. Choose currency and pricing date or enter a unit price.";
 
@@ -25,10 +28,21 @@ impl DocState {
         if self.copies_quotation() {
             return Ok(());
         }
+        let client = db.get().await?;
+        // The same default Post counter sale applies, so Save draft and Post
+        // counter sale price the lines alike until the person flips it.
+        if !self.order_tax_overrides.contains(PRICES_INCLUDE_TAX)
+            || !self.form.contains_key(PRICES_INCLUDE_TAX)
+        {
+            let inclusive = crate::counter_settings::prices_include_tax(&**client, scope, company)
+                .await
+                .map_err(|_| Error::Internal)?;
+            self.form
+                .insert(PRICES_INCLUDE_TAX.into(), inclusive.to_string());
+        }
         let Some(codes) = self.tax_codes.as_deref() else {
             return Ok(());
         };
-        let client = db.get().await?;
         let company_code = crate::counter_settings::default_tax_code(&**client, scope, company)
             .await
             .map_err(|_| Error::Internal)?;
