@@ -254,7 +254,7 @@ pub(crate) async fn run(
     //    discards stale typed lots, reloading same source preserves edits, and
     //    punctuation ("LOT: 4") + 4-digit ("1234") structured modal edits
     //    round-trip verbatim without comma/colon reinterpretation.
-    let contracts = services.get::<PageContracts>("base/agent_api.page_contracts")?;
+    let contracts = services.get::<PageContracts>(bilibi_agent_api::page::SERVICE)?;
 
     let (ord_a_id, ord_a_num) = create_confirmed_order(db, plans, manager, "PO-UI-A").await?;
     let (ord_b_id, ord_b_num) = create_confirmed_order(db, plans, manager, "PO-UI-B").await?;
