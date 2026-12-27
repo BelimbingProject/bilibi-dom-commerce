@@ -124,6 +124,8 @@ pub(super) fn render_order_tabs(state: &DocState) -> Result<Html> {
     q_orders.remove("tab");
     let mut q_counter = state.list.to_params();
     q_counter.insert("tab".into(), "counter".into());
+    let mut q_items = q_orders.clone();
+    q_items.insert("tab".into(), "items".into());
     render(&Tabs {
         id: "sales-orders-tabs",
         label: "Sales order views",
@@ -132,12 +134,17 @@ pub(super) fn render_order_tabs(state: &DocState) -> Result<Html> {
             Tab::patch(
                 &params::address("/commerce/sales-orders", &q_orders),
                 "Orders",
-                state.counter.tab != "counter",
+                state.counter.tab != "counter" && !state.by_item(),
             ),
             Tab::patch(
                 &params::address("/commerce/sales-orders", &q_counter),
                 "Counter",
                 state.counter.tab == "counter",
+            ),
+            Tab::patch(
+                &params::address("/commerce/sales-orders", &q_items),
+                "Sales by item",
+                state.by_item(),
             ),
         ],
     })

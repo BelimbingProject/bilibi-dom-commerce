@@ -176,6 +176,7 @@ pub(super) struct DocState {
     pub(super) available_panels: Vec<RecordPanel>,
     pub(super) panels: Vec<DocPanel>,
     pub(super) email: super::documents_email::EmailState,
+    item_view: Option<Html>,
     pub(super) counter: super::counter::CounterState,
 }
 
@@ -309,6 +310,7 @@ impl DocState {
             available_panels: p.panels.clone(),
             panels: Vec::new(),
             email: super::documents_email::EmailState::default(),
+            item_view: None,
             counter: super::counter::CounterState::new(q),
         })
     }
@@ -393,6 +395,11 @@ impl DocState {
         let allowed: Vec<i64> = self.companies.iter().map(|company| company.id).collect();
         let locale = self.locales.resolve(&**c, s, None).await?.locale;
         self.display = self.display_policy.display(&**c, s, None, locale).await?;
+        self.item_view = None;
+        if self.by_item() {
+            self.item_view = Some(super::by_item::view(self, &**c, s).await?);
+            return Ok(());
+        }
         self.currency_choices = self.currencies.choices(&**c, s).await?;
         self.prefill_currency(&**c, s).await?;
         if let Some(rt) = custom::record_type(self.kind) {
@@ -779,7 +786,19 @@ impl DocState {
         self.source_line_controls.clear();
     }
 
+    pub(super) fn by_item(&self) -> bool {
+        self.kind == "order"
+            && self.id.is_none()
+            && self
+                .column_params
+                .get("tab")
+                .is_some_and(|tab| tab == "items")
+    }
+
     pub(super) fn view(&self) -> Result<Html> {
+        if let Some(view) = &self.item_view {
+            return Ok(view.clone());
+        }
         documents_view::render_view(self)
     }
 }
@@ -815,7 +834,11 @@ impl LiveState<Scope, Error> for DocState {
                 html,
                 query: {
                     let mut q = self.list.to_params();
-                    q.extend(self.columns.params());
+                    if self.by_item() {
+                        q = self.column_params.clone();
+                    } else {
+                        q.extend(self.columns.params());
+                    }
                     if self.counter.is_active(self.kind, self.id) {
                         q.insert("tab".into(), "counter".into());
                     }

@@ -32,6 +32,48 @@ pub(crate) async fn run(
     manager: &Scope,
     outsider: &Scope,
 ) -> Result<()> {
+    let key = "commerce.sales.by_item";
+    for monthly in [false, true] {
+        let response = registry
+            .read(
+                db,
+                manager,
+                key,
+                &json!({"company_id":COMPANY,"monthly":monthly}),
+            )
+            .await
+            .map_err(|error| {
+                eprintln!("{key} failed: {error:?}");
+                Error::Invalid
+            })?;
+        let result = &response["result"];
+        let items = result["items"].as_array().ok_or(Error::Invalid)?;
+        check(
+            result["dates"]
+                .as_array()
+                .is_some_and(|dates| dates.len() == if monthly { 12 } else { 7 })
+                && items.iter().any(|item| {
+                    item["description"] == "Almond danish"
+                        && item["sales"] == "22.69"
+                        && item["quantity"] == "2"
+                })
+                && items.iter().any(|item| {
+                    item["description"] == "Butter croissant"
+                        && item["sales"] == "0.00"
+                        && item["quantity"] == "0"
+                }),
+            "sales by item excludes shelf tax and nets a counter undo exactly once",
+        )?;
+    }
+    for (reader, company) in [(outsider, COMPANY), (manager, OTHER_COMPANY)] {
+        let denied = registry
+            .read(db, reader, key, &json!({"company_id":company}))
+            .await;
+        check(
+            matches!(outcome(&denied), "forbidden" | "not_found"),
+            "sales by item requires both sales access and a work company",
+        )?;
+    }
     let customer: i64 = checking
         .query_one(
             "SELECT id FROM companies WHERE tenant_id=$1 AND code='company_002'",

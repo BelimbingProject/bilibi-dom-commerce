@@ -21,6 +21,7 @@ use rust_decimal::Decimal;
 use serde_json::Value;
 use std::{collections::HashMap, str::FromStr, sync::Arc};
 
+mod by_item;
 mod counter;
 mod counter_actions;
 mod counter_view;
