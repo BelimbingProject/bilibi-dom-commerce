@@ -1090,7 +1090,7 @@ pub async fn run(url: &str) -> Result<()> {
         "unmounted commerce.sales.tax_codes.list reports catalog_mounted: false and empty items",
     )?;
     reads::run(
-        db, &registry, &plans, &sales, &checking, &auth, &manager, &outsider,
+        db, &services, &registry, &plans, &sales, &checking, &auth, &manager, &outsider,
     )
     .await?;
     contracts::run(db, &registry, &plans, &checking, &manager).await?;

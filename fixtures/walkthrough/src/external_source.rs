@@ -515,6 +515,25 @@ pub async fn run(
             && event_count(checking, "commerce/sales.order_created", &open_subject).await? == 0,
         "a loaded confirmed order keeps the source mark and publishes no create or confirmation event",
     )?;
+    let open_by_item = registry
+        .read(
+            db,
+            manager,
+            "commerce.sales.by_item",
+            &json!({"company_id": COMPANY}),
+        )
+        .await
+        .map_err(|_| Error::Invalid)?;
+    check(
+        open_by_item["result"]["items"]
+            .as_array()
+            .is_some_and(|items| {
+                items
+                    .iter()
+                    .all(|item| item["description"] != "Open loaded order")
+            }),
+        "a loaded confirmed order is excluded from sales by item",
+    )?;
 
     let open_page = render_detail(&pages, db, manager, "order", open_id).await?;
     let order_action_panels =
@@ -839,6 +858,25 @@ pub async fn run(
     check(
         finished_page.contains("Finished") && !finished_page.contains(">Cancelled<"),
         "a finished loaded order reads as Finished",
+    )?;
+    let finished_by_item = registry
+        .read(
+            db,
+            manager,
+            "commerce.sales.by_item",
+            &json!({"company_id": COMPANY}),
+        )
+        .await
+        .map_err(|_| Error::Invalid)?;
+    check(
+        finished_by_item["result"]["items"]
+            .as_array()
+            .is_some_and(|items| {
+                items
+                    .iter()
+                    .all(|item| item["description"] != "Open loaded order")
+            }),
+        "a finished loaded order stays excluded from sales by item",
     )?;
     let orders = registry
         .read(

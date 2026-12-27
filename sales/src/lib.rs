@@ -2,6 +2,7 @@
 //! returns, trade terms, customer price tiers, shipping metadata and custom fields.
 //! Pages and agents share the reviewed contracts in operations. Loading a record
 //! from another system, and finishing that record, are in-code write ports.
+mod by_item;
 mod catalog;
 mod companies;
 mod contributions;

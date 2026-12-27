@@ -52,6 +52,20 @@ impl ReadHandler for DocumentRead {
             if company < 1 {
                 return Err(Error::NotFound);
             }
+            if self.action == "by_item" {
+                let end = if v.get("end").is_some() {
+                    let date = crate::prepare::date(v, "end")?;
+                    Some(crate::by_item::parse_date(&date).ok_or_else(|| {
+                        bilibi_agent_api::invalid("end", "Choose a date between 0002 and 9998.")
+                    })?)
+                } else {
+                    None
+                };
+                let page = v["page"].as_i64().unwrap_or(1).clamp(1, 1_000_000);
+                let report =
+                    crate::by_item::read(c, s, company, end, v["monthly"] == true, page).await?;
+                return Ok(json!(report).into());
+            }
             bilibi_company::authorize_work_target(c, s, company, VIEW).await?;
             match self.action {
                 "list" => {
@@ -344,6 +358,32 @@ inventory::submit! {
         },
         &Definitions {
             operations: &[
+                Operation {
+                    key: "commerce.sales.by_item",
+                    title: "Sales by item",
+                    summary: "Confirmed orders (excluding orders loaded from another system) less received returns, before tax, by item, unit and currency. Seven days ending on end (default today), or the calendar year containing end by month. Dates use company time. Missing periods are zero. Ordered by product_id, then typed lines, unit and currency. Follow has_more for the next 50 items.",
+                    keywords: &["sales","commerce","item","product","quantity","monthly","daily","counter"],
+                    capability: VIEW,
+                    input: || json!({"type":"object","required":["company_id"],"properties":{
+                        "company_id":{"type":"integer","minimum":1},
+                        "end":{"type":"string","description":"YYYY-MM-DD"},
+                        "monthly":{"type":"boolean"},
+                        "page":{"type":"integer","minimum":1,"maximum":1000000}
+                    }}),
+                    output: || json!({"type":"object","properties":{
+                        "company_id":{"type":"integer"}, "dates":{"type":"array","items":{"type":"string"}},
+                        "monthly":{"type":"boolean"},"page":{"type":"integer"},"has_more":{"type":"boolean"},
+                        "items":{"type":"array","items":{"type":"object","properties":{
+                            "product_id":{"type":["integer","null"]},"product_code":{"type":["string","null"]},
+                            "description":{"type":"string"},"unit":{"type":"string"},"currency_code":{"type":"string"},
+                            "quantity":{"type":"string"},"sales":{"type":"string"},
+                            "periods":{"type":"object","description":"Period start date to quantity and sales as decimal strings."}
+                        }}}
+                    }}),
+                    handler: Handler::Read(&DocumentRead{kind:"order",action:"by_item"}),
+                    channels: Channels::Every,
+                    step_up: &[],
+                },
                 read_op!(
                     "commerce.sales.quotation.list",
                     "List quotations",

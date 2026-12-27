@@ -32,7 +32,7 @@ Each kind of record has one list and one detail page under **Commerce**:
 | Page | What you can do |
 | --- | --- |
 | Quotations | Create a draft quotation, edit header and lines in place while in draft, mark it sent, then accept, reject or expire it. A draft can also be recorded as accepted or rejected directly while still valid. |
-| Sales orders | Create directly, copy an accepted quotation, or ring up walk-in retail sales on the **Counter** tab (`?tab=counter`); edit draft header, lines and shipping metadata in place, confirm or cancel, and download an 80 mm counter receipt (`/commerce/sales-orders/{id}/receipt.pdf`). |
+| Sales orders | Create directly, copy an accepted quotation, ring up walk-in retail sales on the **Counter** tab (`?tab=counter`), or compare net sales and quantities on the **[Sales by item](sales/README.md#sales-by-item)** tab (`?tab=items`); edit draft header, lines and shipping metadata in place, confirm or cancel, and download an 80 mm counter receipt (`/commerce/sales-orders/{id}/receipt.pdf`). |
 | Delivery orders | Choose a confirmed sales order (or review drafts raised automatically when warehouse packing completes), save full or partial quantities, then ship and mark delivered, or mark a draft delivered directly. Print an A4 delivery order. |
 | Sales returns | Choose a confirmed sales order with delivered quantities, save full or partial return quantities, then receive or cancel. |
 | Customer prices | Maintain customer price groups and customer or group product price tiers with optional minimum quantity and validity dates. |
