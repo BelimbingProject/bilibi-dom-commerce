@@ -471,23 +471,26 @@ pub(crate) async fn run(
                 "status": "received",
             }),
         },
-        PlannedOperation {
-            key: "commerce.sales.return.transition".into(),
-            input: json!({
-                "company_id": COMPANY,
-                "id": split_return["id"],
-                "revision": 1,
-                "status": "cancelled",
-                "reason": "Wrong return quantities",
-            }),
-        },
     ];
+    let cancel_split_return = PlannedOperation {
+        key: "commerce.sales.return.transition".into(),
+        input: json!({
+            "company_id": COMPANY,
+            "id": split_return["id"],
+            "revision": 1,
+            "status": "cancelled",
+            "reason": "Wrong return quantities",
+        }),
+    };
     for key in ["commerce.sales.manage", "commerce.sales.confirm"] {
         grants
             .set_direct(db, admin, manager.user(), key, Some(Direct::Deny))
             .await?;
         let mut unexpected = Vec::new();
-        for operation in &protected_writes {
+        for operation in protected_writes
+            .iter()
+            .chain((key == "commerce.sales.manage").then_some(&cancel_split_return))
+        {
             let step = std::slice::from_ref(operation);
             let preview = plans.preview(db, &crate::Held(manager), step).await;
             let commit = plans.commit(db, manager, &crate::Held(manager), step).await;
@@ -519,6 +522,45 @@ pub(crate) async fn run(
     check(
         received["record"]["status"] == "received",
         "a draft counter sale return can be received after both grants are restored",
+    )?;
+
+    let retail_return = write(
+        db,
+        plans,
+        manager,
+        "commerce.sales.return.create",
+        json!({"company_id": COMPANY, "order_id": retail_id}),
+    )
+    .await?;
+    let cancel = [PlannedOperation {
+        key: "commerce.sales.return.transition".into(),
+        input: json!({
+            "company_id": COMPANY,
+            "number": retail_return["number"],
+            "revision": 1,
+            "status": "cancelled",
+            "reason": "Use counter sale Undo instead",
+        }),
+    }];
+    grants
+        .set_direct(
+            db,
+            admin,
+            manager.user(),
+            "commerce.sales.confirm",
+            Some(Direct::Deny),
+        )
+        .await?;
+    let preview = plans.preview(db, &crate::Held(manager), &cancel).await;
+    let commit = plans.commit(db, manager, &crate::Held(manager), &cancel).await;
+    grants
+        .set_direct(db, admin, manager.user(), "commerce.sales.confirm", None)
+        .await?;
+    check(
+        matches!(preview, Ok(v) if v["valid"] == true)
+            && matches!(commit, Ok(v)
+                if v["results"][0]["result"]["result"]["record"]["status"] == "cancelled"),
+        "a draft counter sale return can be cancelled with Manage alone",
     )?;
 
     // One-tap undo reverses stock (via received sales return) and money (via counter_sale_undone)

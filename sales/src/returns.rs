@@ -132,9 +132,9 @@ pub(crate) async fn prepare(
     if let Some(old) = &p.old {
         let to = required(v, "status", 20)?;
         crate::transitions::check_return(&old.status, &to)?;
-        let order_id = integer(&old.facts, "order_id")?;
-        let order = authorized_order(c, s, p.company, order_id).await?;
         if to == "received" {
+            let order_id = integer(&old.facts, "order_id")?;
+            let order = authorized_order(c, s, p.company, order_id).await?;
             check_confirmed(&order)?;
             if crate::external::is_marked(&order) {
                 return Err(crate::external::master("status"));

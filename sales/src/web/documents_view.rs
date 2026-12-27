@@ -305,7 +305,8 @@ pub(super) fn render_view(state: &DocState) -> Result<Html> {
             _ => vec![],
         },
         "return" => match state.record.as_ref().map(|r| r.status.as_str()) {
-            Some("draft") if state.return_write_allowed => vec!["received", "cancelled"],
+            Some("draft") if state.return_stock_allowed => vec!["received", "cancelled"],
+            Some("draft") => vec!["cancelled"],
             _ => vec![],
         },
         _ => match state.record.as_ref().map(|r| r.status.as_str()) {
@@ -353,9 +354,9 @@ pub(super) fn render_view(state: &DocState) -> Result<Html> {
             .label("Reason")
             .hint("Required when rejecting or cancelling."),
     ];
-    let confirmation = if let Some((_, _key, input)) =
-        state.pending.as_ref().filter(|_| state.return_write_allowed)
-    {
+    let confirmation = if let Some((_, _key, input)) = state.pending.as_ref().filter(|(_, _, input)| {
+        state.return_stock_allowed || (state.manage && text(input, "status") == "cancelled")
+    }) {
         let (consequence, detail, confirm) = quotation_confirm_copy(state.kind, input);
         render(&ConfirmDialog {
             id: "commerce-confirm",
@@ -594,7 +595,7 @@ pub(super) fn render_view(state: &DocState) -> Result<Html> {
         invoice_pending: state.invoice_receiver_mounted
             && state.invoice_draft
             && state.invoice_document_id.is_none(),
-        can_save_source: state.source.is_some() && state.return_write_allowed,
+        can_save_source: state.source.is_some() && state.return_stock_allowed,
         record_id: state.id.map(|id| id.to_string()).unwrap_or_default(),
         is_detail: state.id.is_some(),
         manage: state.manage,
