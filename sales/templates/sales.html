@@ -89,7 +89,7 @@
 {% call forms::section(labelledby=heading_id,heading=line_heading,description=line_description) %}
 {% if kind == "quotation" || kind == "order" %}{{ pickers[loop.index0] }}{% endif %}
 {% call forms::field_row(fields=row) %}{% endcall %}
-{% if let Some(margin) = margins.inline.get(loop.index0) %}{{ margin }}{% endif %}
+{% if !margins.inline.is_empty() %}{{ margins.inline[loop.index0] }}{% endif %}
 {% endcall %}
 {% endfor %}
 {% for margin in margins.summary %}{{ margin }}{% endfor %}
