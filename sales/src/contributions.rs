@@ -231,6 +231,7 @@ inventory::submit! {
             verbs: &["confirm", "fail"],
             capabilities: &[
                 C::tenant(VIEW),
+                C::tenant(crate::MARGIN_VIEW).describe("See costs and margins on draft quotations and sales orders."),
                 C::tenant(MANAGE),
                 C::tenant(CONFIRM),
                 C::tenant(crate::SETTINGS_MANAGE),
@@ -245,13 +246,14 @@ inventory::submit! {
                     grant_all: false,
                     capabilities: &[
                         VIEW,
+                        crate::MARGIN_VIEW,
                         MANAGE,
                         CONFIRM,
                         crate::SETTINGS_MANAGE,
                         crate::follow_up::MANAGE,
                     ],
                 },
-                RoleDefinition::staff(&[VIEW, MANAGE, CONFIRM, crate::follow_up::MANAGE]),
+                RoleDefinition::staff(&[VIEW, crate::MARGIN_VIEW, MANAGE, CONFIRM, crate::follow_up::MANAGE]),
             ],
             system_principals: &[
                 bilibi_authz::SystemPrincipalDefinition {

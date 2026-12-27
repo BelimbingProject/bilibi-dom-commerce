@@ -658,6 +658,7 @@ pub(super) fn render_view(state: &DocState) -> Result<Html> {
         shipping_fields,
         shipping_open,
         custom_controls: state.create_custom_html.clone(),
+        margins: &state.margins,
         lines: line_fields(state),
         order_prices_include_tax_baseline: if state.kind == "order" && !state.copies_quotation() {
             state
@@ -726,6 +727,7 @@ pub(super) fn render_view(state: &DocState) -> Result<Html> {
 #[derive(Template)]
 #[template(path = "sales.html")]
 struct View<'a> {
+    margins: &'a super::documents_margin::Margins,
     variant: PageVariant,
     create_title: &'a str,
     create_event: &'a str,
