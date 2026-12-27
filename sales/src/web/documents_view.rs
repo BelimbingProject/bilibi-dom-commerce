@@ -9,6 +9,7 @@ use super::{
         create_fields, displayed_tax_code, format_date, line_fields, render_detail_facts,
         render_shipping_facts, shipping_create_fields,
     },
+    documents_pickers::PRICES_INCLUDE_TAX,
     format_money, format_price, format_quantity, header_action_slot, path_for_kind, render,
     title_case, title_for_kind,
 };
@@ -658,6 +659,14 @@ pub(super) fn render_view(state: &DocState) -> Result<Html> {
         shipping_open,
         custom_controls: state.create_custom_html.clone(),
         lines: line_fields(state),
+        order_prices_include_tax_baseline: if state.kind == "order" && !state.copies_quotation() {
+            state
+                .form
+                .get(PRICES_INCLUDE_TAX)
+                .map(|value| if value == "true" { "true" } else { "false" })
+        } else {
+            None
+        },
         order_tax_baselines: if state.kind == "order" {
             (0..state.line_count)
                 .map(|i| {
@@ -749,6 +758,7 @@ struct View<'a> {
     shipping_open: bool,
     custom_controls: Vec<Html>,
     lines: Vec<Vec<Field>>,
+    order_prices_include_tax_baseline: Option<&'a str>,
     order_tax_baselines: Vec<(&'a str, &'a str)>,
     source_lines: Vec<Html>,
     pickers: Vec<Html>,

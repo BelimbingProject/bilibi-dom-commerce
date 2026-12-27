@@ -1,5 +1,7 @@
 //! Create-form fields and detail/shipping fact rendering for commerce documents.
-use super::{documents::DocState, format_money, render, title_case};
+use super::{
+    documents::DocState, documents_pickers::PRICES_INCLUDE_TAX, format_money, render, title_case,
+};
 use crate::{prepare::text, shipping, Record};
 use bilibi_database::Result;
 use bilibi_ui::*;
@@ -121,6 +123,15 @@ pub(super) fn create_fields(state: &DocState) -> Vec<Field> {
             form_field(state, "quotation_number", "Accepted quotation number")
                 .hint("Leave blank to enter the order yourself."),
         );
+        if !state.copies_quotation() {
+            fields.push(
+                form_field(state, PRICES_INCLUDE_TAX, "Prices include tax")
+                    .kind(InputKind::Switch)
+                    .hint(
+                        "Starts from the company setting. Save draft and Post counter sale both use it.",
+                    ),
+            );
+        }
     }
     fields
 }

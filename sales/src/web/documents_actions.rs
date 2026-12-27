@@ -1,6 +1,7 @@
 //! Event handling and contract submission for quotations, sales orders, deliveries and returns.
 use super::{
-    contract_error_message, custom_ui, documents::DocState, path_for_kind, posted, review_refusal,
+    contract_error_message, custom_ui, documents::DocState, documents_pickers::PRICES_INCLUDE_TAX,
+    path_for_kind, posted, review_refusal,
 };
 use crate::{contributions::PAGES, custom, prepare::text};
 use bilibi_agent_api::page::Call;
@@ -94,6 +95,18 @@ impl DocState {
                 }
             }
         }
+        if self.kind == "order" {
+            // A quotation order takes its pricing from the quotation.
+            let shown = self.form.get(PRICES_INCLUDE_TAX);
+            match shown.filter(|_| !self.copies_quotation()) {
+                Some(shown) => v[PRICES_INCLUDE_TAX] = json!(shown == "true"),
+                None => {
+                    v.as_object_mut()
+                        .expect("object input")
+                        .remove(PRICES_INCLUDE_TAX);
+                }
+            }
+        }
         if let Some(q) = self.order_quotation_number() {
             v["quotation_number"] = json!(q.parse::<i64>().unwrap_or(0));
             v.as_object_mut().expect("object input").remove("price_on");
@@ -112,7 +125,7 @@ impl DocState {
                 let rate = format!("line_{i}_tax_rate");
                 if self.kind != "order"
                     || self.tax_codes.is_none()
-                    || self.order_tax_overrides.contains(&rate)
+                    || self.order_tax.overrides.contains(&rate)
                 {
                     line["tax_rate"] = json!(self.form.get(&rate).map_or("", String::as_str));
                 }
@@ -173,14 +186,16 @@ impl DocState {
                         continue;
                     };
                     if field == "tax_rate" && value.trim().is_empty() {
-                        self.order_tax_overrides.remove(&key);
+                        self.order_tax.overrides.remove(&key);
                     } else if baseline.as_deref() != Some(value.as_str()) {
-                        self.order_tax_overrides.insert(key);
-                    } else if !self.order_tax_overrides.contains(&key) {
+                        self.order_tax.overrides.insert(key);
+                    } else if !self.order_tax.overrides.contains(&key) {
                         *value = self.form.get(&key).cloned().unwrap_or_default();
                     }
                 }
             }
+            self.order_tax
+                .reconcile_posted_prices_include_tax(&self.form, &mut next);
         }
         self.form = next;
         for (k, val) in preserved {
@@ -210,6 +225,7 @@ impl DocState {
                 self.editing = false;
                 self.errors.clear();
                 self.form.clear();
+                self.order_tax.clear();
                 if self.id.is_none() {
                     if let Some(id) = out["id"].as_i64().or_else(|| out["result"]["id"].as_i64()) {
                         let suffix = if key == "commerce.sales.counter_sale.post" {

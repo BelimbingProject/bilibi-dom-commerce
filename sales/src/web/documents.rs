@@ -23,7 +23,7 @@ use bilibi_ui::{
 use rust_decimal::Decimal;
 use serde_json::{json, Value};
 use std::{
-    collections::{BTreeMap, HashMap, HashSet},
+    collections::{BTreeMap, HashMap},
     str::FromStr,
     sync::{Arc, LazyLock},
 };
@@ -110,7 +110,7 @@ pub(super) struct DocState {
     pub(super) payment_term_choices: Vec<Choice>,
     pub(super) incoterms: Vec<Incoterm>,
     pub(super) payment_terms: Vec<PaymentTerm>,
-    pub(super) order_tax_overrides: HashSet<String>,
+    pub(super) order_tax: super::documents_pickers::OrderTaxState,
     pub(super) tax_codes: Option<Vec<bilibi_ports::TaxCode>>,
     pub(super) custom_defs: Vec<Definition>,
     pub(super) create_custom_html: Vec<Html>,
@@ -248,7 +248,7 @@ impl DocState {
             payment_term_choices: Vec::new(),
             incoterms: Vec::new(),
             payment_terms: Vec::new(),
-            order_tax_overrides: Default::default(),
+            order_tax: Default::default(),
             tax_codes: None,
             custom_defs: Vec::new(),
             create_custom_html: Vec::new(),
@@ -769,7 +769,7 @@ impl DocState {
     pub(super) fn open_new(&mut self) {
         self.editing = true;
         self.form.clear();
-        self.order_tax_overrides.clear();
+        self.order_tax.clear();
         self.form.insert("price_on".into(), self.today.clone());
         self.errors.clear();
         self.line_count = 1;

@@ -47,6 +47,9 @@
 {% call dialog::modal(id="commerce-create",title=create_title,cancel_event="close",width=bilibi_ui::ModalWidth::Wide,owns_flash=true,messages=flash,close_icon=true) %}
 {% for error in errors %}{% call feedback::alert(kind=bilibi_ui::StatusKind::Error) %}{{ error }}{% endcall %}{% endfor %}
 {% call forms::form(id="commerce-form",event="draft",change=true,submit_event=create_event) %}
+{% if let Some(baseline) = order_prices_include_tax_baseline %}
+<input type="hidden" data-filled-value name="form[prices_include_tax_baseline]" value="{{ baseline }}" />
+{% endif %}
 {% for (code, rate) in order_tax_baselines %}
 <input type="hidden" name="form[line_{{ loop.index0 }}_tax_code_baseline]" value="{{ code }}" />
 <input type="hidden" data-filled-value name="form[line_{{ loop.index0 }}_tax_rate_baseline]" value="{{ rate }}" />
