@@ -168,7 +168,7 @@ pub(crate) async fn run(
         .get(0);
     let has_desk: bool = checking
         .query_opt(
-            "SELECT 1 FROM user_desks d JOIN users u ON u.tenant_id=d.tenant_id AND u.person_id=d.person_id WHERE d.tenant_id=$1 AND u.id=$2 AND d.company_id=$3",
+            "SELECT 1 FROM user_desks d WHERE d.tenant_id=$1 AND d.user_id=$2 AND d.company_id=$3",
             &[&TENANT, &manager.user(), &second],
         )
         .await?
