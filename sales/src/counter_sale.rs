@@ -48,8 +48,6 @@ fn counter_schema() -> Value {
             json!({
                 "type": "array",
                 "description": "Line pricing reviewed by the cashier, in sale line order.",
-                "minItems": 1,
-                "maxItems": 100,
                 "items": {
                     "type": "object",
                     "required": ["product_id", "quantity", "unit_price", "tax_rate"],
