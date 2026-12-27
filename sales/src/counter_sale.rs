@@ -47,7 +47,7 @@ fn counter_schema() -> Value {
             "expected_lines".into(),
             json!({
                 "type": "array",
-                "description": "Line pricing reviewed by the cashier, in sale line order.",
+                "description": "Line pricing reviewed by the cashier, in sale line order. Requires currency_code and prices_include_tax, and expected_walk_in when no customer is selected.",
                 "items": {
                     "type": "object",
                     "required": ["product_id", "quantity", "unit_price", "tax_rate"],
@@ -58,6 +58,19 @@ fn counter_schema() -> Value {
                         "tax_code": {"type": "string", "maxLength": 50, "nullable": true},
                         "tax_rate": {"type": "string", "maxLength": 30}
                     }
+                }
+            }),
+        );
+        properties.insert(
+            "expected_walk_in".into(),
+            json!({
+                "type": "object",
+                "nullable": true,
+                "description": "Reviewed walk-in customer identity. Use null if the default walk-in person still needs to be created.",
+                "required": ["kind", "id"],
+                "properties": {
+                    "kind": {"type": "string", "enum": ["company", "person"]},
+                    "id": {"type": "integer", "minimum": 1}
                 }
             }),
         );
@@ -103,7 +116,16 @@ fn revision_of(v: &Value) -> Result<i64> {
         .ok_or_else(|| bilibi_database::Error::Internal.into())
 }
 
-fn check_expected_lines(input: &Value, facts: &Value) -> Result<()> {
+fn check_reviewed_basket(input: &Value, facts: &Value) -> Result<()> {
+    if let Some(expected) = input.get("expected_walk_in") {
+        let kind = facts["customer_kind"]
+            .as_str()
+            .ok_or(bilibi_database::Error::Internal)?;
+        let id = facts["customer_id"]
+            .as_i64()
+            .ok_or(bilibi_database::Error::Internal)?;
+        counter_settings::check_expected_walk_in(expected, (id > 0).then_some((kind, id)))?;
+    }
     let Some(expected) = input.get("expected_lines") else {
         return Ok(());
     };
@@ -204,6 +226,28 @@ async fn enrich_counter_input(
         ));
     }
 
+    if input.get("expected_lines").is_some() {
+        prepare::required(&input, "currency_code", 3)?;
+        if !input["prices_include_tax"].is_boolean() {
+            return Err(bilibi_agent_api::invalid(
+                "prices_include_tax",
+                "Specify whether the reviewed prices include tax.",
+            ));
+        }
+        if !has_code && input.get("expected_walk_in").is_none() {
+            return Err(bilibi_agent_api::invalid(
+                "expected_walk_in",
+                "Specify the reviewed walk-in customer, or null to create the default person.",
+            ));
+        }
+    }
+    if has_code && input.get("expected_walk_in").is_some() {
+        return Err(bilibi_agent_api::invalid(
+            "expected_walk_in",
+            "Omit the walk-in expectation when choosing a customer explicitly.",
+        ));
+    }
+
     if prepare::text(&input, "currency_code").is_empty() {
         let code = resolve_default_currency(c, scope, company, tx).await?;
         input["currency_code"] = json!(code);
@@ -295,7 +339,7 @@ impl WriteHandler for CounterSale {
             }
             let input = enrich_counter_input(c, s, company, v, None).await?;
             let mut review = preview_write(COUNTER_CREATED, c, s, &input).await?;
-            check_expected_lines(v, &review["facts"])?;
+            check_reviewed_basket(&input, &review["facts"])?;
             let currency_code = prepare::text(&review["facts"], "currency_code");
             let total = Decimal::from_str(prepare::text(&review["facts"], "total"))
                 .map_err(|_| bilibi_database::Error::Internal)?;
@@ -346,7 +390,16 @@ impl WriteHandler for CounterSale {
 
             let mut input = enrich_counter_input(tx.sql(), s, company, v, Some(tx)).await?;
             if prepare::text(&input, "customer_code").is_empty() {
-                let walk_in = counter_settings::resolve_or_create_walk_in(tx, s, company).await?;
+                let walk_in = counter_settings::resolve_or_create_walk_in(
+                    tx,
+                    s,
+                    company,
+                    input.get("expected_walk_in"),
+                )
+                .await?;
+                if input.get("expected_walk_in").is_some() {
+                    input["expected_walk_in"] = json!({"kind": walk_in.kind, "id": walk_in.id});
+                }
                 input["customer_kind"] = json!(walk_in.kind);
                 input["customer_code"] = json!(walk_in.code);
             }
@@ -354,7 +407,7 @@ impl WriteHandler for CounterSale {
             // Preview on the open transaction to compute exact rounded order total
             // and validate tenders before writing the draft order.
             let preview_doc = preview_on_tx(COUNTER_CREATED, tx, s, &input).await?;
-            check_expected_lines(v, &preview_doc["facts"])?;
+            check_reviewed_basket(&input, &preview_doc["facts"])?;
             let currency_code = prepare::text(&preview_doc["facts"], "currency_code").to_owned();
             let total = Decimal::from_str(prepare::text(&preview_doc["facts"], "total"))
                 .map_err(|_| bilibi_database::Error::Internal)?;
@@ -372,7 +425,7 @@ impl WriteHandler for CounterSale {
             }
 
             let order = commit_write(COUNTER_CREATED, tx, s, &input).await?;
-            check_expected_lines(v, &order["record"]["facts"])?;
+            check_reviewed_basket(&input, &order["record"]["facts"])?;
             // Writing resolves prices again. Roll back before confirmation if
             // the result differs from the payment validated against the preview.
             if let Some(tenders) = resolved_tenders {

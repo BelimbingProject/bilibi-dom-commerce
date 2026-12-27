@@ -292,6 +292,12 @@ impl DocState {
         if !self.counter.customer_kind.is_empty() && !self.counter.customer_code.is_empty() {
             input["customer_kind"] = json!(self.counter.customer_kind);
             input["customer_code"] = json!(self.counter.customer_code);
+        } else {
+            input["expected_walk_in"] = json!(self
+                .counter
+                .walk_in_customer
+                .as_ref()
+                .map(|(kind, id)| json!({"kind": kind, "id": id})));
         }
         if !self.counter.reference.trim().is_empty() {
             input["reference"] = json!(self.counter.reference.trim());

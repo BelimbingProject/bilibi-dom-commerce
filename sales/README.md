@@ -41,7 +41,7 @@ Quantities, prices and rates are exact decimal strings with at most four decimal
 
 ### Counter sale review
 
-Supply `expected_lines` in sale line order when posting against a reviewed basket. The operation compares each reviewed line with the resolved sale lines during preview and again during commit, before confirmation. A mismatch refuses the sale even when the total is unchanged. With tenders, commit also checks that the written total still matches the applied payment. See the [operation schema](src/counter_sale.rs) for the input fields.
+Supply `expected_lines` in sale line order along with the reviewed `currency_code` and boolean `prices_include_tax`. For a reviewed walk-in sale, also supply `expected_walk_in` with the displayed customer's `kind` and record `id`, or set it to null if the default walk-in person still needs to be created. Preview and commit check that the operation resolves the reviewed walk-in customer and line pricing. A mismatch refuses the sale even when the total is unchanged. With tenders, commit also checks that the written total still matches the applied payment. See the [operation schema](src/counter_sale.rs) for the input fields.
 
 ### Direct invoicing
 

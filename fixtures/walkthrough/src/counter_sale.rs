@@ -12,6 +12,7 @@ async fn check_reviewed_prices(
     checking: &Checking,
     manager: &Scope,
     first_product: i64,
+    walk_in_id: i64,
 ) -> Result<()> {
     let product = write(
         db,
@@ -67,6 +68,74 @@ async fn check_reviewed_prices(
     sale["expected_lines"][1]["unit_price"] = json!("12.75");
     sale["expected_lines"][1]["tax_rate"] = json!("6");
     let changed_tax = write(db, plans, manager, post, sale.clone()).await;
+    sale["expected_lines"][1]["tax_rate"] = json!("8.00");
+    for field in ["currency_code", "prices_include_tax"] {
+        let mut incomplete = sale.clone();
+        incomplete.as_object_mut().unwrap().remove(field);
+        incomplete["tenders"] = json!([{"method": "card"}]);
+        let preview = plans
+            .preview(
+                db,
+                &crate::Held(manager),
+                &[PlannedOperation {
+                    key: post.into(),
+                    input: incomplete.clone(),
+                }],
+            )
+            .await
+            .map_err(|_| bilibi_database::Error::Invalid)?;
+        check(
+            preview["results"][0]["error"]["fields"][field][0].is_string()
+                && write(db, plans, manager, post, incomplete).await.is_err(),
+            "a reviewed sale with an open card amount requires explicit pricing terms",
+        )?;
+    }
+
+    let mut stale_walk_in = sale.clone();
+    let request = stale_walk_in.as_object_mut().unwrap();
+    request.remove("customer_kind");
+    request.remove("customer_code");
+    stale_walk_in["expected_walk_in"] = json!({"kind": "person", "id": walk_in_id});
+    stale_walk_in["lines"][0]["unit_price"] = json!("7.25");
+    stale_walk_in["lines"][1]["unit_price"] = json!("12.75");
+    let save_walk_in = "commerce.sales.counter_config.save";
+    let config = |kind: &str, code: &str| {
+        json!({"company_id": COMPANY, "walk_in_customer_kind": kind, "walk_in_customer_code": code})
+    };
+    write(
+        db,
+        plans,
+        manager,
+        save_walk_in,
+        config("company", "company_002"),
+    )
+    .await?;
+    let preview = plans
+        .preview(
+            db,
+            &crate::Held(manager),
+            &[PlannedOperation {
+                key: post.into(),
+                input: stale_walk_in.clone(),
+            }],
+        )
+        .await
+        .map_err(|_| bilibi_database::Error::Invalid)?;
+    let wrong_customer = write(db, plans, manager, post, stale_walk_in).await;
+    write(
+        db,
+        plans,
+        manager,
+        save_walk_in,
+        config("person", "walk_in"),
+    )
+    .await?;
+    check(
+        preview["results"][0]["error"]["fields"]["expected_walk_in"][0].is_string()
+            && wrong_customer.is_err(),
+        "an unchanged MYR 20 sale cannot post to a replacement walk-in customer",
+    )?;
+
     let after: i64 = checking
         .query_one(order_count, &[&TENANT, &COMPANY])
         .await?
@@ -76,7 +145,6 @@ async fn check_reviewed_prices(
         "an unchanged MYR 20 payment cannot post unseen line prices or inclusive tax",
     )?;
 
-    sale["expected_lines"][1]["tax_rate"] = json!("8.00");
     let posted = write(db, plans, manager, post, sale).await?;
     let facts = &posted["order"]["facts"];
     check(
@@ -253,6 +321,7 @@ pub(crate) async fn run(
             "currency_code": "MYR",
             "price_on": day,
             "prices_include_tax": true,
+            "expected_walk_in": null,
             "lines": [
                 {
                     "description": "Butter croissant",
@@ -571,7 +640,7 @@ pub(crate) async fn run(
         "a named customer's counter sale takes their price tier and splits across card and QR",
     )?;
 
-    check_reviewed_prices(db, plans, checking, manager, product_id).await?;
+    check_reviewed_prices(db, plans, checking, manager, product_id, walk_in_id).await?;
 
     write(
         db,
