@@ -165,7 +165,8 @@ pub(crate) async fn run(
         "backfill preserves shipped lots and oldest-first lines",
     )?;
     let pages = services.get::<PageService<Scope, Error>>("commerce/sales.pages")?;
-    let cred = "commerce-lot-ui-walkthrough";
+    let credential = crate::external_source::credential(db, services).await?;
+    let cred = credential.as_str();
     let empty_query = HashMap::new();
     let shipped_path = HashMap::from([("id".into(), upg_shipped_id.to_string())]);
     let mut shipped_page = pages

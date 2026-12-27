@@ -135,7 +135,7 @@ async fn event_count(checking: &Checking, name: &str, subject: &str) -> Result<i
         .get(0))
 }
 
-async fn credential(db: &mut Db, services: &Services) -> Result<String> {
+pub(crate) async fn credential(db: &mut Db, services: &Services) -> Result<String> {
     Ok(services
         .get::<bilibi_user::UserService>("core/user.accounts")?
         .login(
