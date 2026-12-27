@@ -3,8 +3,22 @@ use crate::{check, write, COMPANY, TENANT};
 use bilibi_agent_api::{plans::Plans, Error as AgentError, Registry};
 use bilibi_commerce_sales::Sales;
 use bilibi_database::{Db, Error, Result};
+use bilibi_module_registry::Services;
 use bilibi_tenancy::{Authentication, Scope};
+use bilibi_ui::page::{PageRequest, PageService};
 use serde_json::{json, Value};
+use std::collections::HashMap;
+
+fn text_cells(html: &str) -> Vec<&str> {
+    html.split_once("item-sales")
+        .map_or("", |(_, rest)| rest)
+        .split('>')
+        .skip(1)
+        .filter_map(|part| part.split('<').next())
+        .map(str::trim)
+        .filter(|text| !text.is_empty())
+        .collect()
+}
 
 const OTHER_TENANT: i64 = 2;
 const OTHER_COMPANY: i64 = 100;
@@ -24,6 +38,7 @@ fn outcome(result: &std::result::Result<Value, AgentError>) -> &'static str {
 
 pub(crate) async fn run(
     db: &mut Db,
+    services: &Services,
     registry: &Registry,
     plans: &Plans,
     sales: &Sales,
@@ -70,6 +85,55 @@ pub(crate) async fn run(
             "sales by item excludes shelf tax and nets received returns and counter undo exactly once",
         )?;
     }
+    let pages = services.get::<PageService<Scope, Error>>("commerce/sales.pages")?;
+    let items_query = |measure: &str| {
+        HashMap::from([
+            ("tab".into(), "items".into()),
+            ("company".into(), COMPANY.to_string()),
+            ("measure".into(), measure.into()),
+        ])
+    };
+    let sales_html = pages
+        .0
+        .render(PageRequest {
+            db,
+            operation: "orders",
+            scope: Some(manager),
+            path: &HashMap::new(),
+            query: &items_query("sales"),
+            body: &[],
+            framed: false,
+        })
+        .await?
+        .html;
+    let sales_cells = text_cells(&sales_html);
+    check(
+        sales_cells.contains(&"Counter cup")
+            && sales_cells.contains(&"11.81")
+            && sales_cells.iter().filter(|&&cell| cell == "0.00").count() >= 6
+            && !sales_cells.contains(&"0"),
+        "sales by item page formats empty net sales cells with the currency's decimals",
+    )?;
+    let qty_html = pages
+        .0
+        .render(PageRequest {
+            db,
+            operation: "orders",
+            scope: Some(manager),
+            path: &HashMap::new(),
+            query: &items_query("quantity"),
+            body: &[],
+            framed: false,
+        })
+        .await?
+        .html;
+    let qty_cells = text_cells(&qty_html);
+    check(
+        qty_cells.contains(&"Counter cup")
+            && qty_cells.contains(&"1")
+            && qty_cells.iter().filter(|&&cell| cell == "0").count() >= 6,
+        "sales by item quantity page shows integer zero for inactive days",
+    )?;
     for (reader, company) in [(outsider, COMPANY), (manager, OTHER_COMPANY)] {
         let denied = registry
             .read(db, reader, key, &json!({"company_id":company}))

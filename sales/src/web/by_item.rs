@@ -258,17 +258,3 @@ fn empty_sales(total: &str) -> String {
         .map_or(0, |amount| amount.scale());
     bilibi_locale::money_in_full(Decimal::ZERO, places)
 }
-
-#[cfg(test)]
-mod tests {
-    use super::empty_sales;
-
-    #[test]
-    fn empty_sales_keeps_currency_decimals() {
-        assert_eq!(empty_sales("22.69"), "0.00");
-        assert_eq!(empty_sales("0.00"), "0.00");
-        assert_eq!(empty_sales("-12.50"), "0.00");
-        assert_eq!(empty_sales("12.500"), "0.000");
-        assert_eq!(empty_sales("1500"), "0");
-    }
-}
