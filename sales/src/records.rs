@@ -88,7 +88,7 @@ static GRID: GridContribution = GridContribution {
             "commerce_sales_quotations",
             "Quotations",
             VIEW,
-            Source::tenant("SELECT id, number::text AS code, custom_fields FROM commerce_sales_documents WHERE tenant_id=$1 AND kind='quotation' AND ($2::bigint=0 OR company_id IN (SELECT d.company_id FROM user_desks d JOIN users u ON u.tenant_id=d.tenant_id AND u.person_id=d.person_id AND u.kind='staff' AND u.deleted_at IS NULL WHERE d.tenant_id=$1 AND u.id=$2))"),
+            Source::tenant("SELECT id, number::text AS code, custom_fields FROM commerce_sales_documents WHERE tenant_id=$1 AND kind='quotation' AND ($2::bigint=0 OR company_id IN (SELECT d.company_id FROM user_desks d JOIN users u ON u.tenant_id=d.tenant_id AND u.id=d.user_id AND u.kind='staff' AND u.deleted_at IS NULL WHERE d.tenant_id=$1 AND u.id=$2))"),
             "id",
             DOC_FIELDS,
         )
@@ -98,7 +98,7 @@ static GRID: GridContribution = GridContribution {
             "commerce_sales_orders",
             "Sales orders",
             VIEW,
-            Source::tenant("SELECT id, number::text AS code, custom_fields FROM commerce_sales_documents WHERE tenant_id=$1 AND kind='order' AND ($2::bigint=0 OR company_id IN (SELECT d.company_id FROM user_desks d JOIN users u ON u.tenant_id=d.tenant_id AND u.person_id=d.person_id AND u.kind='staff' AND u.deleted_at IS NULL WHERE d.tenant_id=$1 AND u.id=$2))"),
+            Source::tenant("SELECT id, number::text AS code, custom_fields FROM commerce_sales_documents WHERE tenant_id=$1 AND kind='order' AND ($2::bigint=0 OR company_id IN (SELECT d.company_id FROM user_desks d JOIN users u ON u.tenant_id=d.tenant_id AND u.id=d.user_id AND u.kind='staff' AND u.deleted_at IS NULL WHERE d.tenant_id=$1 AND u.id=$2))"),
             "id",
             DOC_FIELDS,
         )
@@ -108,7 +108,7 @@ static GRID: GridContribution = GridContribution {
             "commerce_sales_deliveries",
             "Delivery orders",
             VIEW,
-            Source::tenant("SELECT id, number::text AS code FROM commerce_sales_documents WHERE tenant_id=$1 AND kind='delivery' AND ($2::bigint=0 OR company_id IN (SELECT d.company_id FROM user_desks d JOIN users u ON u.tenant_id=d.tenant_id AND u.person_id=d.person_id AND u.kind='staff' AND u.deleted_at IS NULL WHERE d.tenant_id=$1 AND u.id=$2))"),
+            Source::tenant("SELECT id, number::text AS code FROM commerce_sales_documents WHERE tenant_id=$1 AND kind='delivery' AND ($2::bigint=0 OR company_id IN (SELECT d.company_id FROM user_desks d JOIN users u ON u.tenant_id=d.tenant_id AND u.id=d.user_id AND u.kind='staff' AND u.deleted_at IS NULL WHERE d.tenant_id=$1 AND u.id=$2))"),
             "id",
             PLAIN_FIELDS,
         )
@@ -118,7 +118,7 @@ static GRID: GridContribution = GridContribution {
             "commerce_sales_returns",
             "Sales returns",
             VIEW,
-            Source::tenant("SELECT id, number::text AS code FROM commerce_sales_documents WHERE tenant_id=$1 AND kind='return' AND ($2::bigint=0 OR company_id IN (SELECT d.company_id FROM user_desks d JOIN users u ON u.tenant_id=d.tenant_id AND u.person_id=d.person_id AND u.kind='staff' AND u.deleted_at IS NULL WHERE d.tenant_id=$1 AND u.id=$2))"),
+            Source::tenant("SELECT id, number::text AS code FROM commerce_sales_documents WHERE tenant_id=$1 AND kind='return' AND ($2::bigint=0 OR company_id IN (SELECT d.company_id FROM user_desks d JOIN users u ON u.tenant_id=d.tenant_id AND u.id=d.user_id AND u.kind='staff' AND u.deleted_at IS NULL WHERE d.tenant_id=$1 AND u.id=$2))"),
             "id",
             PLAIN_FIELDS,
         )

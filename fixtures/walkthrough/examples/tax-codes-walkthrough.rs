@@ -310,29 +310,8 @@ async fn main() -> Result<()> {
             (raw_admin, operator)
         };
         db.release();
-        let person = if let Some(p) = raw_admin.actor().person() {
-            p
-        } else {
-            let created = write(
-                db,
-                &plans,
-                &operator,
-                "core.person.create",
-                json!({"name": "Tax Proof Admin", "kind": "human"}),
-            )
-            .await?;
-            let pid = bilibi_person::PersonId::new(created["id"].as_i64().ok_or(Error::Invalid)?)
-                .map_err(|_| Error::Invalid)?;
-            users
-                .link_person(db, &operator, ADMIN, pid)
-                .await
-                .map_err(|_| Error::Invalid)?;
-            pid
-        };
         if raw_admin.current_company().is_none() {
-            users
-                .set_desk(db, &operator, COMPANY, person.get(), true)
-                .await?;
+            users.set_desk(db, &operator, COMPANY, ADMIN, true).await?;
         }
         let client = db.get().await?;
         auth.authenticate(&**client, TENANT, ADMIN, "tax-walkthrough".into())

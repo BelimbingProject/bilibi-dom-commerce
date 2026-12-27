@@ -218,12 +218,7 @@ async fn grant_tenant_owner_to_manager(grants: &Grants, db: &mut Db, admin: &Sco
     Ok(())
 }
 
-async fn give_admin_desk(
-    db: &mut Db,
-    plans: &Plans,
-    services: &Services,
-    auth: &Authentication,
-) -> Result<Scope> {
+async fn give_admin_desk(db: &mut Db, services: &Services, auth: &Authentication) -> Result<Scope> {
     let admin = {
         let client = db.get().await?;
         auth.authenticate(&**client, TENANT, ADMIN, "walkthrough".into())
@@ -236,29 +231,8 @@ async fn give_admin_desk(
     };
     db.release();
     let users = services.get::<bilibi_user::UserService>("core/user.accounts")?;
-    let person = if let Some(person) = admin.actor().person() {
-        person
-    } else {
-        let created = write(
-            db,
-            plans,
-            &operator,
-            "core.person.create",
-            json!({"name":"Commerce packing proof admin","kind":"human"}),
-        )
-        .await?;
-        let pid = bilibi_person::PersonId::new(created["id"].as_i64().ok_or(Error::Invalid)?)
-            .map_err(|_| Error::Invalid)?;
-        users
-            .link_person(db, &operator, ADMIN, pid)
-            .await
-            .map_err(|_| Error::Invalid)?;
-        pid
-    };
     if admin.current_company().is_none() {
-        users
-            .set_desk(db, &operator, COMPANY, person.get(), true)
-            .await?;
+        users.set_desk(db, &operator, COMPANY, ADMIN, true).await?;
     }
     let client = db.get().await?;
     let refreshed = auth
@@ -367,7 +341,7 @@ pub async fn run(url: &str) -> Result<()> {
     let sales = services.get::<Sales>(SALES_SERVICE)?;
     let checking = bilibi_walkthrough_fixture::checking().await?;
 
-    let admin = give_admin_desk(db, &plans, &services, &auth).await?;
+    let admin = give_admin_desk(db, &services, &auth).await?;
     let has_supply_chain = modules.iter().any(|m| m.id == "supply_chain/warehouse");
     grant_tenant_owner_to_manager(&grants, db, &admin).await?;
     let manager = {
