@@ -151,10 +151,8 @@ pub(super) fn render_lines_table(
 ) -> Result<Html> {
     let kind = state.kind;
     let places = state.places;
-    let editable_delivery_lots = kind == "delivery"
-        && state.manage
-        && matches!(record.status.as_str(), "draft" | "shipped")
-        && !crate::external::is_marked(record);
+    let editable_delivery_lots =
+        kind == "delivery" && state.manage && crate::delivery_lots::can_edit_lots(record);
     let columns: &[(&str, &str, &str, bool)] = match kind {
         "delivery" => &[
             ("description", "Description", "Description", false),

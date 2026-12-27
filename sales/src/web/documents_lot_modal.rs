@@ -1,4 +1,4 @@
-//! Structured `Lots for line N` modal editor on draft and shipped delivery
+//! Structured `Lots for line N` modal editor on draft delivery
 //! detail pages (`open_delivery_lots`, `close_delivery_lots`, `save_delivery_lot`).
 use super::{
     contract_error_message,
@@ -60,10 +60,11 @@ impl DocState {
                 if self.kind != "delivery" || !self.manage {
                     return Ok(true);
                 }
-                let Some(record) = self.record.as_ref().filter(|r| {
-                    matches!(r.status.as_str(), "draft" | "shipped")
-                        && !crate::external::is_marked(r)
-                }) else {
+                let Some(record) = self
+                    .record
+                    .as_ref()
+                    .filter(|r| crate::delivery_lots::can_edit_lots(r))
+                else {
                     return Ok(true);
                 };
                 let Ok(line_no) = text(v, "line").trim().parse::<i64>() else {

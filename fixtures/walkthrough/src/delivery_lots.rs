@@ -1,6 +1,6 @@
 //! Regression checks for delivery lot upgrades, source-order switching in the
 //! create dialog, structured punctuation/grouping round-trips, shipped-delivery
-//! lot editing, and Base Events / Queue 100-member & 64 KB payload bounds.
+//! lot preservation, and Base Events / Queue 100-member & 64 KB payload bounds.
 use crate::{
     check, create_confirmed_order, enqueue_synthetic_packing_event, run_until, wait_for_intake,
     write, COMPANY, TENANT,
@@ -29,10 +29,7 @@ pub(crate) async fn run(
     checking: &Checking,
     manager: &Scope,
 ) -> Result<()> {
-    // 1. Pre-upgrade backfill: pending packed draft and shipped deliveries
-    //    gain lot allocations from staged parts, ignore 128-char potentially
-    //    truncated prefixes, preserve explicit choices, and emit backfilled
-    //    lots when delivered.
+    // 1. Backfill only drafts. Shipping freezes both explicit lots and oldest-first lines.
     let (upg_ord_id, _upg_ord_num) =
         create_confirmed_order(db, plans, manager, "PO-UPG-BACKFILL").await?;
     let upg_draft = write(
@@ -60,7 +57,10 @@ pub(crate) async fn run(
         json!({
             "company_id": COMPANY,
             "order_id": upg_ord_id,
-            "lines": [{"order_line_number": 1, "quantity": "1"}]
+            "lines": [
+                {"order_line_number": 1, "quantity": "1", "lot_code": "LOT-SHIPPED-B"},
+                {"order_line_number": 2, "quantity": "1"}
+            ]
         }),
     )
     .await?;
@@ -120,7 +120,7 @@ pub(crate) async fn run(
             .execute(
                 "INSERT INTO commerce_sales_packing_parts \
                  (tenant_id, company_id, intake_id, part_index, event_id, event_key, source_order_line_number, lot_code, quantity) \
-                 VALUES ($1, $2, $3, 1, 910201, 'upg:9102:1', 1, 'LOT-SHIPPED-B', 1.0)",
+                 VALUES ($1, $2, $3, 1, 910201, 'upg:9102:1', 2, 'LOT-LATE', 1.0)",
                 &[&TENANT, &COMPANY, &intake_b],
             )
             .await?;
@@ -134,8 +134,8 @@ pub(crate) async fn run(
             .await?
             .get(0);
         check(
-            updated_first == 2 && updated_second == 0,
-            "packed delivery lot backfill updates pending draft and shipped deliveries idempotently",
+            updated_first == 1 && updated_second == 0,
+            "packed delivery lot backfill updates only drafts and is idempotent",
         )?;
     }
     db.release();
@@ -153,30 +153,71 @@ pub(crate) async fn run(
         "backfill bounds part order to stored quantity, skips 128-char truncated prefix, and preserves explicit choices",
     )?;
 
-    // Shipped delivery lot editor works before delivery and emits updated lot.
     let after_shipped = sales
         .get(db, manager, COMPANY, "delivery", upg_shipped_id)
         .await?;
+    let shipped_lines = &after_shipped.facts["lines"];
     check(
-        after_shipped.facts["lines"][0]["lot_code"] == "LOT-SHIPPED-B",
-        "backfill populates shipped-but-not-delivered packed delivery",
+        shipped_lines[0]["lot_code"] == "LOT-SHIPPED-B"
+            && shipped_lines[0]["lots"] == json!([{"lot_code": "LOT-SHIPPED-B", "quantity": "1"}])
+            && shipped_lines[1]["lot_code"].is_null()
+            && shipped_lines[1]["lots"].is_null(),
+        "backfill preserves shipped lots and oldest-first lines",
     )?;
-    let edited_shipped = write(
-        db,
-        plans,
-        manager,
-        "commerce.sales.delivery.update",
-        json!({
-            "company_id": COMPANY,
-            "id": upg_shipped_id,
-            "revision": upg_shipped_rev,
-            "lines": [{"line_number": 1, "lot_code": "LOT-SHIPPED-OVERRIDE"}]
-        }),
-    )
-    .await?;
-    let edited_shipped_rev = edited_shipped["record"]["revision"]
-        .as_i64()
-        .ok_or(Error::Invalid)?;
+    let pages = services.get::<PageService<Scope, Error>>("commerce/sales.pages")?;
+    let cred = "commerce-lot-ui-walkthrough";
+    let empty_query = HashMap::new();
+    let shipped_path = HashMap::from([("id".into(), upg_shipped_id.to_string())]);
+    let mut shipped_page = pages
+        .0
+        .mount(PageRequest {
+            db,
+            operation: "delivery",
+            scope: Some(manager),
+            path: &shipped_path,
+            query: &empty_query,
+            body: &[],
+            framed: false,
+        })
+        .await?
+        .ok_or(Error::Internal)?;
+    let shipped_html = shipped_page
+        .update(LiveRequest {
+            db,
+            scope: manager,
+            credential: cred,
+            input: LiveInput::Params(&empty_query),
+        })
+        .await?
+        .html;
+    check(
+        shipped_html.contains("LOT-SHIPPED-B") && !shipped_html.contains("edit-delivery-lot-"),
+        "shipped delivery shows its lot without an edit button",
+    )?;
+    for patch in [
+        json!({"line_number": 1, "lot_code": "LOT-SHIPPED-OVERRIDE"}),
+        json!({"line_number": 1, "lots": []}),
+        json!({"line_number": 2, "lot_code": "LOT-LATE"}),
+    ] {
+        check(
+            write(
+                db,
+                plans,
+                manager,
+                "commerce.sales.delivery.update",
+                json!({
+                    "company_id": COMPANY,
+                    "id": upg_shipped_id,
+                    "revision": upg_shipped_rev,
+                    "lines": [patch]
+                }),
+            )
+            .await
+            .is_err(),
+            "shipped delivery refuses changing, clearing or adding lots",
+        )?;
+    }
+    // The original revision must still work after every rejected edit.
     write(
         db,
         plans,
@@ -185,36 +226,40 @@ pub(crate) async fn run(
         json!({
             "company_id": COMPANY,
             "id": upg_shipped_id,
-            "revision": edited_shipped_rev,
+            "revision": upg_shipped_rev,
             "status": "delivered"
         }),
     )
     .await?;
-    let shipped_ev: Value = checking
-        .query_one(
-            "SELECT payload FROM base_events WHERE tenant_id=$1 AND name='commerce/sales.delivery_delivered' AND subject=$2",
-            &[&TENANT, &format!("delivery:{upg_shipped_id}")],
-        )
-        .await?
-        .get(0);
-    check(
-        shipped_ev["lines"][0]["lot_code"] == "LOT-SHIPPED-OVERRIDE",
-        "shipped delivery accepts lot update before delivery and publishes updated lot",
-    )?;
+    for (index, line) in shipped_lines
+        .as_array()
+        .ok_or(Error::Invalid)?
+        .iter()
+        .enumerate()
+    {
+        let shipped_ev: Value = checking
+            .query_one(
+                "SELECT payload FROM base_events WHERE tenant_id=$1 AND name='commerce/sales.delivery_delivered' AND subject=$2 AND payload->>'part_index'=$3",
+                &[&TENANT, &format!("delivery:{upg_shipped_id}"), &(index + 1).to_string()],
+            )
+            .await?
+            .get(0);
+        check(
+            &shipped_ev["lines"][0] == line,
+            "stock receives the exact line shipped by sales",
+        )?;
+    }
 
     // 2. Live UI regression: changing source sales order in + Delivery order
     //    discards stale typed lots, reloading same source preserves edits, and
     //    punctuation ("LOT: 4") + 4-digit ("1234") structured modal edits
     //    round-trip verbatim without comma/colon reinterpretation.
-    let pages = services.get::<PageService<Scope, Error>>("commerce/sales.pages")?;
     let contracts = services.get::<PageContracts>("base/agent_api.page_contracts")?;
-    let cred = "commerce-lot-ui-walkthrough";
 
     let (ord_a_id, ord_a_num) = create_confirmed_order(db, plans, manager, "PO-UI-A").await?;
     let (ord_b_id, ord_b_num) = create_confirmed_order(db, plans, manager, "PO-UI-B").await?;
 
     let empty_path = HashMap::new();
-    let empty_query = HashMap::new();
     let mut list_state = pages
         .0
         .mount(PageRequest {

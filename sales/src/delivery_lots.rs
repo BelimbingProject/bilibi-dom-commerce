@@ -14,6 +14,20 @@ pub(crate) const MAX_ENCODED_BYTES: usize = 65_536;
 const WORST_ID: i64 = i64::MAX;
 const WORST_NUMBER: &str = "9223372036854775807";
 
+pub(crate) fn require_draft(status: &str) -> Result<()> {
+    if status != "draft" {
+        return Err(bilibi_agent_api::invalid(
+            "status",
+            "Change lots while the delivery order is still a draft.",
+        ));
+    }
+    Ok(())
+}
+
+pub(crate) fn can_edit_lots(record: &Record) -> bool {
+    record.status == "draft" && !crate::external::is_marked(record)
+}
+
 /// Packing and delivery identify stock by the entire code. Never shorten it
 /// to fit a display field, since distinct lots can share a prefix.
 pub(crate) fn valid_lot_code(code: &str) -> bool {

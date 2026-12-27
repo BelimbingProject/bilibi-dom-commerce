@@ -473,12 +473,7 @@ fn preview_dependent_delivery_update(
         return Err(bilibi_agent_api::record_changed(current_rev));
     }
     let current_status = tracked_status(c, step);
-    if !matches!(current_status, "draft" | "shipped") {
-        return Err(bilibi_agent_api::invalid(
-            "status",
-            "Lots can only be changed before the delivery order is marked delivered.",
-        ));
-    }
+    crate::delivery_lots::require_draft(current_status)?;
     crate::external::refuse_fields(v, "delivery.update")?;
     crate::delivery::validate_update_shape(company, v, None)?;
     let next_rev = current_rev + 1;
