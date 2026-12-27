@@ -135,7 +135,6 @@ pub(crate) async fn prepare(
         if to == "received" {
             let order_id = integer(&old.facts, "order_id")?;
             let order = authorized_order(c, s, p.company, order_id).await?;
-            check_confirmed(&order)?;
             if crate::external::is_marked(&order) {
                 return Err(crate::external::master("status"));
             }
@@ -193,7 +192,6 @@ pub(crate) async fn prepare(
         .map_err(bilibi_database::Error::from)?
     };
     let order = authorized_order(c, s, p.company, order_id).await?;
-    check_confirmed(&order)?;
     if crate::external::is_marked(&order) {
         return Err(crate::external::master("order_id"));
     }
@@ -382,15 +380,11 @@ async fn authorized_order(c: &dyn OperationClient, s: &Scope, co: i64, id: i64) 
     if is_counter_order(&order) {
         crate::authorize(c, s, co, CONFIRM).await?;
     }
-    Ok(order)
-}
-
-fn check_confirmed(order: &Record) -> Result<()> {
     if order.status != "confirmed" {
         return Err(bilibi_agent_api::invalid(
             "order_id",
             "Choose a confirmed sales order.",
         ));
     }
-    Ok(())
+    Ok(order)
 }

@@ -552,7 +552,9 @@ pub(crate) async fn run(
         )
         .await?;
     let preview = plans.preview(db, &crate::Held(manager), &cancel).await;
-    let commit = plans.commit(db, manager, &crate::Held(manager), &cancel).await;
+    let commit = plans
+        .commit(db, manager, &crate::Held(manager), &cancel)
+        .await;
     grants
         .set_direct(db, admin, manager.user(), "commerce.sales.confirm", None)
         .await?;

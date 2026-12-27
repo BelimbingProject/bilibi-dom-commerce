@@ -116,7 +116,10 @@ pub(super) fn render_view(state: &DocState) -> Result<Html> {
             if has_returnable
                 && (!crate::returns::is_counter_order(record) || state.can_sell_at_counter())
             {
-                return_link = format!("/commerce/sales-returns?order_number={}", record.code);
+                return_link = format!(
+                    "/commerce/sales-returns?company={}&order_number={}",
+                    record.company_id, record.code
+                );
             }
         }
         if crate::external::is_marked(record) {
@@ -354,9 +357,10 @@ pub(super) fn render_view(state: &DocState) -> Result<Html> {
             .label("Reason")
             .hint("Required when rejecting or cancelling."),
     ];
-    let confirmation = if let Some((_, _key, input)) = state.pending.as_ref().filter(|(_, _, input)| {
-        state.return_stock_allowed || (state.manage && text(input, "status") == "cancelled")
-    }) {
+    let confirmation = if let Some((_, _key, input)) =
+        state.pending.as_ref().filter(|(_, _, input)| {
+            state.return_stock_allowed || (state.manage && text(input, "status") == "cancelled")
+        }) {
         let (consequence, detail, confirm) = quotation_confirm_copy(state.kind, input);
         render(&ConfirmDialog {
             id: "commerce-confirm",

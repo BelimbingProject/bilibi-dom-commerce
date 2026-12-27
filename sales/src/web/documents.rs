@@ -412,6 +412,14 @@ impl DocState {
                 current_company(s),
                 &allowed,
             );
+            if self.kind == "return"
+                && self.source_requested
+                && self.company_touched
+                && !self.form.contains_key("company_id")
+            {
+                let issuer = selected.ok_or(Error::NotFound)?;
+                self.form.insert("company_id".into(), issuer.to_string());
+            }
             self.list.filters.insert(
                 "company".into(),
                 selected.map(|id| id.to_string()).unwrap_or_default(),
