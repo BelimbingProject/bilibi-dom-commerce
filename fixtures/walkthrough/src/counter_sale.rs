@@ -1,6 +1,7 @@
 //! A counter sale posts an order and its delivered delivery in one step.
 use crate::{check, write, COMPANY, TENANT};
 use bilibi_agent_api::plans::{PlannedOperation, Plans};
+use bilibi_authz::grants::{Direct, Grants};
 use bilibi_database::{Db, Result};
 use bilibi_tenancy::Scope;
 use bilibi_walkthrough_fixture::Checking;
@@ -159,6 +160,8 @@ pub(crate) async fn run(
     plans: &Plans,
     checking: &Checking,
     manager: &Scope,
+    grants: &Grants,
+    admin: &Scope,
 ) -> Result<()> {
     let customer: i64 = checking
         .query_one(
@@ -424,6 +427,29 @@ pub(crate) async fn run(
             && split["change_due"] == "0.00",
         "split cash + QR counter sale reuses the company walk-in customer",
     )?;
+
+    let undo = [PlannedOperation {
+        key: "commerce.sales.counter_sale.undo".into(),
+        input: json!({"company_id": COMPANY, "id": retail_id}),
+    }];
+    for key in ["commerce.sales.manage", "commerce.sales.confirm"] {
+        grants
+            .set_direct(db, admin, manager.user(), key, Some(Direct::Deny))
+            .await?;
+        let preview = plans.preview(db, &crate::Held(manager), &undo).await;
+        let commit = plans
+            .commit(db, manager, &crate::Held(manager), &undo)
+            .await;
+        grants
+            .set_direct(db, admin, manager.user(), key, None)
+            .await?;
+        check(
+            matches!(preview, Ok(v) if v["results"][0]["error"]["code"] == "missing_capability")
+                && matches!(commit, Err(bilibi_agent_api::Error::PlanRejected(v))
+                    if v[0]["error"]["code"] == "missing_capability"),
+            &format!("counter undo preview and commit require {key}"),
+        )?;
+    }
 
     // One-tap undo reverses stock (via received sales return) and money (via counter_sale_undone)
     // while keeping order, delivery and return numbers in history.
