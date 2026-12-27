@@ -99,9 +99,7 @@ async fn check_reviewed_prices(
     stale_walk_in["lines"][0]["unit_price"] = json!("7.25");
     stale_walk_in["lines"][1]["unit_price"] = json!("12.75");
     let save_walk_in = "commerce.sales.counter_config.save";
-    let config = |kind: &str, code: &str| {
-        json!({"company_id": COMPANY, "walk_in_customer_kind": kind, "walk_in_customer_code": code})
-    };
+    let config = |kind: &str, code: &str| json!({"company_id": COMPANY, "walk_in_customer_kind": kind, "walk_in_customer_code": code});
     write(
         db,
         plans,
