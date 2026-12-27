@@ -373,8 +373,8 @@ pub(super) fn render_view(state: &DocState) -> Result<Html> {
         Html::EMPTY
     };
     // The counter sale action is only offered where it can run: the person may
-    // confirm orders, and the form is not copying a quotation (which supplies
-    // its own customer and lines).
+    // manage and confirm orders for the selected company, and the form is not
+    // copying a quotation (which supplies its own customer and lines).
     let counter_sale = state.can_post_counter_sale
         && state
             .form
