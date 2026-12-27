@@ -4,7 +4,7 @@ use bilibi_agent_api::plans::Plans;
 use bilibi_authz::grants::{Direct, Grants};
 use bilibi_commerce_sales::{MANAGE, MARGIN_VIEW};
 use bilibi_database::{Db, Error, Result};
-use bilibi_module_registry::{Contribution, Layer, Module, Provenance, Services};
+use bilibi_module_registry::{Contribution, Provenance, Services};
 use bilibi_ports::{on_client, Port, PortClient, PortFuture, PortProvider, PORTS};
 use bilibi_tenancy::Scope;
 use bilibi_ui::page::{PageRequest, PageService};
@@ -34,13 +34,11 @@ impl PortProvider for CartonCost {
     }
 }
 
+// Link the fixture only into this walkthrough binary, under the mounted
+// module that owns the proof. The server has no built-in override.
 inventory::submit! {
-    Module { id: "walkthrough/cost", layer: Layer::Domains,
-        dependencies:&["base/ports","core/company"],migrations:&[],services:&[] }
-}
-inventory::submit! {
-    Contribution::new(PORTS,"walkthrough/cost.sales_line_cost",
-        Provenance {module:"walkthrough/cost",source:file!(),line:line!()},
+    Contribution::new(PORTS,"commerce/sales.sales_line_cost",
+        Provenance {module:"commerce/sales",source:file!(),line:line!()},
         &Port {provider:&CartonCost})
 }
 
