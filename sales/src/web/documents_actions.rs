@@ -20,7 +20,7 @@ impl DocState {
             .filter(|number| self.kind == "order" && !number.is_empty())
     }
 
-    fn has_create_line(&self, i: usize) -> bool {
+    pub(super) fn has_create_line(&self, i: usize) -> bool {
         self.form
             .get(&format!("line_{i}_product"))
             .is_some_and(|value| !value.is_empty())

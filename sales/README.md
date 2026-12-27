@@ -55,6 +55,8 @@ The Finance v1 callbacks update the requesting document and notify its page and 
 
 ### Upgrade notes for agents
 
+- Mount Factory Inventory with the `factory/inventory.sales_line_cost` read port for inventory costs. Reconcile built-in roles and add `commerce.sales.margin.view` to custom sales roles that should see costs. An optional [line cost provider](#draft-margins) can supply a different cost. Without either provider, sales entry still works and reports missing costs.
+
 - `commerce.sales.counter_sale.undo` callers must read `original_tenders` in place of `tenders_reversed` in previews and commits. See [Selling](../README.md#selling) for refund instructions.
 - `commerce.sales.document.invoice` callers must replace checks for `invoice.status == "draft"`. Use `available` when a request can be made, `requested` while Finance is processing it, and `linked` when `invoice.document_id` and `invoice.path` are available. If Finance refused a request and it can be retried, `invoice.notice` describes the refusal.
 
@@ -69,6 +71,30 @@ An agent can chain creation, edits and transitions across quotations, sales orde
 Quotations move `draft → sent → accepted | rejected | expired`, and a valid draft can be recorded as `accepted` or `rejected` directly. Sales orders move `draft → confirmed → cancelled`, and drafts may be cancelled. A loaded order or delivery can also be `finished`. Finished is not Cancelled. Lists filter it with `status=finished`. The word on the page is Finished. A status change or edit requires the current revision, so stale browser or agent actions are refused with `record_changed` carrying `current_revision` once tenant scoping and authorization succeed. Status history records creation and each transition with account, impersonator, reason and UTC instant. History and document facts are protected against changes and deletion by database triggers.
 
 `commerce.sales.view` opens read pages. `commerce.sales.manage` permits writes. Confirmation, posting or undoing a counter sale, and creating or receiving a counter sale return also require `commerce.sales.confirm`. Tenant Owner receives these and `commerce.sales.followup.manage` through the vocabulary contribution. There is no capability and no system principal for loading or finishing a record. There is no clear operation. Each call still proves its work company.
+
+## Draft margins
+
+On a new quotation or sales order, the line margin updates as you enter quantity and price. On a saved or copied draft, check the numbered margins below the worksheet as you edit. The estimate uses the draft's own pricing date, company, quantity, unit, currency and price, including a discount entered as a lower price.
+
+Margin is net sales less cost. A sale of 100 before tax with a cost of 80 earns 20, or **20% of net sales**. The document percentage divides total margin by total net sales. At zero sales the amount still shows and the percentage is undefined. An unknown cost leaves the document margin incomplete. Costs and margins are staff-only estimates. They stay out of document facts, events, previews, PDFs and email.
+
+Staff and Tenant Owner receive `commerce.sales.margin.view`. The page checks this right for the issuing work company separately from sales access. A reader with `commerce.sales.view` and this right can see draft margins without sales write, product price or cost maintenance rights.
+
+### Supply a line cost
+
+Commerce asks Factory Inventory for the product cost through `factory/inventory.sales_line_cost`. To override it, contribute **one** read-only `bilibi_ports::PortProvider` to `bilibi_ports::PORTS` under `<your_module>.sales_line_cost`. Use the supplied client and sealed scope. Check `bilibi_company::authorize_work_target(client, scope, company_id, "commerce.sales.margin.view")` and scope all data to that tenant and company. Each call receives one product line.
+
+```json
+{"company_id":1,"product_id":42,"quantity":"2","unit":"box","price_on":"2026-04-16","currency_code":"USD"}
+```
+
+Return an exact positive decimal string per **one requested unit**, in the cost currency. Include the applicable date and a short basis label. For example, multiply the verified material weight per box by the applicable monthly cost per kilogram. Commerce extends the cost by quantity, uses Core Currency's rate on the pricing date and rounds each line to the document currency.
+
+```json
+{"unit_cost":"80","currency_code":"MYR","unit":"box","effective_on":"2026-04-01","basis":"Monthly material cost"}
+```
+
+Return JSON `null` when the override does not apply and Commerce should ask Factory. Return `{"missing":"No verified weight per box."}` when it applies but cannot calculate a cost. Only `null` allows fallback. An ambiguous override, a failed lookup, a missing rate, a different unit, a future cost or a zero cost leaves the margin incomplete.
 
 ## Delivery orders
 

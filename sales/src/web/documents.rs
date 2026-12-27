@@ -115,6 +115,7 @@ pub(super) struct DocState {
     pub(super) custom_defs: Vec<Definition>,
     pub(super) create_custom_html: Vec<Html>,
     pub(super) detail_custom_facts: Vec<(String, String, Html)>,
+    pub(super) margins: super::documents_margin::Margins,
     pub(super) pickers: Vec<Html>,
     pub(super) customer_picker: Html,
     pub(super) customer_display: Html,
@@ -227,6 +228,7 @@ impl DocState {
                 .get(bilibi_records::DROP_PARAM)
                 .filter(|_| id.is_none() && !matches!(k, "delivery" | "return"))
                 .cloned(),
+            margins: Default::default(),
             pickers: Vec::new(),
             customer_picker: Html::EMPTY,
             customer_display: Html::EMPTY,
@@ -717,6 +719,7 @@ impl DocState {
                 self.can_post_counter_sale = can_sell_for(&**c, s, company).await;
             }
         }
+        self.margins = self.draft_margins(db, s).await?;
         self.load_delivery_lot_choices(db, s).await?;
         self.source_line_controls = self.render_create_delivery_lines(s)?;
         self.create_custom_html = if self.editing && !self.custom_defs.is_empty() {

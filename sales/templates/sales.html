@@ -26,6 +26,7 @@
 {% endif %}
 {% call ui::card(id="commerce-lines",title="Lines",card_actions=lines_card_actions) %}
 {{ body }}
+{% for margin in margins.summary %}{{ margin }}{% endfor %}
 {% endcall %}
 {% if actions %}
 {% call ui::card(id="commerce-status") %}
@@ -88,8 +89,10 @@
 {% call forms::section(labelledby=heading_id,heading=line_heading,description=line_description) %}
 {% if kind == "quotation" || kind == "order" %}{{ pickers[loop.index0] }}{% endif %}
 {% call forms::field_row(fields=row) %}{% endcall %}
+{% if let Some(margin) = margins.inline.get(loop.index0) %}{{ margin }}{% endif %}
 {% endcall %}
 {% endfor %}
+{% for margin in margins.summary %}{{ margin }}{% endfor %}
 {% endif %}
 <div class="flex flex-wrap items-center gap-2">
 {% if (kind == "quotation" || kind == "order") && line_count < 100 %}{% call ui::button(button_type="submit",name="intent",value="add_line") %}+ Line{% endcall %}{% endif %}

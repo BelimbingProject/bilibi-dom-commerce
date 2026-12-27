@@ -1,0 +1,198 @@
+//! Only the staff entry page receives these fragments. Rebuild them for every
+//! live response, including a change of company, a copy or a refused grid edit.
+use super::{documents::DocState, render};
+use crate::{
+    margin::{self, Amounts, Draft},
+    prepare::{self, text},
+};
+use askama::Template;
+use bilibi_currency::Currency;
+use bilibi_database::{Db, Result};
+use bilibi_locale::money;
+use bilibi_tenancy::Scope;
+use bilibi_ui::Html;
+use rust_decimal::Decimal;
+
+#[derive(Default)]
+pub(super) struct Margins {
+    pub inline: Vec<Html>,
+    pub summary: Vec<Html>,
+}
+
+#[derive(Template)]
+#[template(
+    source = r#"<div data-print-hide class="space-y-1 text-sm tabular-nums">
+<strong class="{% if loss %}text-danger-ink{% else %}text-ink{% endif %}">{{ label }} · {{ value }}</strong>
+{% if !detail.is_empty() %}<p class="text-xs text-ink-muted">{{ detail }}</p>{% endif %}
+</div>"#,
+    ext = "html"
+)]
+struct Margin {
+    label: String,
+    value: String,
+    loss: bool,
+    detail: String,
+}
+
+impl Margin {
+    fn known(label: String, amounts: Amounts, currency: &Currency, detail: String) -> Self {
+        let loss = amounts.profit() < Decimal::ZERO;
+        let percent = amounts
+            .percent()
+            .map(|p| format!("{}% of net sales", money(p, 2)))
+            .unwrap_or_else(|| "No percentage at zero sales".into());
+        Self {
+            label,
+            value: format!(
+                "{}{} {} · {percent}",
+                if loss { "Loss " } else { "" },
+                currency.code,
+                money(amounts.profit(), currency.minor_units)
+            ),
+            loss,
+            detail,
+        }
+    }
+
+    fn unknown(label: String, value: &str) -> Self {
+        Self {
+            label,
+            value: value.into(),
+            loss: false,
+            detail: String::new(),
+        }
+    }
+}
+
+impl DocState {
+    pub(super) async fn draft_margins(&self, db: &Db, scope: &Scope) -> Result<Margins> {
+        let mut view = Margins::default();
+        if !matches!(self.kind, "quotation" | "order") || self.previewing {
+            return Ok(view);
+        }
+        let Some(company) = self.writing_company(scope) else {
+            return Ok(view);
+        };
+        let client = db.get().await?;
+        let sql = &**client;
+        let input;
+        let inline = self.editing && !self.copies_quotation();
+        let (facts, rows) = if self.editing {
+            input = if inline {
+                self.input(scope)
+            } else {
+                let Ok(Some((_, quote))) = crate::from_quotation::load_source_quotation(
+                    sql,
+                    scope,
+                    company,
+                    self.kind,
+                    &self.input(scope),
+                )
+                .await
+                else {
+                    return Ok(view);
+                };
+                quote.facts
+            };
+            (&input, input["lines"].as_array())
+        } else if let Some(record) = self
+            .record
+            .as_ref()
+            .filter(|r| r.status == "draft" && !crate::external::is_marked(r))
+        {
+            (
+                &record.facts,
+                self.grid_lines(record)
+                    .or_else(|| record.facts["lines"].as_array()),
+            )
+        } else {
+            return Ok(view);
+        };
+        let Some(rows) = rows.filter(|r| !r.is_empty()) else {
+            return Ok(view);
+        };
+        let date = match text(facts, "price_on") {
+            "" => prepare::today(sql, scope, company).await?,
+            date => date.to_owned(),
+        };
+        let currency = self
+            .currencies
+            .get(sql, scope, text(facts, "currency_code"))
+            .await?;
+        let (Some(currency), Ok(on)) = (currency, date.parse()) else {
+            if bilibi_company::authorize_work_target(sql, scope, company, crate::MARGIN_VIEW)
+                .await
+                .is_ok()
+            {
+                view.summary.push(render(&Margin::unknown(
+                    "Document margin incomplete".into(),
+                    "Choose a currency and pricing date.",
+                ))?);
+            }
+            return Ok(view);
+        };
+        let draft = Draft {
+            company,
+            currency: &currency,
+            on,
+            inclusive: facts["prices_include_tax"].as_bool().unwrap_or(false),
+            codes: self.tax_codes.as_deref(),
+        };
+        let Some(estimates) = self
+            .sales
+            .draft_costs(sql, scope, &self.currencies, &draft, rows)
+            .await
+        else {
+            return Ok(view);
+        };
+        // The create operation omits empty slots. Keep the margin next to its
+        // original price even when a preceding line was cleared.
+        let mut slots = (0..self.line_count).filter(|i| self.has_create_line(*i));
+        if inline {
+            view.inline.resize(self.line_count, Html::EMPTY);
+        }
+        for (index, estimate) in estimates.iter().enumerate() {
+            let label = if inline {
+                "Line margin".into()
+            } else {
+                format!("Line {} margin", index + 1)
+            };
+            let row = match estimate {
+                Ok(item) => {
+                    let mut detail = format!(
+                        "Cost {} · {} · {}",
+                        item.unit_cost,
+                        item.basis,
+                        self.display.render_date(item.effective_on)
+                    );
+                    if let Some((rate, date)) = item.exchange {
+                        detail.push_str(&format!(
+                            " · × {} to {} · {}",
+                            rate.normalize(),
+                            currency.code,
+                            self.display.render_date(date)
+                        ));
+                    }
+                    Margin::known(label, item.amounts, &currency, detail)
+                }
+                Err(reason) => Margin::unknown(label, reason),
+            };
+            if inline {
+                if let Some(slot) = slots.next() {
+                    view.inline[slot] = render(&row)?;
+                }
+            } else {
+                view.summary.push(render(&row)?);
+            }
+        }
+        let total = match margin::total(&estimates) {
+            Some(sum) => Margin::known("Document margin".into(), sum, &currency, String::new()),
+            None => Margin::unknown(
+                "Document margin".into(),
+                "Incomplete. Check the lines above.",
+            ),
+        };
+        view.summary.push(render(&total)?);
+        Ok(view)
+    }
+}
