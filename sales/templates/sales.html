@@ -71,10 +71,14 @@
 {% endcall %}
 {% endif %}
 {% if kind == "delivery" || kind == "return" %}
+{% if return_blocked %}
+{% call feedback::alert(kind=bilibi_ui::StatusKind::Error) %}Ask someone who can confirm sales for this company to return this counter sale.{% endcall %}
+{% else %}
 {% for line_html in source_lines %}
 {% let heading_id = "line-heading-{}"|format(loop.index) %}{% let line_heading = "Line {}"|format(loop.index) %}
 {% call forms::section(labelledby=heading_id,heading=line_heading) %}{{ line_html }}{% endcall %}
 {% endfor %}
+{% endif %}
 {% else %}
 {% for row in lines %}
 {% let heading_id = "line-heading-{}"|format(loop.index) %}{% let line_heading = "Line {}"|format(loop.index) %}

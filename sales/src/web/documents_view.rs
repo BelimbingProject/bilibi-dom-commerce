@@ -372,8 +372,7 @@ pub(super) fn render_view(state: &DocState) -> Result<Html> {
     // The counter sale action is only offered where it can run: the person may
     // confirm orders, and the form is not copying a quotation (which supplies
     // its own customer and lines).
-    let counter_sale = state.kind == "order"
-        && state.confirm
+    let counter_sale = state.can_post_counter_sale
         && state
             .form
             .get("quotation_number")
@@ -594,6 +593,7 @@ pub(super) fn render_view(state: &DocState) -> Result<Html> {
         invoice_pending: state.invoice_receiver_mounted
             && state.invoice_draft
             && state.invoice_document_id.is_none(),
+        return_blocked: state.source.is_some() && !state.return_stock_allowed,
         can_save_source: state.source.is_some() && state.return_stock_allowed,
         record_id: state.id.map(|id| id.to_string()).unwrap_or_default(),
         is_detail: state.id.is_some(),
@@ -730,6 +730,7 @@ struct View<'a> {
     external_notice: String,
     invoice_notice: String,
     invoice_pending: bool,
+    return_blocked: bool,
     can_save_source: bool,
     is_detail: bool,
     manage: bool,

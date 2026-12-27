@@ -77,6 +77,19 @@ pub(super) struct DocPanel {
     pub(super) spec: PanelSpec,
 }
 
+async fn can_sell_for(
+    client: &(impl tokio_postgres::GenericClient + Sync),
+    scope: &Scope,
+    company: i64,
+) -> bool {
+    crate::companies::holds(client, scope, company, MANAGE)
+        .await
+        .is_ok()
+        && crate::companies::holds(client, scope, company, CONFIRM)
+            .await
+            .is_ok()
+}
+
 fn just_posted(q: &HashMap<String, String>) -> bool {
     q.get("just_posted").map(String::as_str) == Some("1")
 }
@@ -133,6 +146,7 @@ pub(super) struct DocState {
     pub(super) record: Option<Record>,
     pub(super) fully_delivered: bool,
     pub(super) source: Option<Record>,
+    pub(super) can_post_counter_sale: bool,
     pub(super) return_stock_allowed: bool,
     pub(super) loaded_source_key: Option<(i64, i64)>,
     pub(super) source_requested: bool,
@@ -266,6 +280,7 @@ impl DocState {
             record: None,
             fully_delivered: false,
             source: None,
+            can_post_counter_sale: false,
             return_stock_allowed: true,
             loaded_source_key: None,
             source_requested: preload_order,
@@ -436,6 +451,15 @@ impl DocState {
             Some(id) => crate::companies::holds(&**c, s, id, CONFIRM).await.is_ok(),
             None => false,
         };
+        self.can_post_counter_sale = if self.editing && self.kind == "order" {
+            match self.writing_company(s) {
+                Some(id) if Some(id) == grant_company => self.can_sell_at_counter(),
+                Some(id) => can_sell_for(&**c, s, id).await,
+                None => false,
+            }
+        } else {
+            false
+        };
         self.return_stock_allowed = true;
 
         let term_company = if self.editing {
@@ -472,7 +496,7 @@ impl DocState {
             let company = company.ok_or(Error::NotFound)?;
             let record = self.sales.get(db, s, company, self.kind, id).await?;
             let c = db.get().await?;
-            if record.kind == "return" && record.status == "draft" && !self.can_sell_at_counter() {
+            if record.kind == "return" && record.status == "draft" && self.manage && !self.confirm {
                 let order_id = record.facts["order_id"].as_i64().ok_or(Error::Internal)?;
                 let order = crate::store::get(&**c, s.tenant(), company, "order", order_id)
                     .await?
@@ -681,12 +705,7 @@ impl DocState {
             .filter(|order| self.kind == "return" && order.is_counter_order())
         {
             let c = db.get().await?;
-            self.return_stock_allowed = crate::companies::holds(&**c, s, order.company_id, MANAGE)
-                .await
-                .is_ok()
-                && crate::companies::holds(&**c, s, order.company_id, CONFIRM)
-                    .await
-                    .is_ok();
+            self.return_stock_allowed = can_sell_for(&**c, s, order.company_id).await;
         }
         if let Some(text) = self.dropped.take() {
             self.receive_drop(db, s, &text).await?;
