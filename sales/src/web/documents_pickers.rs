@@ -31,7 +31,7 @@ impl OrderTaxState {
         self.prices_include_tax_company = None;
     }
 
-    pub(super) fn reset_prices_include_tax(&mut self) {
+    fn reset_prices_include_tax(&mut self) {
         self.overrides.remove(PRICES_INCLUDE_TAX);
         self.prices_include_tax_company = None;
     }
@@ -57,7 +57,7 @@ impl OrderTaxState {
         }
     }
 
-    pub(super) fn needs_prices_include_tax_default(
+    fn needs_prices_include_tax_default(
         &mut self,
         form: &HashMap<String, String>,
         company: i64,
@@ -70,7 +70,7 @@ impl OrderTaxState {
             && self.prices_include_tax_company != Some(company)
     }
 
-    pub(super) fn record_prices_include_tax_default(
+    fn record_prices_include_tax_default(
         &mut self,
         form: &mut HashMap<String, String>,
         company: i64,
