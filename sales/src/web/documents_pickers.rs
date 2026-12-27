@@ -10,10 +10,76 @@ use bilibi_tenancy::Scope;
 use bilibi_ui::{CommitOutcome, CommitStatus, Form, Html, RecordPicker};
 use rust_decimal::Decimal;
 use serde_json::{json, Value};
-use std::{collections::BTreeMap, str::FromStr};
+use std::{
+    collections::{BTreeMap, HashMap, HashSet},
+    str::FromStr,
+};
 
 /// The order form's own pricing switch; its default follows the company setting.
 pub(super) const PRICES_INCLUDE_TAX: &str = "prices_include_tax";
+const PRICES_INCLUDE_TAX_BASELINE: &str = "prices_include_tax_baseline";
+
+#[derive(Default)]
+pub(super) struct OrderTaxState {
+    pub(super) overrides: HashSet<String>,
+    prices_include_tax_company: Option<i64>,
+}
+
+impl OrderTaxState {
+    pub(super) fn clear(&mut self) {
+        self.overrides.clear();
+        self.prices_include_tax_company = None;
+    }
+
+    pub(super) fn reset_prices_include_tax(&mut self) {
+        self.overrides.remove(PRICES_INCLUDE_TAX);
+        self.prices_include_tax_company = None;
+    }
+
+    pub(super) fn reconcile_posted_prices_include_tax(
+        &mut self,
+        previous: &HashMap<String, String>,
+        next: &mut HashMap<String, String>,
+    ) {
+        let baseline = next.remove(PRICES_INCLUDE_TAX_BASELINE);
+        let Some(value) = next.get_mut(PRICES_INCLUDE_TAX) else {
+            return;
+        };
+        let reference = baseline
+            .as_deref()
+            .or_else(|| previous.get(PRICES_INCLUDE_TAX).map(String::as_str));
+        if reference.is_some_and(|shown| shown != value.as_str()) {
+            self.overrides.insert(PRICES_INCLUDE_TAX.into());
+        } else if !self.overrides.contains(PRICES_INCLUDE_TAX) {
+            if let Some(current) = previous.get(PRICES_INCLUDE_TAX) {
+                *value = current.clone();
+            }
+        }
+    }
+
+    pub(super) fn needs_prices_include_tax_default(
+        &mut self,
+        form: &HashMap<String, String>,
+        company: i64,
+    ) -> bool {
+        if !form.contains_key(PRICES_INCLUDE_TAX) {
+            self.overrides.remove(PRICES_INCLUDE_TAX);
+            return true;
+        }
+        !self.overrides.contains(PRICES_INCLUDE_TAX)
+            && self.prices_include_tax_company != Some(company)
+    }
+
+    pub(super) fn record_prices_include_tax_default(
+        &mut self,
+        form: &mut HashMap<String, String>,
+        company: i64,
+        inclusive: bool,
+    ) {
+        form.insert(PRICES_INCLUDE_TAX.into(), inclusive.to_string());
+        self.prices_include_tax_company = Some(company);
+    }
+}
 
 const NO_PRICE: &str =
     "No default price found. Choose currency and pricing date or enter a unit price.";
@@ -22,23 +88,30 @@ impl DocState {
     pub(super) async fn load_order_tax(&mut self, db: &mut Db, scope: &Scope) -> Result<()> {
         let Some(company) = self.writing_company(scope) else {
             self.tax_codes = None;
+            self.order_tax.reset_prices_include_tax();
             return Ok(());
         };
         self.tax_codes = self.sales.tax_codes(db, scope, company).await?;
         if self.copies_quotation() {
+            self.order_tax.reset_prices_include_tax();
+            self.form.remove(PRICES_INCLUDE_TAX);
+            return Ok(());
+        }
+        let reload_inclusive = self
+            .order_tax
+            .needs_prices_include_tax_default(&self.form, company);
+        if !reload_inclusive && self.tax_codes.is_none() {
             return Ok(());
         }
         let client = db.get().await?;
         // The same default Post counter sale applies, so Save draft and Post
         // counter sale price the lines alike until the person flips it.
-        if !self.order_tax_overrides.contains(PRICES_INCLUDE_TAX)
-            || !self.form.contains_key(PRICES_INCLUDE_TAX)
-        {
+        if reload_inclusive {
             let inclusive = crate::counter_settings::prices_include_tax(&**client, scope, company)
                 .await
                 .map_err(|_| Error::Internal)?;
-            self.form
-                .insert(PRICES_INCLUDE_TAX.into(), inclusive.to_string());
+            self.order_tax
+                .record_prices_include_tax_default(&mut self.form, company, inclusive);
         }
         let Some(codes) = self.tax_codes.as_deref() else {
             return Ok(());
@@ -50,7 +123,7 @@ impl DocState {
             .map(|i| {
                 let code = format!("line_{i}_tax_code");
                 let rate = format!("line_{i}_tax_rate");
-                let automatic_code = !self.order_tax_overrides.contains(&code);
+                let automatic_code = !self.order_tax.overrides.contains(&code);
                 (
                     code,
                     rate,
@@ -80,7 +153,7 @@ impl DocState {
             } else {
                 default_tax(codes, self.form.get(&code).map(String::as_str), None)
             };
-            if !self.order_tax_overrides.contains(&rate) {
+            if !self.order_tax.overrides.contains(&rate) {
                 self.form.insert(
                     rate,
                     tax.map(|t| t.rate.normalize().to_string())

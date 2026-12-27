@@ -125,7 +125,7 @@ impl DocState {
                 let rate = format!("line_{i}_tax_rate");
                 if self.kind != "order"
                     || self.tax_codes.is_none()
-                    || self.order_tax_overrides.contains(&rate)
+                    || self.order_tax.overrides.contains(&rate)
                 {
                     line["tax_rate"] = json!(self.form.get(&rate).map_or("", String::as_str));
                 }
@@ -186,24 +186,16 @@ impl DocState {
                         continue;
                     };
                     if field == "tax_rate" && value.trim().is_empty() {
-                        self.order_tax_overrides.remove(&key);
+                        self.order_tax.overrides.remove(&key);
                     } else if baseline.as_deref() != Some(value.as_str()) {
-                        self.order_tax_overrides.insert(key);
-                    } else if !self.order_tax_overrides.contains(&key) {
+                        self.order_tax.overrides.insert(key);
+                    } else if !self.order_tax.overrides.contains(&key) {
                         *value = self.form.get(&key).cloned().unwrap_or_default();
                     }
                 }
             }
-        }
-        if self.kind == "order" {
-            let shown = self.form.get(PRICES_INCLUDE_TAX);
-            if shown.is_some()
-                && next
-                    .get(PRICES_INCLUDE_TAX)
-                    .is_some_and(|p| Some(p) != shown)
-            {
-                self.order_tax_overrides.insert(PRICES_INCLUDE_TAX.into());
-            }
+            self.order_tax
+                .reconcile_posted_prices_include_tax(&self.form, &mut next);
         }
         self.form = next;
         for (k, val) in preserved {
@@ -233,6 +225,7 @@ impl DocState {
                 self.editing = false;
                 self.errors.clear();
                 self.form.clear();
+                self.order_tax.clear();
                 if self.id.is_none() {
                     if let Some(id) = out["id"].as_i64().or_else(|| out["result"]["id"].as_i64()) {
                         let suffix = if key == "commerce.sales.counter_sale.post" {
@@ -704,5 +697,93 @@ impl DocState {
             _ => {}
         }
         Ok(())
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::super::documents_pickers::{OrderTaxState, PRICES_INCLUDE_TAX};
+    use std::collections::HashMap;
+
+    const BASELINE: &str = "prices_include_tax_baseline";
+
+    #[test]
+    fn prices_include_tax_baseline_ignores_stale_patch_and_detects_user_flip() {
+        let mut state = OrderTaxState::default();
+        let mut form = HashMap::new();
+        assert!(state.needs_prices_include_tax_default(&form, 1));
+        state.record_prices_include_tax_default(&mut form, 1, false);
+        assert!(!state.needs_prices_include_tax_default(&form, 1));
+
+        assert!(state.needs_prices_include_tax_default(&form, 2));
+        state.record_prices_include_tax_default(&mut form, 2, true);
+
+        let mut stale = HashMap::from([
+            (PRICES_INCLUDE_TAX.into(), "false".into()),
+            (BASELINE.into(), "false".into()),
+        ]);
+        state.reconcile_posted_prices_include_tax(&form, &mut stale);
+        assert!(!stale.contains_key(BASELINE));
+        assert_eq!(
+            stale.get(PRICES_INCLUDE_TAX).map(String::as_str),
+            Some("true")
+        );
+        assert!(!state.overrides.contains(PRICES_INCLUDE_TAX));
+        assert!(!state.needs_prices_include_tax_default(&stale, 2));
+
+        form = stale;
+        let mut flipped = HashMap::from([
+            (PRICES_INCLUDE_TAX.into(), "false".into()),
+            (BASELINE.into(), "true".into()),
+        ]);
+        state.reconcile_posted_prices_include_tax(&form, &mut flipped);
+        assert_eq!(
+            flipped.get(PRICES_INCLUDE_TAX).map(String::as_str),
+            Some("false")
+        );
+        assert!(state.overrides.contains(PRICES_INCLUDE_TAX));
+        assert!(!state.needs_prices_include_tax_default(&flipped, 1));
+
+        let mut fallback = HashMap::from([(PRICES_INCLUDE_TAX.into(), "true".into())]);
+        let mut fresh = OrderTaxState::default();
+        let prev = HashMap::from([(PRICES_INCLUDE_TAX.into(), "false".into())]);
+        fresh.reconcile_posted_prices_include_tax(&prev, &mut fallback);
+        assert!(fresh.overrides.contains(PRICES_INCLUDE_TAX));
+    }
+
+    #[test]
+    fn prices_include_tax_resets_when_hidden_and_stays_pinned_for_same_company() {
+        let mut state = OrderTaxState::default();
+        let mut form = HashMap::new();
+        state.record_prices_include_tax_default(&mut form, 1, true);
+
+        let mut flipped = HashMap::from([
+            (PRICES_INCLUDE_TAX.into(), "false".into()),
+            (BASELINE.into(), "true".into()),
+        ]);
+        state.reconcile_posted_prices_include_tax(&form, &mut flipped);
+        form = flipped;
+        assert!(state.overrides.contains(PRICES_INCLUDE_TAX));
+
+        form.remove(PRICES_INCLUDE_TAX);
+        assert!(state.needs_prices_include_tax_default(&form, 1));
+        assert!(!state.overrides.contains(PRICES_INCLUDE_TAX));
+        state.record_prices_include_tax_default(&mut form, 1, true);
+        assert!(!state.needs_prices_include_tax_default(&form, 1));
+
+        assert!(state.needs_prices_include_tax_default(&form, 2));
+        state.record_prices_include_tax_default(&mut form, 2, false);
+        assert_eq!(
+            form.get(PRICES_INCLUDE_TAX).map(String::as_str),
+            Some("false")
+        );
+        assert!(!state.needs_prices_include_tax_default(&form, 2));
+
+        state.reset_prices_include_tax();
+        assert!(state.needs_prices_include_tax_default(&form, 2));
+
+        state.record_prices_include_tax_default(&mut form, 2, false);
+        state.clear();
+        assert!(state.needs_prices_include_tax_default(&form, 2));
     }
 }
