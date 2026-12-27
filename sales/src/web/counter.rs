@@ -29,6 +29,8 @@ pub(super) struct ShelfItem {
 
 #[derive(Clone)]
 pub(super) struct BasketItem {
+    // A fresh key for each addition, even when a removed product is tapped again.
+    pub key: String,
     pub product_id: i64,
     pub name: String,
     pub unit: String,
@@ -45,6 +47,24 @@ pub(super) struct BasketItem {
 }
 
 impl BasketItem {
+    pub(super) fn parsed_quantity(&self) -> Option<Decimal> {
+        prepare::decimal(
+            &serde_json::json!({"quantity": self.quantity_input}),
+            "quantity",
+            true,
+        )
+        .ok()
+    }
+
+    pub(super) fn parsed_price(&self) -> Option<Decimal> {
+        prepare::decimal(
+            &serde_json::json!({"unit_price": self.price_input.replace(',', "")}),
+            "unit_price",
+            false,
+        )
+        .ok()
+    }
+
     pub(super) fn set_price(&mut self, price: Option<Decimal>, places: u32) {
         self.unit_price = price;
         self.price_input = price
@@ -185,6 +205,29 @@ impl CounterState {
             .or_else(|| self.walk_in_customer.clone())
     }
 
+    // A queued payment belongs to the basket the cashier saw. Tender edits
+    // (including quick cash) alone must not invalidate that basket.
+    pub(super) fn payment_version(&self) -> String {
+        use std::hash::{DefaultHasher, Hash, Hasher};
+        let mut version = DefaultHasher::new();
+        self.company_id.hash(&mut version);
+        self.customer.hash(&mut version);
+        self.customer_kind.hash(&mut version);
+        self.customer_code.hash(&mut version);
+        self.walk_in_customer.hash(&mut version);
+        self.currency_code.hash(&mut version);
+        self.prices_include_tax.hash(&mut version);
+        for item in &self.basket {
+            item.key.hash(&mut version);
+            item.quantity_input.hash(&mut version);
+            item.unit_price.hash(&mut version);
+            item.tax_code.hash(&mut version);
+            item.tax_rate.hash(&mut version);
+        }
+        self.total.hash(&mut version);
+        format!("{:016x}", version.finish())
+    }
+
     pub(super) fn recalculate(&mut self) {
         // money-rounding: self.places comes from the loaded Core Currency minor_units.
         let places = Places::new(self.places);
@@ -242,23 +285,6 @@ impl CounterState {
             bilibi_locale::money(change, self.places),
             self.currency_code
         )
-    }
-}
-
-fn rate_for_code(
-    codes: Option<&[bilibi_ports::TaxCode]>,
-    code: Option<&str>,
-) -> (Option<String>, Decimal) {
-    let Some(clean) = tax::code_key(code) else {
-        return (None, Decimal::ZERO);
-    };
-    let Some(list) = codes else {
-        return (None, Decimal::ZERO);
-    };
-    if let Some(found) = list.iter().find(|tc| tc.code.eq_ignore_ascii_case(&clean)) {
-        (Some(found.code.clone()), found.rate.normalize())
-    } else {
-        (None, Decimal::ZERO)
     }
 }
 
@@ -365,6 +391,18 @@ impl DocState {
                     },
                 )
                 .await?;
+            let default_tax = |id| {
+                let product = rules_map
+                    .get(&id)
+                    .and_then(|rule| rule.default_tax_code.as_deref());
+                tax::default_tax(
+                    self.tax_codes.as_deref().unwrap_or_default(),
+                    product,
+                    self.counter.company_default_tax.as_deref(),
+                )
+                .map(|tc| (Some(tc.code.clone()), tc.rate.normalize()))
+                .unwrap_or_default()
+            };
             let mut items = Vec::with_capacity(rows.len());
             for prod in rows {
                 let price = if self.counter.currency_code.is_empty() {
@@ -385,11 +423,7 @@ impl DocState {
                     .await
                     .map_err(|_| Error::Internal)?
                 };
-                let rule = rules_map.get(&prod.id);
-                let raw_tax = rule
-                    .and_then(|r| r.default_tax_code.as_deref())
-                    .or(self.counter.company_default_tax.as_deref());
-                let (tax_code, tax_rate) = rate_for_code(self.tax_codes.as_deref(), raw_tax);
+                let (tax_code, tax_rate) = default_tax(prod.id);
                 items.push(ShelfItem {
                     id: prod.id,
                     name: prod.name,
@@ -400,12 +434,11 @@ impl DocState {
                 });
             }
             if !self.counter.currency_code.is_empty() {
-                for item in self
-                    .counter
-                    .basket
-                    .iter_mut()
-                    .filter(|item| !item.price_overridden)
-                {
+                for item in &mut self.counter.basket {
+                    (item.tax_code, item.tax_rate) = default_tax(item.product_id);
+                    if item.price_overridden {
+                        continue;
+                    }
                     let price = catalog::resolve_unit_price(
                         &**client,
                         scope,

@@ -43,6 +43,37 @@ fn counter_schema() -> Value {
             }),
         );
         properties.insert("tenders".into(), counter_tenders::schema());
+        properties.insert(
+            "expected_lines".into(),
+            json!({
+                "type": "array",
+                "description": "Line pricing reviewed by the cashier, in sale line order. Requires currency_code and prices_include_tax, and expected_walk_in when no customer is selected.",
+                "items": {
+                    "type": "object",
+                    "required": ["product_id", "quantity", "unit_price", "tax_rate"],
+                    "properties": {
+                        "product_id": {"type": "integer", "minimum": 1},
+                        "quantity": {"type": "string", "maxLength": 30},
+                        "unit_price": {"type": "string", "maxLength": 30},
+                        "tax_code": {"type": "string", "maxLength": 50, "nullable": true},
+                        "tax_rate": {"type": "string", "maxLength": 30}
+                    }
+                }
+            }),
+        );
+        properties.insert(
+            "expected_walk_in".into(),
+            json!({
+                "type": "object",
+                "nullable": true,
+                "description": "Reviewed walk-in customer identity. Use null if the default walk-in person still needs to be created.",
+                "required": ["kind", "id"],
+                "properties": {
+                    "kind": {"type": "string", "enum": ["company", "person"]},
+                    "id": {"type": "integer", "minimum": 1}
+                }
+            }),
+        );
     }
     schema["required"] = json!(["company_id", "lines"]);
     schema
@@ -83,6 +114,44 @@ fn revision_of(v: &Value) -> Result<i64> {
         .and_then(|r| r.get("revision"))
         .and_then(Value::as_i64)
         .ok_or_else(|| bilibi_database::Error::Internal.into())
+}
+
+fn check_reviewed_basket(input: &Value, facts: &Value) -> Result<()> {
+    if let Some(expected) = input.get("expected_walk_in") {
+        let kind = facts["customer_kind"]
+            .as_str()
+            .ok_or(bilibi_database::Error::Internal)?;
+        let id = facts["customer_id"]
+            .as_i64()
+            .ok_or(bilibi_database::Error::Internal)?;
+        counter_settings::check_expected_walk_in(expected, (id > 0).then_some((kind, id)))?;
+    }
+    let Some(expected) = input.get("expected_lines") else {
+        return Ok(());
+    };
+    let decimal = |line: &Value, field: &str| Decimal::from_str(prepare::text(line, field)).ok();
+    let tax_code = |line: &Value| crate::tax::code_key(line["tax_code"].as_str());
+    let matches = expected
+        .as_array()
+        .zip(facts["lines"].as_array())
+        .is_some_and(|(expected, actual)| {
+            expected.len() == actual.len()
+                && expected.iter().zip(actual).all(|(shown, prepared)| {
+                    shown["product_id"] == prepared["product_id"]
+                        && tax_code(shown) == tax_code(prepared)
+                        && ["quantity", "unit_price", "tax_rate"].iter().all(|field| {
+                            decimal(shown, field)
+                                .is_some_and(|value| decimal(prepared, field) == Some(value))
+                        })
+                })
+        });
+    if !matches {
+        return Err(bilibi_agent_api::invalid(
+            "lines",
+            "Check the updated basket before paying.",
+        ));
+    }
+    Ok(())
 }
 
 async fn resolve_default_currency(
@@ -157,6 +226,28 @@ async fn enrich_counter_input(
         ));
     }
 
+    if input.get("expected_lines").is_some() {
+        prepare::required(&input, "currency_code", 3)?;
+        if !input["prices_include_tax"].is_boolean() {
+            return Err(bilibi_agent_api::invalid(
+                "prices_include_tax",
+                "Specify whether the reviewed prices include tax.",
+            ));
+        }
+        if !has_code && input.get("expected_walk_in").is_none() {
+            return Err(bilibi_agent_api::invalid(
+                "expected_walk_in",
+                "Specify the reviewed walk-in customer, or null to create the default person.",
+            ));
+        }
+    }
+    if has_code && input.get("expected_walk_in").is_some() {
+        return Err(bilibi_agent_api::invalid(
+            "expected_walk_in",
+            "Omit the walk-in expectation when choosing a customer explicitly.",
+        ));
+    }
+
     if prepare::text(&input, "currency_code").is_empty() {
         let code = resolve_default_currency(c, scope, company, tx).await?;
         input["currency_code"] = json!(code);
@@ -169,7 +260,14 @@ async fn enrich_counter_input(
     input["prices_include_tax"] = json!(doc_inclusive);
 
     let svc = services()?;
-    let catalog_mounted = svc.ports.tax_codes_available();
+    let catalog = if let Some(sql) = c.transaction() {
+        svc.ports.tax_codes(sql, scope, company).await?
+    } else if svc.ports.tax_codes_available() {
+        let sql = c.sql_client().await?;
+        svc.ports.tax_codes(sql, scope, company).await?
+    } else {
+        None
+    };
     let rules = product_rules::list_product_rules(c, scope.tenant(), company).await?;
     let rule_tax: HashMap<i64, String> = rules
         .into_iter()
@@ -185,21 +283,19 @@ async fn enrich_counter_input(
             let code_blank = prepare::text(line, "tax_code").is_empty();
             let rate_blank = prepare::text(line, "tax_rate").is_empty();
             if code_blank && rate_blank {
-                let product_default = if line.get("tax_code").is_none() {
-                    line.get("product_id")
-                        .and_then(Value::as_i64)
-                        .and_then(|pid| rule_tax.get(&pid).cloned())
-                        .or_else(|| company_tax.clone())
-                } else {
-                    None
-                };
-                if let Some(code) = product_default {
-                    if catalog_mounted {
-                        line["tax_code"] = json!(code);
-                    } else {
-                        line["tax_rate"] = json!("0");
+                if let Some(codes) = catalog.as_deref() {
+                    if line.get("tax_code").is_none() {
+                        let product = line["product_id"]
+                            .as_i64()
+                            .and_then(|pid| rule_tax.get(&pid))
+                            .map(String::as_str);
+                        if let Some(code) =
+                            crate::tax::default_tax(codes, product, company_tax.as_deref())
+                        {
+                            line["tax_code"] = json!(code.code);
+                        }
                     }
-                } else if !catalog_mounted {
+                } else {
                     line["tax_rate"] = json!("0");
                 }
             }
@@ -243,6 +339,7 @@ impl WriteHandler for CounterSale {
             }
             let input = enrich_counter_input(c, s, company, v, None).await?;
             let mut review = preview_write(COUNTER_CREATED, c, s, &input).await?;
+            check_reviewed_basket(&input, &review["facts"])?;
             let currency_code = prepare::text(&review["facts"], "currency_code");
             let total = Decimal::from_str(prepare::text(&review["facts"], "total"))
                 .map_err(|_| bilibi_database::Error::Internal)?;
@@ -293,7 +390,16 @@ impl WriteHandler for CounterSale {
 
             let mut input = enrich_counter_input(tx.sql(), s, company, v, Some(tx)).await?;
             if prepare::text(&input, "customer_code").is_empty() {
-                let walk_in = counter_settings::resolve_or_create_walk_in(tx, s, company).await?;
+                let walk_in = counter_settings::resolve_or_create_walk_in(
+                    tx,
+                    s,
+                    company,
+                    input.get("expected_walk_in"),
+                )
+                .await?;
+                if input.get("expected_walk_in").is_some() {
+                    input["expected_walk_in"] = json!({"kind": walk_in.kind, "id": walk_in.id});
+                }
                 input["customer_kind"] = json!(walk_in.kind);
                 input["customer_code"] = json!(walk_in.code);
             }
@@ -301,6 +407,7 @@ impl WriteHandler for CounterSale {
             // Preview on the open transaction to compute exact rounded order total
             // and validate tenders before writing the draft order.
             let preview_doc = preview_on_tx(COUNTER_CREATED, tx, s, &input).await?;
+            check_reviewed_basket(&input, &preview_doc["facts"])?;
             let currency_code = prepare::text(&preview_doc["facts"], "currency_code").to_owned();
             let total = Decimal::from_str(prepare::text(&preview_doc["facts"], "total"))
                 .map_err(|_| bilibi_database::Error::Internal)?;
@@ -318,6 +425,18 @@ impl WriteHandler for CounterSale {
             }
 
             let order = commit_write(COUNTER_CREATED, tx, s, &input).await?;
+            check_reviewed_basket(&input, &order["record"]["facts"])?;
+            // Writing resolves prices again. Roll back before confirmation if
+            // the result differs from the payment validated against the preview.
+            if let Some(tenders) = resolved_tenders {
+                let posted = prepare::text(&order["record"]["facts"], "total");
+                if Decimal::from_str(posted).ok() != Some(tenders.paid_total) {
+                    return Err(bilibi_agent_api::invalid(
+                        "tenders",
+                        "Check the updated total before paying.",
+                    ));
+                }
+            }
             let order_id = id_of(&order)?;
             let order_number = order
                 .get("number")

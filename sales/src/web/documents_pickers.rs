@@ -1,7 +1,7 @@
 //! Customer and product pickers, product line defaults, and field-level error
 //! placement.
 use super::{contract_error_message, documents::DocState, render};
-use crate::{contributions::PAGES, prepare::text, MANAGE};
+use crate::{contributions::PAGES, prepare::text, tax::default_tax, MANAGE};
 use bilibi_agent_api::page::Call;
 use bilibi_database::{Db, Error, Result};
 use bilibi_party_ids::{OrganisationId, PartyId, PersonId};
@@ -14,17 +14,6 @@ use std::{collections::BTreeMap, str::FromStr};
 
 const NO_PRICE: &str =
     "No default price found. Choose currency and pricing date or enter a unit price.";
-
-fn default_tax<'a>(
-    codes: &'a [bilibi_ports::TaxCode],
-    product: Option<&str>,
-    company: Option<&str>,
-) -> Option<&'a bilibi_ports::TaxCode> {
-    [product, company]
-        .into_iter()
-        .filter_map(crate::tax::code_key)
-        .find_map(|code| codes.iter().find(|tc| tc.code.eq_ignore_ascii_case(&code)))
-}
 
 impl DocState {
     pub(super) async fn load_order_tax(&mut self, db: &mut Db, scope: &Scope) -> Result<()> {

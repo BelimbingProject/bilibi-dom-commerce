@@ -221,6 +221,17 @@ fn placeholder_rate_message(codes: &[TaxCode]) -> String {
     }
 }
 
+pub(crate) fn default_tax<'a>(
+    codes: &'a [TaxCode],
+    product: Option<&str>,
+    company: Option<&str>,
+) -> Option<&'a TaxCode> {
+    [product, company]
+        .into_iter()
+        .filter_map(code_key)
+        .find_map(|code| codes.iter().find(|tc| tc.code.eq_ignore_ascii_case(&code)))
+}
+
 /// Resolve and validate `(tax_code, tax_rate)` for one line.
 pub(crate) fn resolve_line(
     raw_code: Option<String>,

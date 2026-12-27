@@ -27,8 +27,9 @@ struct ProductCardView {
 }
 
 struct BasketLineView {
-    index: usize,
-    index_str: String,
+    key: String,
+    qty_form: String,
+    price_form: String,
     name: String,
     meta: String,
     quantity: String,
@@ -75,6 +76,7 @@ struct CounterTabTemplate<'a> {
     subtotal_label: String,
     tax_label: String,
     total_label: String,
+    payment_version: String,
     payment_open: bool,
     quick_cash: Vec<QuickCashChip>,
     payment_fields: Vec<Field>,
@@ -234,11 +236,11 @@ pub(super) fn render_counter_tab(state: &DocState) -> Result<Html> {
         })?,
     })?;
 
+    let mut complete = true;
     let basket: Vec<BasketLineView> = c
         .basket
         .iter()
-        .enumerate()
-        .map(|(idx, line)| {
+        .map(|line| {
             let tax_note = match &line.tax_code {
                 Some(code) => format!(" · {code} ({}%)", line.tax_rate.normalize()),
                 None if line.tax_rate > Decimal::ZERO => {
@@ -246,20 +248,30 @@ pub(super) fn render_counter_tab(state: &DocState) -> Result<Html> {
                 }
                 None => String::new(),
             };
-            let index_str = idx.to_string();
+            let total_label = if line.parsed_quantity().is_none() {
+                complete = false;
+                "Check quantity".into()
+            } else if line.parsed_price().is_none() {
+                complete = false;
+                "Check price".into()
+            } else {
+                format!("{} {curr}", bilibi_locale::money(line.total, places))
+            };
+            let key = &line.key;
             BasketLineView {
-                index: idx,
-                index_str: index_str.clone(),
+                key: key.clone(),
+                qty_form: format!("counter-qty-form-{key}"),
+                price_form: format!("counter-price-form-{key}"),
                 name: line.name.clone(),
                 meta: format!("per {}{tax_note}", line.unit),
                 quantity: line.quantity_input.clone(),
                 unit_price: line.price_input.clone(),
-                total_label: format!("{} {curr}", bilibi_locale::money(line.total, places)),
-                dec_id: format!("counter-dec-{idx}"),
+                total_label,
+                dec_id: format!("counter-dec-{key}"),
                 dec_label: format!("Decrease quantity for {}", line.name),
-                inc_id: format!("counter-inc-{idx}"),
+                inc_id: format!("counter-inc-{key}"),
                 inc_label: format!("Increase quantity for {}", line.name),
-                remove_id: format!("counter-rm-{idx}"),
+                remove_id: format!("counter-rm-{key}"),
                 remove_label: format!("Remove {}", line.name),
             }
         })
@@ -306,6 +318,13 @@ pub(super) fn render_counter_tab(state: &DocState) -> Result<Html> {
         .label("Reference")
         .value(&c.reference);
 
+    let amount = |value| {
+        if complete {
+            format!("{} {curr}", bilibi_locale::money(value, places))
+        } else {
+            "—".into()
+        }
+    };
     render(&CounterTabTemplate {
         manage: state.manage,
         can_sell,
@@ -318,13 +337,22 @@ pub(super) fn render_counter_tab(state: &DocState) -> Result<Html> {
         tax_toggle,
         basket,
         currency_code: curr,
-        subtotal_label: format!("{} {curr}", bilibi_locale::money(c.subtotal, places)),
-        tax_label: format!("{} {curr}", bilibi_locale::money(c.tax_total, places)),
-        total_label: format!("{} {curr}", bilibi_locale::money(c.total, places)),
+        subtotal_label: amount(c.subtotal),
+        tax_label: amount(c.tax_total),
+        total_label: amount(c.total),
+        payment_version: c.payment_version(),
         payment_open: c.payment_open,
-        quick_cash: build_quick_cash_chips(c.total, places, curr),
+        quick_cash: if complete {
+            build_quick_cash_chips(c.total, places, curr)
+        } else {
+            Vec::new()
+        },
         payment_fields,
-        change_preview: c.change_preview(),
+        change_preview: if complete {
+            c.change_preview()
+        } else {
+            String::new()
+        },
         customer_open: c.customer_open,
         customer_summary,
         customer_picker: c.customer_picker.clone(),

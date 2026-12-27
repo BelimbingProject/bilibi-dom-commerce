@@ -360,14 +360,44 @@ pub(crate) async fn resolve_walk_in_for_prepare(
     }))
 }
 
+pub(crate) fn check_expected_walk_in(expected: &Value, actual: Option<(&str, i64)>) -> Result<()> {
+    let matches = match actual {
+        Some((kind, id)) => {
+            expected["kind"].as_str() == Some(kind) && expected["id"].as_i64() == Some(id)
+        }
+        None => expected.is_null(),
+    };
+    if !matches {
+        return Err(bilibi_agent_api::invalid(
+            "expected_walk_in",
+            "Check the updated walk-in customer before paying.",
+        ));
+    }
+    Ok(())
+}
+
 /// Resolve the company's walk-in customer on commit, auto-provisioning the
 /// default Core Person (`Walk-in customer`) on first counter sale if needed.
 pub(crate) async fn resolve_or_create_walk_in(
     tx: &mut MutationTransaction<'_>,
     scope: &Scope,
     company: i64,
+    expected: Option<&Value>,
 ) -> Result<VerifiedCustomer> {
-    match find_walk_in(tx.sql(), scope, company).await? {
+    // Match configuration saves: lock the company before the walk-in configuration.
+    check_company_writable(tx.sql(), scope, company, true).await?;
+    let walk_in = find_walk_in(tx.sql(), scope, company).await?;
+    if let Some(expected) = expected {
+        let actual = match &walk_in {
+            WalkIn::Configured(customer) | WalkIn::Unrecorded(customer) => {
+                Some((customer.kind.as_str(), customer.id))
+            }
+            WalkIn::Missing => None,
+            WalkIn::Unavailable => return Err(walk_in_unavailable()),
+        };
+        check_expected_walk_in(expected, actual)?;
+    }
+    match walk_in {
         WalkIn::Configured(customer) => return Ok(customer),
         WalkIn::Unrecorded(existing) => {
             persist_walk_in_config(tx, scope.tenant(), company, &existing.kind, existing.id)

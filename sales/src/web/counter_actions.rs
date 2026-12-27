@@ -1,7 +1,7 @@
 //! Browser events and 1-tap post/undo submission for the Sales orders Counter tab.
 use super::{
     contract_error_message,
-    counter::{BasketItem, LastCounterSale},
+    counter::{BasketItem, CounterState, LastCounterSale},
     documents::DocState,
     posted,
 };
@@ -15,12 +15,6 @@ use bilibi_ui::StatusKind;
 use rust_decimal::Decimal;
 use serde_json::{json, Value};
 use std::str::FromStr;
-
-fn parse_price(raw: &str) -> Option<Decimal> {
-    Decimal::from_str(&raw.trim().replace(',', ""))
-        .ok()
-        .filter(|p| *p >= Decimal::ZERO && p.scale() <= 4)
-}
 
 impl DocState {
     pub(super) async fn handle_counter_event(
@@ -62,37 +56,7 @@ impl DocState {
                     .ok()
                     .or_else(|| text(v, "value").parse::<i64>().ok())
                     .unwrap_or(0);
-                if pid <= 0 {
-                    return Ok(true);
-                }
-                if let Some(existing) = self
-                    .counter
-                    .basket
-                    .iter_mut()
-                    .find(|item| item.product_id == pid)
-                {
-                    existing.quantity += Decimal::ONE;
-                    existing.quantity_input = existing.quantity.normalize().to_string();
-                } else if let Some(prod) = self.counter.shelf.iter().find(|p| p.id == pid) {
-                    let mut item = BasketItem {
-                        product_id: prod.id,
-                        name: prod.name.clone(),
-                        unit: prod.unit.clone(),
-                        quantity: Decimal::ONE,
-                        quantity_input: "1".into(),
-                        unit_price: None,
-                        price_overridden: false,
-                        price_input: String::new(),
-                        tax_code: prod.default_tax_code.clone(),
-                        tax_rate: prod.tax_rate,
-                        net: Decimal::ZERO,
-                        tax: Decimal::ZERO,
-                        total: Decimal::ZERO,
-                    };
-                    item.set_price(prod.unit_price, self.counter.places);
-                    self.counter.basket.push(item);
-                }
-                self.counter.recalculate();
+                self.counter.tap_product(pid);
                 Ok(true)
             }
             "counter_inc_line" | "counter_dec_line" | "counter_remove_line" => {
@@ -101,29 +65,7 @@ impl DocState {
                 } else {
                     text(v, "key")
                 };
-                if let Ok(idx) = raw.parse::<usize>() {
-                    if idx < self.counter.basket.len() {
-                        if event == "counter_remove_line" {
-                            self.counter.basket.remove(idx);
-                        } else if event == "counter_inc_line" {
-                            let item = &mut self.counter.basket[idx];
-                            item.quantity += Decimal::ONE;
-                            item.quantity_input = item.quantity.normalize().to_string();
-                        } else {
-                            let item = &mut self.counter.basket[idx];
-                            if item.quantity > Decimal::ONE {
-                                item.quantity -= Decimal::ONE;
-                                item.quantity_input = item.quantity.normalize().to_string();
-                            } else {
-                                self.counter.basket.remove(idx);
-                            }
-                        }
-                        if self.counter.basket.is_empty() {
-                            self.counter.reset_payment_fields();
-                        }
-                        self.counter.recalculate();
-                    }
-                }
+                self.counter.edit_line(event, raw);
                 Ok(true)
             }
             "counter_clear_basket" => {
@@ -139,24 +81,7 @@ impl DocState {
             }
             "counter_draft" => {
                 let form = posted(v);
-                for (i, item) in self.counter.basket.iter_mut().enumerate() {
-                    if let Some(q_raw) = form.get(&format!("qty_{i}")) {
-                        item.quantity_input = q_raw.clone();
-                        if let Ok(q) = Decimal::from_str(q_raw.trim()) {
-                            if q > Decimal::ZERO && q.scale() <= 4 {
-                                item.quantity = q;
-                            }
-                        }
-                    }
-                    if let Some(p_raw) = form.get(&format!("price_{i}")) {
-                        let cleaned = p_raw.trim().replace(',', "");
-                        if cleaned != item.price_input.trim().replace(',', "") {
-                            item.price_overridden = true;
-                            item.unit_price = parse_price(&cleaned);
-                        }
-                        item.price_input = p_raw.clone();
-                    }
-                }
+                self.counter.edit_fields(&form);
                 if let Some(r) = form.get("reference") {
                     self.counter.reference = r.clone();
                 }
@@ -225,8 +150,15 @@ impl DocState {
                 Ok(true)
             }
             "counter_pay" => {
-                self.submit_counter_pay(db, scope, credential, text(v, "key"))
-                    .await?;
+                if text(v, "version") != self.counter.payment_version() {
+                    self.flash = Some((
+                        StatusKind::Error,
+                        "Check the updated basket before paying.".into(),
+                    ));
+                } else {
+                    self.submit_counter_pay(db, scope, credential, text(v, "key"))
+                        .await?;
+                }
                 Ok(true)
             }
             "counter_undo" => {
@@ -255,39 +187,13 @@ impl DocState {
             ));
             return Ok(());
         }
-        if let Some(item) = self
-            .counter
-            .basket
-            .iter()
-            .find(|item| item.unit_price.is_none() || parse_price(&item.price_input).is_none())
-        {
-            self.flash = Some((
-                StatusKind::Error,
-                format!(
-                    "Enter a valid price for {} before completing the sale.",
-                    item.name
-                ),
-            ));
-            return Ok(());
-        }
-        let lines: Vec<Value> = self
-            .counter
-            .basket
-            .iter()
-            .map(|item| {
-                let mut l = json!({
-                    "product_id": item.product_id,
-                    "quantity": item.quantity_input.trim(),
-                });
-                if item.price_overridden {
-                    l["unit_price"] = json!(item.price_input.trim().replace(',', ""));
-                }
-                if let Some(ref code) = item.tax_code {
-                    l["tax_code"] = json!(code);
-                }
-                l
-            })
-            .collect();
+        let (lines, expected_lines) = match self.counter.sale_lines() {
+            Ok(lines) => lines,
+            Err(message) => {
+                self.flash = Some((StatusKind::Error, message));
+                return Ok(());
+            }
+        };
 
         let pay_ref = {
             let trimmed = self.counter.payment_ref.trim();
@@ -380,11 +286,18 @@ impl DocState {
             "currency_code": self.counter.currency_code,
             "prices_include_tax": self.counter.prices_include_tax,
             "lines": lines,
+            "expected_lines": expected_lines,
             "tenders": tenders,
         });
         if !self.counter.customer_kind.is_empty() && !self.counter.customer_code.is_empty() {
             input["customer_kind"] = json!(self.counter.customer_kind);
             input["customer_code"] = json!(self.counter.customer_code);
+        } else {
+            input["expected_walk_in"] = json!(self
+                .counter
+                .walk_in_customer
+                .as_ref()
+                .map(|(kind, id)| json!({"kind": kind, "id": id})));
         }
         if !self.counter.reference.trim().is_empty() {
             input["reference"] = json!(self.counter.reference.trim());
@@ -500,5 +413,108 @@ impl DocState {
             }
         }
         Ok(())
+    }
+}
+
+impl CounterState {
+    fn sale_lines(&self) -> std::result::Result<(Vec<Value>, Vec<Value>), String> {
+        self.basket
+            .iter()
+            .map(|item| {
+                let quantity = item
+                    .parsed_quantity()
+                    .ok_or_else(|| format!("Enter a valid quantity for {}.", item.name))?;
+                let price = item
+                    .parsed_price()
+                    .ok_or_else(|| format!("Enter a valid price for {}.", item.name))?;
+                let mut line =
+                    json!({"product_id": item.product_id, "quantity": quantity.to_string()});
+                if item.price_overridden {
+                    line["unit_price"] = json!(price.to_string());
+                }
+                let expected = json!({
+                    "product_id": item.product_id,
+                    "quantity": quantity.to_string(),
+                    "unit_price": price.to_string(),
+                    "tax_code": item.tax_code,
+                    "tax_rate": item.tax_rate.to_string(),
+                });
+                Ok((line, expected))
+            })
+            .collect()
+    }
+
+    fn tap_product(&mut self, pid: i64) {
+        if pid <= 0 {
+            return;
+        }
+        if let Some(existing) = self.basket.iter_mut().find(|item| item.product_id == pid) {
+            existing.quantity += Decimal::ONE;
+            existing.quantity_input = existing.quantity.normalize().to_string();
+        } else if let Some(prod) = self.shelf.iter().find(|p| p.id == pid) {
+            let mut item = BasketItem {
+                key: uuid::Uuid::new_v4().simple().to_string(),
+                product_id: prod.id,
+                name: prod.name.clone(),
+                unit: prod.unit.clone(),
+                quantity: Decimal::ONE,
+                quantity_input: "1".into(),
+                unit_price: None,
+                price_overridden: false,
+                price_input: String::new(),
+                tax_code: prod.default_tax_code.clone(),
+                tax_rate: prod.tax_rate,
+                net: Decimal::ZERO,
+                tax: Decimal::ZERO,
+                total: Decimal::ZERO,
+            };
+            item.set_price(prod.unit_price, self.places);
+            self.basket.push(item);
+        }
+        self.recalculate();
+    }
+
+    fn edit_line(&mut self, event: &str, key: &str) {
+        if let Some(idx) = self.basket.iter().position(|line| line.key == key) {
+            if event == "counter_remove_line" {
+                self.basket.remove(idx);
+            } else if event == "counter_inc_line" {
+                let item = &mut self.basket[idx];
+                item.quantity += Decimal::ONE;
+                item.quantity_input = item.quantity.normalize().to_string();
+            } else {
+                let item = &mut self.basket[idx];
+                if item.quantity > Decimal::ONE {
+                    item.quantity -= Decimal::ONE;
+                    item.quantity_input = item.quantity.normalize().to_string();
+                } else {
+                    self.basket.remove(idx);
+                }
+            }
+            if self.basket.is_empty() {
+                self.reset_payment_fields();
+            }
+            self.recalculate();
+        }
+    }
+
+    fn edit_fields(&mut self, form: &std::collections::HashMap<String, String>) {
+        for item in &mut self.basket {
+            let key = &item.key;
+            if let Some(q_raw) = form.get(&format!("qty_{key}")) {
+                item.quantity_input = q_raw.clone();
+                if let Some(q) = item.parsed_quantity() {
+                    item.quantity = q;
+                }
+            }
+            if let Some(p_raw) = form.get(&format!("price_{key}")) {
+                let cleaned = p_raw.trim().replace(',', "");
+                if cleaned != item.price_input.trim().replace(',', "") {
+                    item.price_overridden = true;
+                }
+                item.price_input = p_raw.clone();
+                item.unit_price = item.parsed_price();
+            }
+        }
     }
 }
