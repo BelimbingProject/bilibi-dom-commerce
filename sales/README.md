@@ -4,9 +4,9 @@ The `commerce/sales` module owns quotations, sales orders, delivery orders, sale
 
 ## Sales by item
 
-Open **Sales orders → Sales by item** to compare net sales or quantities for the last seven days. Choose **Monthly** for a calendar year. The company comes from the Orders filter or the current desk. Each row keeps one product, unit and currency together. Lines without a product use their description. Items keep a fixed order, products first, so paging never repeats or skips one.
+Open **Sales orders → Sales by item** to compare net sales or quantities for the last seven days. Choose **Monthly** for a calendar year. The company comes from the Orders filter or the current desk. Each row keeps one product, unit and currency together. Lines without a product use their description. Items are listed in a fixed order, products first.
 
-Sales count confirmed orders on the local confirmation date, including counter sales. Received returns reduce sales on the local receipt date. Figures use stored line subtotals before tax and exclude cancelled orders. They measure orders, not invoices or cash collected.
+Sales count confirmed orders on the local confirmation date, including counter sales. Received returns reduce sales on the local receipt date. Figures use stored line subtotals before tax and exclude cancelled orders and orders loaded from another system, which carry no order date of their own. They measure orders, not invoices or cash collected.
 
 AI Connect reads the same figures with `commerce.sales.by_item` under `commerce.sales.view`. Supply `company_id` and optionally `end` (YYYY-MM-DD, defaults to today), `monthly` (the year containing that date) and `page` (starts at 1). Each page holds up to 50 items. Follow `has_more` for further pages. Each item has decimal strings for total `sales` and `quantity` and a `periods` map keyed by the dates in `dates`. Missing dates mean zero activity.
 

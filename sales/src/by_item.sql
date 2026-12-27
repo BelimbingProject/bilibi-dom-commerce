@@ -16,7 +16,7 @@ WITH bounds AS (
         AND h.recorded_at < (b.after_last::timestamp AT TIME ZONE b.zone) AT TIME ZONE 'UTC'
         AND h.to_status IN ('confirmed','received') AND h.from_status IS DISTINCT FROM h.to_status
     JOIN commerce_sales_documents d ON d.tenant_id=h.tenant_id AND d.company_id=h.company_id
-        AND d.id=h.document_id AND d.status=h.to_status
+        AND d.id=h.document_id AND d.status=h.to_status AND d.external_source IS NULL
     CROSS JOIN LATERAL jsonb_array_elements(d.facts->'lines') line
     WHERE (d.kind='order' AND d.status='confirmed') OR (d.kind='return' AND d.status='received')
 ), periods AS (

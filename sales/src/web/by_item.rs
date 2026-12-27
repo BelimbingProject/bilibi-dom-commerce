@@ -8,6 +8,7 @@ use bilibi_database::{Error, Result};
 use bilibi_tenancy::{ReadClient, Scope};
 use bilibi_ui::*;
 use jiff::{civil::Date, ToSpan};
+use rust_decimal::Decimal;
 
 impl DocState {
     pub(super) fn by_item(&self) -> bool {
@@ -214,21 +215,29 @@ fn table(state: &DocState, report: &Report, quantity: bool) -> Result<Html> {
             .collect::<Vec<_>>()
             .join(" · "),
         })?;
-        let (key, total, format) = if quantity {
+        let (key, total, format, empty) = if quantity {
             (
                 "quantity",
                 &item.quantity,
                 format_quantity as fn(&str) -> String,
+                format_quantity("0"),
             )
         } else {
-            ("sales", &item.sales, format_money as fn(&str) -> String)
+            (
+                "sales",
+                &item.sales,
+                format_money as fn(&str) -> String,
+                empty_sales(&item.sales),
+            )
         };
         let mut row = FlexRow::new(index.to_string())
             .slot("item", label)
             .cell("total", Cell::text(format(total)));
         for (i, date) in report.dates.iter().enumerate() {
-            let raw = item.periods[date][key].as_str().unwrap_or("0");
-            row = row.cell(&format!("p{i}"), Cell::text(format(raw)));
+            let value = item.periods[date][key]
+                .as_str()
+                .map_or_else(|| empty.clone(), format);
+            row = row.cell(&format!("p{i}"), Cell::text(value));
         }
         rows.push(row);
     }
@@ -240,4 +249,26 @@ fn table(state: &DocState, report: &Report, quantity: bool) -> Result<Html> {
         "No sales or returns in this period."
     })));
     render(&table)
+}
+
+fn empty_sales(total: &str) -> String {
+    let places = total
+        .trim()
+        .parse::<Decimal>()
+        .map_or(0, |amount| amount.scale());
+    bilibi_locale::money_in_full(Decimal::ZERO, places)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::empty_sales;
+
+    #[test]
+    fn empty_sales_keeps_currency_decimals() {
+        assert_eq!(empty_sales("22.69"), "0.00");
+        assert_eq!(empty_sales("0.00"), "0.00");
+        assert_eq!(empty_sales("-12.50"), "0.00");
+        assert_eq!(empty_sales("12.500"), "0.000");
+        assert_eq!(empty_sales("1500"), "0");
+    }
 }

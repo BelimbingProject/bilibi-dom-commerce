@@ -53,16 +53,21 @@ pub(crate) async fn run(
                 .as_array()
                 .is_some_and(|dates| dates.len() == if monthly { 12 } else { 7 })
                 && items.iter().any(|item| {
+                    item["description"] == "Counter cup"
+                        && item["sales"] == "11.81"
+                        && item["quantity"] == "1"
+                })
+                && items.iter().any(|item| {
                     item["description"] == "Almond danish"
-                        && item["sales"] == "22.69"
-                        && item["quantity"] == "2"
+                        && item["sales"] == "0.00"
+                        && item["quantity"] == "0"
                 })
                 && items.iter().any(|item| {
                     item["description"] == "Butter croissant"
                         && item["sales"] == "0.00"
                         && item["quantity"] == "0"
                 }),
-            "sales by item excludes shelf tax and nets a counter undo exactly once",
+            "sales by item excludes shelf tax and nets received returns and counter undo exactly once",
         )?;
     }
     for (reader, company) in [(outsider, COMPANY), (manager, OTHER_COMPANY)] {

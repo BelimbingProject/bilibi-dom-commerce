@@ -361,7 +361,7 @@ inventory::submit! {
                 Operation {
                     key: "commerce.sales.by_item",
                     title: "Sales by item",
-                    summary: "Confirmed orders less received returns, before tax, by item, unit and currency. Seven days ending on end (default today), or the calendar year containing end by month. Dates use company time. Missing periods are zero. Items keep a fixed order (products by id, then typed lines). Follow has_more for the next 50 items.",
+                    summary: "Confirmed orders (excluding orders loaded from another system) less received returns, before tax, by item, unit and currency. Seven days ending on end (default today), or the calendar year containing end by month. Dates use company time. Missing periods are zero. Ordered by product_id, then typed lines, unit and currency. Follow has_more for the next 50 items.",
                     keywords: &["sales","commerce","item","product","quantity","monthly","daily","counter"],
                     capability: VIEW,
                     input: || json!({"type":"object","required":["company_id"],"properties":{
