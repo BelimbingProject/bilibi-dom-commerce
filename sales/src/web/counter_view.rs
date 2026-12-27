@@ -62,7 +62,6 @@ struct LabeledToggle<'a> {
 #[derive(Template)]
 #[template(path = "counter_tab.html")]
 struct CounterTabTemplate<'a> {
-    manage: bool,
     can_sell: bool,
     last_sale: Option<LastSaleView>,
     show_company_picker: bool,
@@ -146,7 +145,7 @@ pub(super) fn render_order_tabs(state: &DocState) -> Result<Html> {
 
 pub(super) fn render_counter_tab(state: &DocState) -> Result<Html> {
     let c = &state.counter;
-    let can_sell = state.manage && state.confirm;
+    let can_sell = state.can_sell_at_counter();
     let places = c.places;
     let curr = c.currency_code.as_str();
 
@@ -326,7 +325,6 @@ pub(super) fn render_counter_tab(state: &DocState) -> Result<Html> {
         }
     };
     render(&CounterTabTemplate {
-        manage: state.manage,
         can_sell,
         last_sale,
         show_company_picker: real_companies.len() > 1,
@@ -368,7 +366,7 @@ pub(super) fn can_undo_counter_order(state: &DocState, record: &Record) -> bool 
         .is_some_and(|at| jiff::Timestamp::now().duration_since(at).as_secs() <= 300);
     if !state.just_posted_counter
         || !just_created
-        || !state.manage
+        || !state.can_sell_at_counter()
         || record.kind != "order"
         || record.status != "confirmed"
         || record.undone_return_id.is_some()

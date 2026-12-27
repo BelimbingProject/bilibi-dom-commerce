@@ -11,7 +11,7 @@ use crate::{
     operations::{commit_write, services},
     plan_refs,
     prepare::{integer, optional_text},
-    returns, Record, MANAGE, MODULE,
+    returns, Record, CONFIRM, MANAGE, MODULE,
 };
 use bilibi_agent_api::{
     Channels, Definitions, Error, Handler, Operation, OperationClient, OperationFuture, Result,
@@ -104,6 +104,7 @@ async fn validate_target(
     lock: bool,
 ) -> Result<(Record, String, Option<i64>)> {
     crate::authorize(c, s, company, MANAGE).await?;
+    crate::authorize(c, s, company, CONFIRM).await?;
     check_company_writable(c, s, company, lock).await?;
     let order = plan_refs::resolve_document(c, s.tenant(), company, "order", v).await?;
     if crate::external::is_marked(&order) {

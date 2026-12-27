@@ -17,6 +17,10 @@ use serde_json::{json, Value};
 use std::str::FromStr;
 
 impl DocState {
+    pub(super) fn can_sell_at_counter(&self) -> bool {
+        self.manage && self.confirm
+    }
+
     pub(super) async fn handle_counter_event(
         &mut self,
         db: &mut Db,
@@ -380,7 +384,7 @@ impl DocState {
         let Some(last) = self.counter.last_sale.clone() else {
             return Ok(());
         };
-        if last.undone_return_id.is_some() {
+        if !self.can_sell_at_counter() || last.undone_return_id.is_some() {
             return Ok(());
         }
         let call = Call {
