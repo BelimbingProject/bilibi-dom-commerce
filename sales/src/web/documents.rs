@@ -786,15 +786,6 @@ impl DocState {
         self.source_line_controls.clear();
     }
 
-    pub(super) fn by_item(&self) -> bool {
-        self.kind == "order"
-            && self.id.is_none()
-            && self
-                .column_params
-                .get("tab")
-                .is_some_and(|tab| tab == "items")
-    }
-
     pub(super) fn view(&self) -> Result<Html> {
         if let Some(view) = &self.item_view {
             return Ok(view.clone());

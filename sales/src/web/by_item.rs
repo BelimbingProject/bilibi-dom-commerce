@@ -9,6 +9,17 @@ use bilibi_tenancy::{ReadClient, Scope};
 use bilibi_ui::*;
 use jiff::{civil::Date, ToSpan};
 
+impl DocState {
+    pub(super) fn by_item(&self) -> bool {
+        self.kind == "order"
+            && self.id.is_none()
+            && self
+                .column_params
+                .get("tab")
+                .is_some_and(|tab| tab == "items")
+    }
+}
+
 #[derive(Template)]
 #[template(path = "by_item.html")]
 struct ByItem {
@@ -26,10 +37,13 @@ pub(super) async fn view(state: &DocState, client: &dyn ReadClient, scope: &Scop
         pages: Html::EMPTY,
     };
     let q = &state.column_params;
-    let company = q
-        .get("company")
-        .and_then(|v| v.parse().ok())
-        .or_else(|| current_company(scope));
+    let company = match q.get("company").filter(|v| !v.is_empty()) {
+        Some(raw) => raw.parse().ok(),
+        None => current_company(scope).or_else(|| match state.companies.as_slice() {
+            [only] => Some(only.id),
+            _ => None,
+        }),
+    };
     let Some(company) = state.companies.iter().find(|c| Some(c.id) == company) else {
         view.body = Html::text("Choose a company in Orders to see its sales.");
         return render(&view);
@@ -71,7 +85,7 @@ pub(super) async fn view(state: &DocState, client: &dyn ReadClient, scope: &Scop
         render(&Tabs {
             id: "item-measure",
             label: "Measure",
-            class: "",
+            class: "basis-36 shrink-0",
             tabs: vec![
                 Tab::patch(&address(end, monthly, false, page), "Net sales", !quantity),
                 Tab::patch(&address(end, monthly, true, page), "Quantity", quantity),
@@ -80,7 +94,7 @@ pub(super) async fn view(state: &DocState, client: &dyn ReadClient, scope: &Scop
         render(&Tabs {
             id: "item-period",
             label: "Period",
-            class: "",
+            class: "basis-28 shrink-0",
             tabs: vec![
                 Tab::patch(&address(end, false, quantity, 1), "Daily", !monthly),
                 Tab::patch(&address(end, true, quantity, 1), "Monthly", monthly),
@@ -99,11 +113,14 @@ pub(super) async fn view(state: &DocState, client: &dyn ReadClient, scope: &Scop
             1,
         )?);
     }
-    if if monthly {
-        end.year() != today.year()
-    } else {
-        end != today
-    } {
+    let current = |date: Date| {
+        if monthly {
+            date.year() == today.year()
+        } else {
+            date == today
+        }
+    };
+    if !current(end) {
         controls.push(button(
             if monthly { "This year" } else { "Last 7 days" },
             today,
@@ -111,11 +128,7 @@ pub(super) async fn view(state: &DocState, client: &dyn ReadClient, scope: &Scop
         )?);
     }
     if let Ok(next) = end.checked_add(span) {
-        if if monthly {
-            next.year() <= today.year()
-        } else {
-            next <= today
-        } {
+        if next < today && !current(next) {
             controls.push(button(
                 if monthly { "Next year" } else { "Next week" },
                 next,
@@ -137,9 +150,10 @@ pub(super) async fn view(state: &DocState, client: &dyn ReadClient, scope: &Scop
     view.controls = render(&SectionHeading {
         title: &format!("{} · {period}", company.name),
         description: "Confirmed orders less received returns, before tax.",
-        actions: render(&Cluster { parts: controls })?,
+
         ..SectionHeading::default()
     })?;
+    view.controls.push(&render(&Cluster { parts: controls })?);
     view.body = table(state, &report, quantity)?;
     let mut pages = Vec::new();
     if page > 1 {
@@ -152,6 +166,17 @@ pub(super) async fn view(state: &DocState, client: &dyn ReadClient, scope: &Scop
         view.pages = render(&Cluster { parts: pages })?;
     }
     render(&view)
+}
+
+// Match the two-line name and code used in Finance comparison tables.
+#[derive(Template)]
+#[template(
+    source = r#"<span class="line-clamp-2" title="{{ name }}">{{ name }}</span><span class="block text-xs font-normal tabular-nums text-ink-muted">{{ detail }}</span>"#,
+    ext = "html"
+)]
+struct ItemLabel<'a> {
+    name: &'a str,
+    detail: String,
 }
 
 fn table(state: &DocState, report: &Report, quantity: bool) -> Result<Html> {
@@ -177,11 +202,18 @@ fn table(state: &DocState, report: &Report, quantity: bool) -> Result<Html> {
     }
     let mut rows = Vec::new();
     for (index, item) in report.items.iter().enumerate() {
-        let mut label = item.description.clone();
-        if let Some(code) = item.product_code.as_deref().filter(|s| !s.is_empty()) {
-            label.push_str(&format!(" ({code})"));
-        }
-        label.push_str(&format!(" · {} · {}", item.unit, item.currency_code));
+        let label = render(&ItemLabel {
+            name: &item.description,
+            detail: [
+                item.product_code.as_deref().unwrap_or_default(),
+                &item.unit,
+                &item.currency_code,
+            ]
+            .into_iter()
+            .filter(|s| !s.is_empty())
+            .collect::<Vec<_>>()
+            .join(" · "),
+        })?;
         let (key, total, format) = if quantity {
             (
                 "quantity",
@@ -192,7 +224,7 @@ fn table(state: &DocState, report: &Report, quantity: bool) -> Result<Html> {
             ("sales", &item.sales, format_money as fn(&str) -> String)
         };
         let mut row = FlexRow::new(index.to_string())
-            .cell("item", Cell::text(label))
+            .slot("item", label)
             .cell("total", Cell::text(format(total)));
         for (i, date) in report.dates.iter().enumerate() {
             let raw = item.periods[date][key].as_str().unwrap_or("0");
