@@ -384,9 +384,8 @@ pub(crate) async fn resolve_or_create_walk_in(
     company: i64,
     expected: Option<&Value>,
 ) -> Result<VerifiedCustomer> {
-    if expected.is_some() {
-        check_company_writable(tx.sql(), scope, company, true).await?;
-    }
+    // Match configuration saves: lock the company before the walk-in configuration.
+    check_company_writable(tx.sql(), scope, company, true).await?;
     let walk_in = find_walk_in(tx.sql(), scope, company).await?;
     if let Some(expected) = expected {
         let actual = match &walk_in {
