@@ -21,7 +21,7 @@ pub(super) struct Margins {
 
 #[derive(Template)]
 #[template(
-    source = r#"<div data-print-hide class="space-y-1 text-sm tabular-nums">
+    source = r#"<div data-print-hide role="status" class="mt-2 space-y-1 text-sm tabular-nums">
 <strong class="{% if loss %}text-danger-ink{% else %}text-ink{% endif %}">{{ label }} · {{ value }}</strong>
 {% if !detail.is_empty() %}<p class="text-xs text-ink-muted">{{ detail }}</p>{% endif %}
 </div>"#,

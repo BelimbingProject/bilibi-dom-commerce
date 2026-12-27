@@ -170,6 +170,11 @@ pub(super) fn line_fields(state: &DocState) -> Vec<Vec<Field>> {
                 ("tax_rate", "Tax rate (%)"),
             ] {
                 let mut field = form_field(state, &format!("line_{i}_{k}"), l);
+                // The live form otherwise sends text only on blur. A seller
+                // needs to see a loss while the price still has focus.
+                if matches!(k, "quantity" | "unit_price" | "tax_rate" | "description") {
+                    field = field.attr("data-debounce", "250");
+                }
                 if k == "tax_code" {
                     if let Some(codes) = &state.tax_codes {
                         let current = displayed_tax_code(state, &format!("line_{i}_tax_code"));
