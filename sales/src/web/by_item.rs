@@ -199,7 +199,7 @@ fn table(state: &DocState, report: &Report, quantity: bool) -> Result<Html> {
         } else {
             state.display.render_date(date)
         };
-        columns.push(numeric(&format!("p{i}"), &label));
+        columns.push(numeric(&format!("p{i}"), &label.replace(' ', "\u{a0}")));
     }
     let mut rows = Vec::new();
     for (index, item) in report.items.iter().enumerate() {
@@ -241,13 +241,15 @@ fn table(state: &DocState, report: &Report, quantity: bool) -> Result<Html> {
         }
         rows.push(row);
     }
+    if rows.is_empty() {
+        return Ok(Html::text(if report.page > 1 {
+            "No more items."
+        } else {
+            "No sales or returns in this period."
+        }));
+    }
     let mut table = FlexTable::new("item-sales", columns, rows).phone_table();
     table.caption = "Sales by item";
-    table.empty = Some(TableEmpty::Content(Html::text(if report.page > 1 {
-        "No more items."
-    } else {
-        "No sales or returns in this period."
-    })));
     render(&table)
 }
 
