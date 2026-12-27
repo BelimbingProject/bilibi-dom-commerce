@@ -24,6 +24,7 @@ mod delivery_lots;
 mod duplicate;
 mod external_source;
 mod line_patch;
+mod margins;
 mod order_port;
 mod quotation_mail_security;
 mod quotation_port;
@@ -1115,6 +1116,8 @@ pub async fn run(url: &str) -> Result<()> {
         db, &pool, &services, &plans, &sales, &boundary, &queue, &checking, &manager,
     )
     .await?;
+
+    margins::run(db, &services, &plans, &manager, &grants, &admin).await?;
 
     println!("ALL WALKTHROUGH CHECKS PASSED");
     Ok(())

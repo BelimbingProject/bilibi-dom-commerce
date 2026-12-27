@@ -39,6 +39,7 @@ impl Margin {
         let loss = amounts.profit() < Decimal::ZERO;
         let percent = amounts
             .percent()
+            // money-rounding: percentages show two decimals in every currency.
             .map(|p| format!("{}% of net sales", money(p, 2)))
             .unwrap_or_else(|| "No percentage at zero sales".into());
         Self {
