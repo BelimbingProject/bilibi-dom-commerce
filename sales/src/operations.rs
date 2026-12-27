@@ -748,7 +748,7 @@ op!("commerce.sales.delivery.create","Create a delivery order","delivery.create"
 op!(
     "commerce.sales.delivery.update",
     "Update delivery lots",
-    "Set, change or clear lot allocations on a draft or shipped delivery order without changing line quantities (omitting or clearing lots issues oldest lot first).",
+    "Set, change or clear lot allocations on a draft delivery order without changing line quantities (omitting or clearing lots issues oldest lot first).",
     "delivery.update"
 ),
 op!("commerce.sales.delivery.transition","Ship, deliver or cancel a delivery order","delivery.transition"),

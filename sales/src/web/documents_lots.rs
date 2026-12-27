@@ -1,5 +1,5 @@
 //! Source-keyed delivery lot controls, searchable lot chooser, and structured
-//! split-lot editor modal for draft and shipped delivery orders.
+//! split-lot editor modal for draft delivery orders.
 use super::{documents::DocState, format_quantity, render};
 use crate::{prepare::text, Record, MODULE};
 use askama::Template;
@@ -486,11 +486,7 @@ impl DocState {
         } else {
             self.record
                 .as_ref()
-                .filter(|r| {
-                    self.manage
-                        && matches!(r.status.as_str(), "draft" | "shipped")
-                        && !crate::external::is_marked(r)
-                })
+                .filter(|r| self.manage && crate::delivery_lots::can_edit_lots(r))
                 .map(|r| r.company_id)
         };
         let Some(company) = target_company.filter(|id| *id > 0) else {

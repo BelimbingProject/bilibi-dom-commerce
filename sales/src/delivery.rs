@@ -351,12 +351,7 @@ pub(crate) async fn prepare(
             return Err(crate::external::master("status"));
         }
         if action == "delivery.update" {
-            if !matches!(old.status.as_str(), "draft" | "shipped") {
-                return Err(bilibi_agent_api::invalid(
-                    "status",
-                    "Lots can only be changed before the delivery order is marked delivered.",
-                ));
-            }
+            crate::delivery_lots::require_draft(&old.status)?;
             crate::external::refuse_fields(v, "delivery.update")?;
             let patches = v
                 .get("lines")
