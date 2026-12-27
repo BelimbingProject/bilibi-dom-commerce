@@ -106,7 +106,10 @@ pub(super) fn render_view(state: &DocState) -> Result<Html> {
                 })
             });
             if has_available {
-                delivery_link = format!("/commerce/delivery-orders?order_number={}", record.code);
+                delivery_link = format!(
+                    "/commerce/delivery-orders?company={}&order_number={}",
+                    record.company_id, record.code
+                );
             }
             let has_returnable = record.facts["lines"].as_array().is_some_and(|lines| {
                 lines.iter().any(|l| {

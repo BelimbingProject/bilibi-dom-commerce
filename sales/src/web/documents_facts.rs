@@ -714,7 +714,7 @@ pub(super) fn render_pdf_header_action(state: &DocState, record: &Record) -> Res
                 ..Button::default()
             })
         }
-        "order" if record.facts.get("counter_sale") == Some(&serde_json::Value::Bool(true)) => {
+        "order" if record.is_counter_order() => {
             let href = format!("/commerce/sales-orders/{}/receipt.pdf", record.id);
             render(&Button {
                 id: "counter-receipt-print",

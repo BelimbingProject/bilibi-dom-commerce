@@ -427,7 +427,7 @@ impl DocState {
                 current_company(s),
                 &allowed,
             );
-            if self.kind == "return"
+            if matches!(self.kind, "delivery" | "return")
                 && self.source_requested
                 && self.company_touched
                 && !self.form.contains_key("company_id")
