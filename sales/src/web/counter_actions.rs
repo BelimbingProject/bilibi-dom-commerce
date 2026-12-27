@@ -384,7 +384,7 @@ impl DocState {
         let Some(last) = self.counter.last_sale.clone() else {
             return Ok(());
         };
-        if !self.can_sell_at_counter() || last.undone_return_id.is_some() {
+        if last.undone_return_id.is_some() {
             return Ok(());
         }
         let call = Call {
