@@ -387,16 +387,17 @@ pub(super) async fn undo_action(
         return Ok(Html::EMPTY);
     };
     let client = db.get().await?;
-    let offer = offer(&**client, scope, company, order).await;
-    if let Offer::Refused(message) = offer {
-        return Ok(Html::text(&message));
-    }
+    let seller = match offer(&**client, scope, company, order).await {
+        Offer::Unavailable => return Ok(Html::EMPTY),
+        Offer::Refused(message) => return Ok(Html::text(&message)),
+        Offer::Supervisor => false,
+        Offer::Seller => true,
+    };
     let (id, label) = if event == "counter_undo" {
         ("counter-last-undo", "Undo")
     } else {
         ("counter-order-undo", "Undo sale")
     };
-    let seller = matches!(offer, Offer::Seller);
     let button = render(&Button {
         id,
         class: "ui-touch-target",

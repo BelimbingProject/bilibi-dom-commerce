@@ -78,7 +78,7 @@ pub(super) async fn authorize(
     c: &dyn OperationClient,
     s: &Scope,
     company: i64,
-    check: super::Check,
+    prove_workplace: bool,
 ) -> Result<Authority> {
     let grants =
         bilibi_authz::effective_grants_in_company(c.sql_client().await?, s, Some(company)).await?;
@@ -96,7 +96,7 @@ pub(super) async fn authorize(
     };
     // The page already proved the workplace for view. Avoid recording
     // authority decisions for every refresh of the same order.
-    if check != super::Check::Page {
+    if prove_workplace {
         for key in keys {
             crate::authorize(c, s, company, key).await?;
         }

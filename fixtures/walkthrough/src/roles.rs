@@ -337,16 +337,34 @@ pub(super) async fn run(
         plans,
         &actor,
         undo,
-        target,
+        target.clone(),
         "Handling returns alone cannot reverse payments",
     )
     .await?;
     let page = margins::detail(db, services, &actor, sale_id).await?;
     check(
-        page.contains("order-return") && !page.contains("counter-order-undo"),
+        page.contains("order-return")
+            && !page.contains("counter-order-undo")
+            && page.contains("Ask a Sales supervisor to undo this sale."),
         "A returns clerk can open the return from the same order without seeing Undo sale",
     )?;
     let ret = write(db, plans, &actor, create, source).await?;
+    let page = margins::detail(db, services, &actor, sale_id).await?;
+    check(
+        !page.contains("counter-order-undo")
+            && !page.contains("Ask a Sales supervisor")
+            && !page.contains("already has a return"),
+        "A returns clerk sees no undo notice once a counter sale already has a return",
+    )?;
+    refused(
+        db,
+        plans,
+        &actor,
+        undo,
+        target,
+        "Undo preview and commit stay authorization-first even when a return already exists",
+    )
+    .await?;
     grants
         .set_direct(
             db,
@@ -358,8 +376,10 @@ pub(super) async fn run(
         .await?;
     let page = margins::detail(db, services, &actor, sale_id).await?;
     check(
-        !page.contains("counter-order-undo"),
-        "A draft return hides Undo sale on the counter order page",
+        !page.contains("counter-order-undo")
+            && !page.contains("Ask a Sales supervisor")
+            && !page.contains("already has a return"),
+        "A draft return hides Undo sale and any undo notice on the counter order page",
     )?;
     grants
         .set_direct(db, admin, MEMBER, COUNTER_REVERSE, None)

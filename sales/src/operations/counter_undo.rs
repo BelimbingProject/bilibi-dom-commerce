@@ -98,23 +98,34 @@ fn output_schema() -> Value {
     })
 }
 
-#[derive(Clone, Copy, PartialEq)]
-enum Check {
-    Page,
-    Preview,
-    Commit,
-}
-
 pub(crate) enum Offer {
+    Unavailable,
     Supervisor,
     Seller,
     Refused(String),
 }
 
 pub(crate) async fn offer(c: &dyn OperationClient, s: &Scope, company: i64, id: i64) -> Offer {
-    match validate_target(c, s, company, &json!({"id": id}), Check::Page).await {
-        Ok((_, policy::Authority::Supervisor, _)) => Offer::Supervisor,
-        Ok((_, policy::Authority::Seller, _)) => Offer::Seller,
+    let order = match validate_order(c, s, company, &json!({"id": id}), false).await {
+        Ok((order, _)) => order,
+        Err(Error::InvalidInput(_) | Error::NotFound) => return Offer::Unavailable,
+        Err(_) => {
+            return Offer::Refused(
+                "Could not check this sale. Reload the page and try again.".into(),
+            );
+        }
+    };
+    let result: Result<policy::Authority> = async {
+        let authority = policy::authorize(c, s, company, false).await?;
+        if matches!(authority, policy::Authority::Seller) {
+            policy::check_seller(c, s, company, order.id).await?;
+        }
+        Ok(authority)
+    }
+    .await;
+    match result {
+        Ok(policy::Authority::Supervisor) => Offer::Supervisor,
+        Ok(policy::Authority::Seller) => Offer::Seller,
         Err(Error::InvalidInput(fields)) => {
             Offer::Refused(fields.into_values().flatten().collect::<Vec<_>>().join(" "))
         }
@@ -136,15 +147,13 @@ fn reason(v: &Value, authority: policy::Authority) -> Result<String> {
     }
 }
 
-async fn validate_target(
+async fn validate_order(
     c: &dyn OperationClient,
     s: &Scope,
     company: i64,
     v: &Value,
-    check: Check,
-) -> Result<(Record, policy::Authority, i64)> {
-    let authority = policy::authorize(c, s, company, check).await?;
-    let lock = check == Check::Commit;
+    lock: bool,
+) -> Result<(Record, i64)> {
     check_company_writable(c, s, company, lock).await?;
     let order = plan_refs::resolve_document(c, s.tenant(), company, "order", v).await?;
     if crate::external::is_marked(&order) {
@@ -214,6 +223,18 @@ async fn validate_target(
     let delivery_id = delivery_id.ok_or_else(|| {
         bilibi_agent_api::invalid("id", "This counter sale has no delivered items to undo.")
     })?;
+    Ok((order, delivery_id))
+}
+
+async fn validate_target(
+    c: &dyn OperationClient,
+    s: &Scope,
+    company: i64,
+    v: &Value,
+    lock: bool,
+) -> Result<(Record, policy::Authority, i64)> {
+    let authority = policy::authorize(c, s, company, true).await?;
+    let (order, delivery_id) = validate_order(c, s, company, v, lock).await?;
     if matches!(authority, policy::Authority::Seller) {
         policy::check_seller(c, s, company, order.id).await?;
     }
@@ -234,8 +255,7 @@ impl WriteHandler for CounterUndo {
     ) -> OperationFuture<'a> {
         Box::pin(async move {
             let company = integer(v, "company_id")?;
-            let (order, authority, delivery_id) =
-                validate_target(c, s, company, v, Check::Preview).await?;
+            let (order, authority, delivery_id) = validate_target(c, s, company, v, false).await?;
             let reason = reason(v, authority)?;
             Ok(json!({
                 "company_id": company,
@@ -261,7 +281,7 @@ impl WriteHandler for CounterUndo {
         Box::pin(async move {
             let company = integer(v, "company_id")?;
             let (order, authority, delivery_id) =
-                validate_target(tx.sql(), s, company, v, Check::Commit).await?;
+                validate_target(tx.sql(), s, company, v, true).await?;
             let reason = reason(v, authority)?;
 
             let prepared = Write("return.create")
