@@ -321,7 +321,7 @@ pub(super) fn render_view(state: &DocState) -> Result<Html> {
                     vec!["cancelled"]
                 }
             }
-            Some("confirmed") => vec!["cancelled"],
+            Some("confirmed") if !state.fully_delivered => vec!["cancelled"],
             _ => vec![],
         },
     };

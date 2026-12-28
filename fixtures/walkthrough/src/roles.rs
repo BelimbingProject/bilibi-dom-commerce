@@ -143,6 +143,16 @@ pub(super) async fn run(
         sale["order"]["status"] == "confirmed" && sale["order"]["facts"]["total"] == "10.00",
         "Sales posts a counter sale at the quoted total",
     )?;
+    let sale_id = sale["id"].as_i64().ok_or(Error::Invalid)?;
+    let page = margins::detail(db, services, &actor, sale_id).await?;
+    check(
+        page.contains("Mixed sizes"),
+        "Sales can read the paid order",
+    )?;
+    check(
+        !page.contains("commerce-status-fold") && !page.contains("order-return"),
+        "the paid order offers Sales neither cancellation of delivered goods nor a stock return",
+    )?;
     let undo = "commerce.sales.counter_sale.undo";
     let target = json!({"company_id":COMPANY,"id":sale["id"]});
     let create = "commerce.sales.return.create";
@@ -181,6 +191,11 @@ pub(super) async fn run(
         "Handling returns alone cannot reverse payments",
     )
     .await?;
+    let page = margins::detail(db, services, &actor, sale_id).await?;
+    check(
+        page.contains("order-return"),
+        "A returns clerk can open the return from the same order",
+    )?;
     let ret = write(db, plans, &actor, create, source).await?;
     let cancel = write(db, plans, &actor, "commerce.sales.return.transition", json!({"company_id":COMPANY,"id":ret["id"],"revision":1,"status":"cancelled","reason":"Customer kept the goods"})).await?;
     check(

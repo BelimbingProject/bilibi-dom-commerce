@@ -93,7 +93,7 @@ Before rollout, review current Sales holders, copies of Staff, direct grants and
 
 Check **CX Opportunities** formal quotation handoffs and **Core Companies** new quotation and order actions with the person who uses them. Give their users Sales or the specific `commerce.sales.manage` right plus view for opening documents. Keep the calling application's own permissions. The same applies to extensions that create draft orders, synchronise quotations or load orders and deliveries as the caller. Give readers of sales reports and people following source links from **Factory Production** or **Finance Receivables** sales view access if they need the underlying records. Quotation email runs as the requester and rechecks access. Factory Inventory checks the reader's margin right for line costs. Supply chain Warehouse packing, Finance Receivables and Planning event consumers use separate automation identities. Do not assign Sales to event workers.
 
-Verify a draft margin, confirmation and follow-up as Sales, then check a return and Undo with the designated people. Test the same company with only Staff and verify that sales documents are unavailable.
+Verify a draft margin, confirmation and follow-up as Sales, then check a return and Undo with the designated people. Test the same company with only Staff and verify that sales documents are unavailable. To repeat the role walkthrough, use a fresh disposable database, set `BILIBI_ENV=development`, unset `MAIL_HOST` and create a private empty directory for `BILIBI_MAIL_DIR` before running `cargo run -p bilibi-commerce-walkthrough` from the mounted workspace.
 
 ## Draft margins
 
