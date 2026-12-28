@@ -19,7 +19,7 @@
 </div>
 <div class="flex flex-wrap items-center gap-2">
 {% call ui::button(id="counter-last-receipt", href=last.receipt_url, variant=bilibi_ui::ButtonVariant::Primary, class="ui-touch-target") %}Receipt{% endcall %}
-{% if !last.undone && can_sell %}
+{% if !last.undone && can_undo %}
 {% call ui::button(id="counter-last-undo", button_type="button", class="ui-touch-target", event="counter_undo", working="Undoing…") %}Undo{% endcall %}
 {% endif %}
 {% if last.undone && !last.return_url.is_empty() %}

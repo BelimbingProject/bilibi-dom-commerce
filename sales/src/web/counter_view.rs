@@ -63,6 +63,7 @@ struct LabeledToggle<'a> {
 #[template(path = "counter_tab.html")]
 struct CounterTabTemplate<'a> {
     can_sell: bool,
+    can_undo: bool,
     last_sale: Option<LastSaleView>,
     show_company_picker: bool,
     company_field: Field,
@@ -333,6 +334,7 @@ pub(super) fn render_counter_tab(state: &DocState) -> Result<Html> {
     };
     render(&CounterTabTemplate {
         can_sell,
+        can_undo: state.can_undo,
         last_sale,
         show_company_picker: real_companies.len() > 1,
         company_field,
@@ -392,7 +394,7 @@ pub(super) fn is_undo_eligible(state: &DocState, record: &Record) -> bool {
 }
 
 pub(super) fn render_undo_header_action(state: &DocState, record: &Record) -> Result<Html> {
-    if !state.can_sell_at_counter() || !is_undo_eligible(state, record) {
+    if !state.can_undo || !is_undo_eligible(state, record) {
         return Ok(Html::EMPTY);
     }
     render(&Button {

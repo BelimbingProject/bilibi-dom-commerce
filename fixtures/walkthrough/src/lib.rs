@@ -30,6 +30,7 @@ mod quotation_mail_security;
 mod quotation_port;
 mod quotation_print_email;
 mod reads;
+mod roles;
 mod unit_price;
 mod worksheet_grid;
 
@@ -837,7 +838,7 @@ pub async fn run(url: &str) -> Result<()> {
     .await?;
     check(true, "packing list for cancelled order skips cleanly")?;
 
-    // Staff still confirms draft delivery -> shipped -> delivered, emitting delivery_delivered v1.
+    // The owner still confirms draft delivery -> shipped -> delivered, emitting delivery_delivered v1.
     let shipped = write(
         db,
         &plans,
@@ -875,7 +876,7 @@ pub async fn run(url: &str) -> Result<()> {
         .await?;
     check(
         delivered_rows.len() == 2,
-        "staff delivery transition emits 2 commerce/sales.delivery_delivered v1 events",
+        "delivery transition emits 2 commerce/sales.delivery_delivered v1 events",
     )?;
     let ev1: Value = delivered_rows[0].get(0);
     let ev2: Value = delivered_rows[1].get(0);

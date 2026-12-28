@@ -216,7 +216,7 @@ pub(crate) async fn preview_dependent_write(
 ) -> Result<Value> {
     references.require(accepts_for(action))?;
     let company = prepare::integer(v, "company_id")?;
-    crate::authorize(c, s, company, MANAGE).await?;
+    crate::authorize(c, s, company, crate::operations::write_capability(action)).await?;
     if action == "order.transition" && prepare::text(v, "status") == "confirmed" {
         crate::authorize(c, s, company, CONFIRM).await?;
     }

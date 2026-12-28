@@ -228,12 +228,14 @@ inventory::submit! {
         provenance!(),
         &VocabularyContribution {
             domains: &["commerce"],
-            verbs: &["confirm", "fail"],
+            verbs: &["confirm", "fail", "reverse"],
             capabilities: &[
                 C::tenant(VIEW),
                 C::tenant(crate::MARGIN_VIEW).describe("See costs and margins on draft quotations and sales orders."),
                 C::tenant(MANAGE),
-                C::tenant(CONFIRM),
+                C::tenant(CONFIRM).describe("Confirm sales orders and post counter sales."),
+                C::tenant(crate::RETURNS_MANAGE).describe("Create, receive and cancel sales returns."),
+                C::tenant(crate::COUNTER_REVERSE).describe("Undo a counter sale and reverse its payments. Also requires sales returns access."),
                 C::tenant(crate::SETTINGS_MANAGE),
                 C::tenant(crate::follow_up::MANAGE),
                 C::tenant(crate::quotation_mail_worker::MAIL_FAIL),
@@ -249,11 +251,13 @@ inventory::submit! {
                         crate::MARGIN_VIEW,
                         MANAGE,
                         CONFIRM,
+                        crate::RETURNS_MANAGE,
+                        crate::COUNTER_REVERSE,
                         crate::SETTINGS_MANAGE,
                         crate::follow_up::MANAGE,
                     ],
                 },
-                RoleDefinition::staff(&[VIEW, crate::MARGIN_VIEW, MANAGE, CONFIRM, crate::follow_up::MANAGE]),
+                RoleDefinition::extension(bilibi_company::SALES_ROLE, &[VIEW, crate::MARGIN_VIEW, MANAGE, CONFIRM, crate::follow_up::MANAGE]),
             ],
             system_principals: &[
                 bilibi_authz::SystemPrincipalDefinition {

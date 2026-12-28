@@ -42,7 +42,12 @@ inventory::submit! {
         &Port {provider:&CartonCost})
 }
 
-async fn detail(db: &mut Db, services: &Services, scope: &Scope, id: i64) -> Result<String> {
+pub(super) async fn detail(
+    db: &mut Db,
+    services: &Services,
+    scope: &Scope,
+    id: i64,
+) -> Result<String> {
     let pages = services.get::<PageService<Scope, Error>>("commerce/sales.pages")?;
     Ok(pages
         .0
@@ -99,6 +104,7 @@ pub(super) async fn run(
         && html.contains("Loss MYR -30.00 · -60.00% of net sales")
         && html.contains("Document margin · Loss MYR -10.00 · -6.67% of net sales"),
         "a tax-inclusive sale of 108 nets 100, earns 20% on sales (25% on cost), and combines with a loss by amount")?;
+    crate::roles::run(db, services, plans, grants, admin, id).await?;
     lines.push(json!({"description":"Installation","quantity":"1","unit":"job","unit_price":"300","tax_rate":"0"}));
     lines[0]["unit_price"] = json!("0");
     let updated = write(
