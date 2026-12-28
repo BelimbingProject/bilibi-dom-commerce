@@ -228,12 +228,7 @@ impl DocState {
                 self.order_tax.clear();
                 if self.id.is_none() {
                     if let Some(id) = out["id"].as_i64().or_else(|| out["result"]["id"].as_i64()) {
-                        let suffix = if key == "commerce.sales.counter_sale.post" {
-                            "?just_posted=1"
-                        } else {
-                            ""
-                        };
-                        self.redirect = Some(format!("{}/{id}{suffix}", path_for_kind(self.kind)));
+                        self.redirect = Some(format!("{}/{id}", path_for_kind(self.kind)));
                     }
                 }
                 Ok(true)
@@ -586,7 +581,6 @@ impl DocState {
                     match self.contracts.submit(db, &call, input).await {
                         Ok(out) => {
                             let payload = out.get("result").unwrap_or(&out);
-                            self.just_posted_counter = false;
                             self.flash = Some((
                                 StatusKind::Success,
                                 crate::counter_undo::refund_instruction(
