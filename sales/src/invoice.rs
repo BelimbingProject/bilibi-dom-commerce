@@ -26,6 +26,9 @@ use bilibi_tenancy::Scope;
 use rust_decimal::Decimal;
 use serde_json::{json, Value};
 
+mod receiver;
+pub(crate) use receiver::accepts_requests;
+
 pub(crate) const SETTING: &str = "commerce.sales.invoice_from_document";
 pub(crate) const OPERATION: &str = "commerce.sales.document.invoice";
 pub(crate) const INVOICE_REQUESTED: &str = "commerce/sales.invoice_requested";
@@ -612,6 +615,12 @@ async fn prepare(c: &dyn OperationClient, s: &Scope, v: &Value, lock: bool) -> R
         return Err(bilibi_agent_api::invalid(
             "company_id",
             "Finance Receivables is not installed, so a draft invoice cannot be created.",
+        ));
+    }
+    if !accepts_requests() {
+        return Err(bilibi_agent_api::invalid(
+            "company_id",
+            "Ask your administrator to update Finance Receivables before creating a draft invoice.",
         ));
     }
     if !allowed(c, s, company).await? {

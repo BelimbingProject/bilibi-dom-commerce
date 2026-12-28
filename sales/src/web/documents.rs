@@ -561,7 +561,9 @@ impl DocState {
             if matches!(record.kind.as_str(), "quotation" | "order") {
                 let c = db.get().await?;
                 self.invoice_receiver_mounted = crate::invoice::receiver_mounted();
+                let compatible = crate::invoice::accepts_requests();
                 self.invoice_allowed = self.invoice_receiver_mounted
+                    && compatible
                     && crate::invoice::allowed(&**c, s, record.company_id)
                         .await
                         .map_err(|_| Error::Internal)?;
@@ -571,7 +573,15 @@ impl DocState {
                 self.invoice_draft = link.requested;
                 self.invoice_document_id = link.document_id;
                 self.invoice_blocked = link.blocked;
-                self.invoice_notice = link.notice.unwrap_or_default();
+                self.invoice_notice = if self.invoice_receiver_mounted
+                    && !compatible
+                    && link.requested
+                    && link.document_id.is_none()
+                {
+                    "Ask your administrator to update Finance and replay the invoice request in Events.".to_owned()
+                } else {
+                    link.notice.unwrap_or_default()
+                };
                 if self.invoice_just_requested {
                     if link.document_id.is_some() {
                         self.invoice_just_requested = false;
