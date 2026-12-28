@@ -1,3 +1,5 @@
+pub(crate) mod counter_undo;
+
 use crate::{custom, plan_refs, prepare, records, shipping, store, CONFIRM, MANAGE, MODULE};
 use bilibi_agent_api::{
     Channels, CreatedRecord, Definitions, Error, Handler, Operation, OperationClient,
@@ -134,6 +136,18 @@ impl Write {
                 "This company is archived; nothing in it can change.",
             ));
         }
+        self.prepare_authorized(c, s, v, tx).await
+    }
+
+    // Private to the write handlers. Counter undo authorizes one full reversal
+    // itself, then uses the same validation, storage and events as a return.
+    async fn prepare_authorized(
+        &self,
+        c: &dyn OperationClient,
+        s: &Scope,
+        v: &Value,
+        tx: Option<&MutationTransaction<'_>>,
+    ) -> bilibi_agent_api::Result<prepare::Prepared> {
         let services = services()?;
         prepare::prepare(
             c,
@@ -234,6 +248,14 @@ pub(crate) async fn commit_write(
             _ => bilibi_database::Error::Internal.into(),
         })?;
     let p = w.prepare(tx.sql(), s, v, Some(tx)).await?;
+    apply_prepared(tx, s, p).await
+}
+
+async fn apply_prepared(
+    tx: &mut MutationTransaction<'_>,
+    s: &Scope,
+    p: prepare::Prepared,
+) -> bilibi_agent_api::Result<Value> {
     if let Some(code) = &p.assigns_currency {
         let services = services()?;
         services

@@ -496,9 +496,7 @@ pub(super) fn render_view(state: &DocState) -> Result<Html> {
             header_actions.push(&super::documents_facts::render_pdf_header_action(
                 state, record,
             )?);
-            header_actions.push(&super::counter_view::render_undo_header_action(
-                state, record,
-            )?);
+            header_actions.push(&state.undo_action);
             header_actions.push(&super::documents_facts::render_invoice_header_action(
                 state, record,
             )?);

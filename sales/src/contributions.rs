@@ -34,6 +34,7 @@ inventory::submit! {
             "base/branding",
             "base/custom_fields",
             "base/settings",
+            "base/settings_editor",
             "base/templates",
             "base/authz",
             "base/database",
@@ -257,6 +258,13 @@ inventory::submit! {
                         crate::follow_up::MANAGE,
                     ],
                 },
+                // Approves reversals and returns. Keep this job out of ORDINARY_JOBS.
+                RoleDefinition::job(
+                    "sales_supervisor",
+                    "Sales supervisor",
+                    "Open sales orders, undo counter sales and handle sales returns.",
+                    &[VIEW, crate::RETURNS_MANAGE, crate::COUNTER_REVERSE],
+                ),
                 RoleDefinition::extension(bilibi_company::SALES_ROLE, &[VIEW, crate::MARGIN_VIEW, MANAGE, CONFIRM, crate::follow_up::MANAGE]),
             ],
             system_principals: &[
@@ -290,7 +298,7 @@ inventory::submit! {Contribution::new(EVENTS, crate::operations::STATUS_CHANGED,
 inventory::submit! {Contribution::new(EVENTS, crate::operations::DELIVERED, provenance!(), &EventType{version:1})}
 inventory::submit! {Contribution::new(EVENTS, crate::operations::RETURN_RECEIVED, provenance!(), &EventType{version:2})}
 inventory::submit! {Contribution::new(EVENTS, crate::counter_sale::COUNTER_SALE_POSTED, provenance!(), &EventType{version:1})}
-inventory::submit! {Contribution::new(EVENTS, crate::counter_undo::COUNTER_SALE_UNDONE, provenance!(), &EventType{version:1})}
+inventory::submit! {Contribution::new(EVENTS, crate::operations::counter_undo::COUNTER_SALE_UNDONE, provenance!(), &EventType{version:1})}
 inventory::submit! {
     Contribution::new(
         PAGE_WRITES,

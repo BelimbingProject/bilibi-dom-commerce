@@ -561,40 +561,6 @@ impl DocState {
             "save_grid_lines" => {
                 self.save_grid_lines(db, scope, credential, v).await?;
             }
-            "undo_counter_sale" => {
-                if let Some(record) = self
-                    .record
-                    .clone()
-                    .filter(|r| r.company_id > 0 && super::counter_view::is_undo_eligible(self, r))
-                {
-                    let call = Call {
-                        scope,
-                        credential,
-                        service: PAGES,
-                        event: "undo_counter_sale",
-                        contract: crate::counter_undo::OPERATION_KEY,
-                    };
-                    let input = json!({
-                        "company_id": record.company_id,
-                        "id": record.id,
-                    });
-                    match self.contracts.submit(db, &call, input).await {
-                        Ok(out) => {
-                            let payload = out.get("result").unwrap_or(&out);
-                            self.flash = Some((
-                                StatusKind::Success,
-                                crate::counter_undo::refund_instruction(
-                                    &payload["original_tenders"],
-                                )
-                                .into(),
-                            ));
-                        }
-                        Err(e) => {
-                            self.flash = Some((StatusKind::Error, contract_error_message(&e)));
-                        }
-                    }
-                }
-            }
             "create_invoice" => {
                 if let Some(record) = self.record.clone().filter(|record| record.company_id > 0) {
                     self.flash = None;

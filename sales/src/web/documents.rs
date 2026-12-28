@@ -132,7 +132,7 @@ pub(super) struct DocState {
     pub(super) source: Option<Record>,
     pub(super) can_post_counter_sale: bool,
     pub(super) can_return: bool,
-    pub(super) can_undo: bool,
+    pub(super) undo_action: Html,
     pub(super) loaded_source_key: Option<(i64, i64)>,
     pub(super) source_requested: bool,
     pub(super) source_line_controls: Vec<Html>,
@@ -268,7 +268,7 @@ impl DocState {
             source: None,
             can_post_counter_sale: false,
             can_return: false,
-            can_undo: false,
+            undo_action: Html::EMPTY,
             loaded_source_key: None,
             source_requested: preload_order,
             source_line_controls: Vec::new(),
@@ -386,7 +386,6 @@ impl DocState {
             None => Default::default(),
         };
         self.can_return = allowed.contains(crate::RETURNS_MANAGE);
-        self.can_undo = self.can_return && allowed.contains(crate::COUNTER_REVERSE);
         self.manage = if self.kind == "return" {
             self.can_return
         } else {
@@ -710,6 +709,7 @@ impl DocState {
         self.contact_detail_load(db, s).await?;
         self.name_actors(db, s).await?;
         self.load_counter(db, s).await?;
+        self.undo_action = super::counter_view::undo_action(self, db, s).await?;
         // After receive_drop: a dropped customer opens the form during this load.
         self.can_post_counter_sale = false;
         if self.editing && self.kind == "order" {
