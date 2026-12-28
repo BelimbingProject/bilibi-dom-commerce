@@ -15,7 +15,7 @@
 {% if !invoice_notice.is_empty() %}{% call feedback::alert(kind=bilibi_ui::StatusKind::Error) %}{{ invoice_notice }}{% endcall %}{% elif invoice_pending %}{% call feedback::alert(kind=bilibi_ui::StatusKind::Info) %}Creating draft invoice…{% endcall %}{% endif %}
 {% if !external_notice.is_empty() %}{% call feedback::alert(kind=bilibi_ui::StatusKind::Info) %}{{ external_notice }}{% endcall %}{% endif %}
 {% if manage && !delivery_link.is_empty() %}{% call ui::action_link(id="order-delivery",icon="",title="Create a delivery order",href=delivery_link) %}+ Delivery order{% endcall %}{% endif %}
-{% if manage && !return_link.is_empty() %}{% call ui::action_link(id="order-return",icon="",title="Create a sales return",href=return_link) %}+ Sales return{% endcall %}{% endif %}
+{% if !return_link.is_empty() %}{% call ui::action_link(id="order-return",icon="",title="Create a sales return",href=return_link) %}+ Sales return{% endcall %}{% endif %}
 {{ header_panels }}
 {% call ui::card(id="commerce-record",title="Details") %}{{ detail }}{% endcall %}
 {% if !shipping_html.is_empty() %}
@@ -75,14 +75,10 @@
 {% endcall %}
 {% endif %}
 {% if kind == "delivery" || kind == "return" %}
-{% if return_blocked %}
-{% call feedback::alert(kind=bilibi_ui::StatusKind::Error) %}Ask someone who can confirm sales for this company to return this counter sale.{% endcall %}
-{% else %}
 {% for line_html in source_lines %}
 {% let heading_id = "line-heading-{}"|format(loop.index) %}{% let line_heading = "Line {}"|format(loop.index) %}
 {% call forms::section(labelledby=heading_id,heading=line_heading) %}{{ line_html }}{% endcall %}
 {% endfor %}
-{% endif %}
 {% else %}
 {% for row in lines %}
 {% let heading_id = "line-heading-{}"|format(loop.index) %}{% let line_heading = "Line {}"|format(loop.index) %}

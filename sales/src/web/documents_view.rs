@@ -117,7 +117,7 @@ pub(super) fn render_view(state: &DocState) -> Result<Html> {
                     Decimal::from_str(text(l, "returnable")).is_ok_and(|q| q > Decimal::ZERO)
                 })
             });
-            if has_returnable && (!record.is_counter_order() || state.can_sell_at_counter()) {
+            if has_returnable && state.can_return {
                 return_link = format!(
                     "/commerce/sales-returns?company={}&order_number={}",
                     record.company_id, record.code
@@ -310,8 +310,7 @@ pub(super) fn render_view(state: &DocState) -> Result<Html> {
             _ => vec![],
         },
         "return" => match state.record.as_ref().map(|r| r.status.as_str()) {
-            Some("draft") if state.return_stock_allowed => vec!["received", "cancelled"],
-            Some("draft") => vec!["cancelled"],
+            Some("draft") => vec!["received", "cancelled"],
             _ => vec![],
         },
         _ => match state.record.as_ref().map(|r| r.status.as_str()) {
@@ -322,7 +321,7 @@ pub(super) fn render_view(state: &DocState) -> Result<Html> {
                     vec!["cancelled"]
                 }
             }
-            Some("confirmed") => vec!["cancelled"],
+            Some("confirmed") if !state.fully_delivered => vec!["cancelled"],
             _ => vec![],
         },
     };
@@ -597,8 +596,7 @@ pub(super) fn render_view(state: &DocState) -> Result<Html> {
         invoice_pending: state.invoice_receiver_mounted
             && state.invoice_draft
             && state.invoice_document_id.is_none(),
-        return_blocked: state.source.is_some() && !state.return_stock_allowed,
-        can_save_source: state.source.is_some() && state.return_stock_allowed,
+        can_save_source: state.source.is_some(),
         record_id: state.id.map(|id| id.to_string()).unwrap_or_default(),
         is_detail: state.id.is_some(),
         manage: state.manage,
@@ -744,7 +742,6 @@ struct View<'a> {
     external_notice: String,
     invoice_notice: String,
     invoice_pending: bool,
-    return_blocked: bool,
     can_save_source: bool,
     is_detail: bool,
     manage: bool,

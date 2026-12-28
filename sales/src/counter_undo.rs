@@ -11,7 +11,7 @@ use crate::{
     operations::{commit_write, services},
     plan_refs,
     prepare::{integer, optional_text},
-    returns, Record, CONFIRM, MANAGE, MODULE,
+    returns, Record, COUNTER_REVERSE, MODULE, RETURNS_MANAGE,
 };
 use bilibi_agent_api::{
     Channels, Definitions, Error, Handler, Operation, OperationClient, OperationFuture, Result,
@@ -103,8 +103,8 @@ async fn validate_target(
     v: &Value,
     lock: bool,
 ) -> Result<(Record, String, Option<i64>)> {
-    crate::authorize(c, s, company, MANAGE).await?;
-    crate::authorize(c, s, company, CONFIRM).await?;
+    crate::authorize(c, s, company, RETURNS_MANAGE).await?;
+    crate::authorize(c, s, company, COUNTER_REVERSE).await?;
     check_company_writable(c, s, company, lock).await?;
     let order = plan_refs::resolve_document(c, s.tenant(), company, "order", v).await?;
     if crate::external::is_marked(&order) {
@@ -391,7 +391,7 @@ inventory::submit! {
                 title: "Undo a counter sale",
                 summary: "Reverse a posted counter sale in one step by creating and receiving its full sales return, keeping all document numbers in history.",
                 keywords: &["commerce", "sales", "counter", "undo", "reverse", "return", "void"],
-                capability: MANAGE,
+                capability: COUNTER_REVERSE,
                 input: input_schema,
                 output: output_schema,
                 handler: Handler::SafeWrite(&CounterUndo),

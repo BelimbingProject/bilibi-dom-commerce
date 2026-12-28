@@ -314,12 +314,7 @@ impl DocState {
 
         {
             let client = db.get().await?;
-            self.manage = crate::companies::holds(&**client, scope, co, crate::MANAGE)
-                .await
-                .is_ok();
-            self.confirm = crate::companies::holds(&**client, scope, co, crate::CONFIRM)
-                .await
-                .is_ok();
+            self.load_rights(&**client, scope, Some(co)).await?;
             let org = OrganisationId::new(co).ok();
             let curr = match self.currencies.base(&**client, scope, org).await? {
                 Some(c) => Some(c),

@@ -525,18 +525,12 @@ pub(crate) async fn run(
     )?;
 
     // 7. Duplicate across operating companies (`target_company_id`).
-    let second_company: i64 = checking
-        .query_one(
-            "SELECT c.id FROM companies c WHERE c.tenant_id=$1 AND c.id<>$2 AND c.deleted_at IS NULL \
-             AND NOT EXISTS (SELECT 1 FROM company_relationships r \
-             JOIN company_relationship_roles role ON role.tenant_id=r.tenant_id AND role.id=r.role_id \
-             WHERE r.tenant_id=c.tenant_id AND r.target_organisation_id=c.id AND r.unlinked_at IS NULL \
-             AND role.code IN ('customer','vendor','prospect')) \
-             ORDER BY c.id LIMIT 1",
-            &[&TENANT, &COMPANY],
-        )
+    let second_company = sales
+        .page_companies(db, manager)
         .await?
-        .get(0);
+        .into_iter()
+        .find(|id| *id != COMPANY)
+        .ok_or(Error::NotFound)?;
     let dup_cross_co = write(
         db,
         plans,

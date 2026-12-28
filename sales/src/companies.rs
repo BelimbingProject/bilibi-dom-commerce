@@ -1,6 +1,6 @@
 //! Which companies a sales page may read. A missing company is not company 0.
 //! The set is `work_companies`: operating companies where this person holds
-//! the key. The tenant and the role decide it. A trading partner is left out.
+//! the key and a desk (or All desks). A trading partner is left out.
 use bilibi_database::{Error, Result};
 use bilibi_tenancy::Scope;
 use tokio_postgres::GenericClient;

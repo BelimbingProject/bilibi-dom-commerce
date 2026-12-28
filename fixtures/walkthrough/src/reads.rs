@@ -261,11 +261,10 @@ pub(crate) async fn run(
 
     // An operating company with no desk for this person. The quotation proof
     // already points a customer relationship at one company, so skip current
-    // trading partners. The tenant and the role still decide the rest, and
-    // the page and the read both return this company's rows.
+    // trading partners. A second desk must open the same rows to the page and agent.
     let second: i64 = checking
         .query_one(
-            "SELECT c.id FROM companies c WHERE c.tenant_id=$1 AND c.id<>$2 AND c.deleted_at IS NULL \
+            "SELECT c.id FROM companies c WHERE c.tenant_id=$1 AND c.id<>$2 AND c.deleted_at IS NULL AND c.status='active' \
              AND NOT EXISTS (SELECT 1 FROM company_relationships r \
              JOIN company_relationship_roles role ON role.tenant_id=r.tenant_id AND role.id=r.role_id \
              WHERE r.tenant_id=c.tenant_id AND r.target_organisation_id=c.id AND r.unlinked_at IS NULL \
@@ -277,17 +276,6 @@ pub(crate) async fn run(
         )
         .await?
         .get(0);
-    let has_desk: bool = checking
-        .query_opt(
-            "SELECT 1 FROM user_desks d WHERE d.tenant_id=$1 AND d.user_id=$2 AND d.company_id=$3",
-            &[&TENANT, &manager.user(), &second],
-        )
-        .await?
-        .is_some();
-    check(
-        !has_desk,
-        "the other operating company has no desk for this person",
-    )?;
     let second_id: i64 = checking
         .query_one(
             "INSERT INTO commerce_sales_documents(tenant_id,company_id,kind,number,status,facts) VALUES($1,$2,'quotation',9001,'draft',$3::jsonb) RETURNING id",
@@ -307,6 +295,32 @@ pub(crate) async fn run(
             "INSERT INTO company_relationships(tenant_id,source_organisation_id,target_organisation_id,role_id) SELECT $1,$2,$3,id FROM company_relationship_roles WHERE tenant_id=$1 AND code='customer'",
             &[&TENANT, &COMPANY, &partner],
         )
+        .await?;
+    let before = registry
+        .read(
+            db,
+            manager,
+            "commerce.sales.quotation.list",
+            &json!({"company_id":second,"page_size":100}),
+        )
+        .await;
+    check(
+        !sales.page_companies(db, manager).await?.contains(&second)
+            && matches!(
+                sales.get(db, manager, second, "quotation", second_id).await,
+                Err(Error::Forbidden)
+            )
+            && outcome(&before) == "forbidden",
+        "a sales grant alone cannot disclose quotations from a company without a desk",
+    )?;
+    let users = services.get::<bilibi_user::UserService>("core/user.accounts")?;
+    let client = db.get().await?;
+    let operator = auth
+        .authenticate(&**client, TENANT, crate::CORE_ADMIN, "walkthrough".into())
+        .await?;
+    db.release();
+    users
+        .set_desk(db, &operator, second, manager.user(), true)
         .await?;
     let page_companies = sales.page_companies(db, manager).await?;
     check(
@@ -348,7 +362,7 @@ pub(crate) async fn run(
     let page_second_ids: Vec<i64> = page_second.iter().map(|row| row.id).collect();
     check(
         agent_second == page_second_ids && agent_second.contains(&second_id),
-        "the read of a company with no desk matches the page",
+        "the second desk opens the same quotation through the page and the agent",
     )?;
     let partner_page = sales
         .list(db, manager, &[partner], "quotation", "", "", 100, 0)

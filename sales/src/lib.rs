@@ -59,6 +59,8 @@ pub const VIEW: &str = "commerce.sales.view";
 pub const MARGIN_VIEW: &str = "commerce.sales.margin.view";
 pub const MANAGE: &str = "commerce.sales.manage";
 pub const CONFIRM: &str = "commerce.sales.confirm";
+pub const RETURNS_MANAGE: &str = "commerce.sales.returns.manage";
+pub const COUNTER_REVERSE: &str = "commerce.sales.counter.reverse";
 pub const SETTINGS_MANAGE: &str = "commerce.sales.settings.manage";
 
 /// A stored document. Facts contain exact decimal strings. Confirmed document

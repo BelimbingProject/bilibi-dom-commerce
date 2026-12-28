@@ -67,6 +67,14 @@ pub(crate) fn bind(
             bilibi_module_registry::RegistryError::Service("duplicate commerce binding".into())
         })
 }
+// Discovery, dependent plans and the transaction must agree on the write right.
+pub(crate) const fn write_capability(action: &str) -> &'static str {
+    match action.as_bytes() {
+        b"return.create" | b"return.transition" => crate::RETURNS_MANAGE,
+        _ => MANAGE,
+    }
+}
+
 struct Write(&'static str);
 impl Write {
     // Watchers binds the order itself; derive its company rather than letting
@@ -106,7 +114,7 @@ impl Write {
         tx: Option<&MutationTransaction<'_>>,
     ) -> bilibi_agent_api::Result<prepare::Prepared> {
         let company = prepare::integer(v, "company_id")?;
-        crate::authorize(c, s, company, MANAGE).await?;
+        crate::authorize(c, s, company, write_capability(self.0)).await?;
         if self.0 == "order.transition" && prepare::text(v, "status") == "confirmed" {
             crate::authorize(c, s, company, CONFIRM).await?;
         }
@@ -213,7 +221,7 @@ pub(crate) async fn commit_write(
     let input = w.input(tx.sql(), s, v).await?;
     let v = &input;
     let company = prepare::integer(v, "company_id")?;
-    crate::authorize(tx.sql(), s, company, MANAGE).await?;
+    crate::authorize(tx.sql(), s, company, write_capability(action)).await?;
     bilibi_company::require_writable(tx.sql(), s, company, true)
         .await
         .map_err(|e| match e {
@@ -733,7 +741,7 @@ macro_rules! op {
                 "catalog",
                 $($($say),+)?
             ],
-            capability: MANAGE,
+            capability: write_capability($action),
             input: || schema($action),
             output: || output_schema($action),
             handler: Handler::SafeWrite(&Write($action)),

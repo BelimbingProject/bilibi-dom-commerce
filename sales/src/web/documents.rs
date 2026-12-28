@@ -77,23 +77,6 @@ pub(super) struct DocPanel {
     pub(super) spec: PanelSpec,
 }
 
-async fn can_sell_for(
-    client: &(impl tokio_postgres::GenericClient + Sync),
-    scope: &Scope,
-    company: i64,
-) -> bool {
-    crate::companies::holds(client, scope, company, MANAGE)
-        .await
-        .is_ok()
-        && crate::companies::holds(client, scope, company, CONFIRM)
-            .await
-            .is_ok()
-}
-
-fn just_posted(q: &HashMap<String, String>) -> bool {
-    q.get("just_posted").map(String::as_str) == Some("1")
-}
-
 pub(super) struct DocState {
     pub(super) sales: Arc<Sales>,
     pub(super) currencies: Arc<bilibi_currency::Currencies>,
@@ -148,7 +131,8 @@ pub(super) struct DocState {
     pub(super) fully_delivered: bool,
     pub(super) source: Option<Record>,
     pub(super) can_post_counter_sale: bool,
-    pub(super) return_stock_allowed: bool,
+    pub(super) can_return: bool,
+    pub(super) can_undo: bool,
     pub(super) loaded_source_key: Option<(i64, i64)>,
     pub(super) source_requested: bool,
     pub(super) source_line_controls: Vec<Html>,
@@ -169,7 +153,6 @@ pub(super) struct DocState {
     pub(super) custom_ref_queries: HashMap<String, String>,
     pub(super) pending: Option<(String, String, Value)>,
     pub(super) redirect: Option<String>,
-    pub(super) just_posted_counter: bool,
     pub(super) total: u64,
     pub(super) companies: Vec<crate::companies::Company>,
     pub(super) customer_names: HashMap<String, String>,
@@ -284,7 +267,8 @@ impl DocState {
             fully_delivered: false,
             source: None,
             can_post_counter_sale: false,
-            return_stock_allowed: true,
+            can_return: false,
+            can_undo: false,
             loaded_source_key: None,
             source_requested: preload_order,
             source_line_controls: Vec::new(),
@@ -307,7 +291,6 @@ impl DocState {
             custom_ref_queries: HashMap::new(),
             pending: None,
             redirect: None,
-            just_posted_counter: id.is_some() && just_posted(q),
             total: 0,
             available_panels: p.panels.clone(),
             panels: Vec::new(),
@@ -388,6 +371,31 @@ impl DocState {
             })
     }
 
+    pub(super) async fn load_rights(
+        &mut self,
+        client: &(impl tokio_postgres::GenericClient + Sync),
+        scope: &Scope,
+        company: Option<i64>,
+    ) -> Result<()> {
+        let allowed = match company {
+            Some(id) => {
+                bilibi_authz::effective_grants_in_company(client, scope, Some(id))
+                    .await?
+                    .allowed
+            }
+            None => Default::default(),
+        };
+        self.can_return = allowed.contains(crate::RETURNS_MANAGE);
+        self.can_undo = self.can_return && allowed.contains(crate::COUNTER_REVERSE);
+        self.manage = if self.kind == "return" {
+            self.can_return
+        } else {
+            allowed.contains(MANAGE)
+        };
+        self.confirm = allowed.contains(CONFIRM);
+        Ok(())
+    }
+
     pub(super) async fn load(&mut self, db: &mut Db, s: &Scope) -> Result<()> {
         let c = db.get().await?;
         self.companies = crate::companies::allowed(&**c, s, VIEW).await?;
@@ -452,15 +460,15 @@ impl DocState {
             selected.filter(|id| *id > 0)
         };
         let grant_company = company.filter(|id| *id > 0);
-        self.manage = match grant_company {
-            Some(id) => crate::companies::holds(&**c, s, id, MANAGE).await.is_ok(),
-            None => false,
-        };
-        self.confirm = match grant_company {
-            Some(id) => crate::companies::holds(&**c, s, id, CONFIRM).await.is_ok(),
-            None => false,
-        };
-        self.return_stock_allowed = true;
+        self.load_rights(&**c, s, grant_company).await?;
+        if self.kind == "return" && self.editing && !self.can_return {
+            self.editing = false;
+            self.source_requested = false;
+            self.flash = Some((
+                StatusKind::Error,
+                "Ask someone with sales returns access to record this return.".into(),
+            ));
+        }
 
         let term_company = if self.editing {
             self.writing_company(s).or(grant_company)
@@ -496,13 +504,6 @@ impl DocState {
             let company = company.ok_or(Error::NotFound)?;
             let record = self.sales.get(db, s, company, self.kind, id).await?;
             let c = db.get().await?;
-            if record.kind == "return" && record.status == "draft" && self.manage && !self.confirm {
-                let order_id = record.facts["order_id"].as_i64().ok_or(Error::Internal)?;
-                let order = crate::store::get(&**c, s.tenant(), company, "order", order_id)
-                    .await?
-                    .ok_or(Error::NotFound)?;
-                self.return_stock_allowed = !order.is_counter_order();
-            }
             self.places = self
                 .currencies
                 .get(&**c, s, text(&record.facts, "currency_code"))
@@ -699,14 +700,6 @@ impl DocState {
                 }
             }
         }
-        if let Some(order) = self
-            .source
-            .as_ref()
-            .filter(|order| self.kind == "return" && order.is_counter_order())
-        {
-            let c = db.get().await?;
-            self.return_stock_allowed = can_sell_for(&**c, s, order.company_id).await;
-        }
         if let Some(text) = self.dropped.take() {
             self.receive_drop(db, s, &text).await?;
         }
@@ -723,7 +716,8 @@ impl DocState {
             self.load_order_tax(db, s).await?;
             if let Some(company) = self.writing_company(s) {
                 let c = db.get().await?;
-                self.can_post_counter_sale = can_sell_for(&**c, s, company).await;
+                self.load_rights(&**c, s, Some(company)).await?;
+                self.can_post_counter_sale = self.can_sell_at_counter();
             }
         }
         self.margins = self.draft_margins(db, s).await?;
@@ -812,7 +806,6 @@ impl LiveState<Scope, Error> for DocState {
                 LiveInput::Params(q) => {
                     self.company_touched = q.contains_key("company");
                     self.counter.set_tab(q);
-                    self.just_posted_counter = self.id.is_some() && just_posted(q);
                     self.list = list(q)?;
                     self.column_params = (*q).clone();
                     self.columns_open = false;

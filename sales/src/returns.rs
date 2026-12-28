@@ -2,7 +2,7 @@
 //! Return quantities reserve from draft onward under the company write lock.
 use crate::{
     prepare::{decimal, integer, money, required, text, Prepared},
-    store, Record, CONFIRM,
+    store, Record,
 };
 use bilibi_agent_api::{Error, OperationClient, Result};
 use bilibi_database::MutationTransaction;
@@ -130,7 +130,7 @@ pub(crate) async fn prepare(
         crate::transitions::check_return(&old.status, &to)?;
         if to == "received" {
             let order_id = integer(&old.facts, "order_id")?;
-            let order = authorized_order(c, s, p.company, order_id).await?;
+            let order = confirmed_order(c, s, p.company, order_id).await?;
             if crate::external::is_marked(&order) {
                 return Err(crate::external::master("status"));
             }
@@ -187,7 +187,7 @@ pub(crate) async fn prepare(
         .try_get(0)
         .map_err(bilibi_database::Error::from)?
     };
-    let order = authorized_order(c, s, p.company, order_id).await?;
+    let order = confirmed_order(c, s, p.company, order_id).await?;
     if crate::external::is_marked(&order) {
         return Err(crate::external::master("order_id"));
     }
@@ -369,24 +369,10 @@ pub(crate) async fn prepare(
     Ok(p)
 }
 
-/// The order a return is for, once the caller may return it.
-pub(crate) async fn source_order(
-    c: &dyn OperationClient,
-    s: &Scope,
-    co: i64,
-    id: i64,
-) -> Result<Record> {
+async fn confirmed_order(c: &dyn OperationClient, s: &Scope, co: i64, id: i64) -> Result<Record> {
     let order = store::get(c, s.tenant(), co, "order", id)
         .await?
         .ok_or(Error::NotFound)?;
-    if order.is_counter_order() {
-        crate::authorize(c, s, co, CONFIRM).await?;
-    }
-    Ok(order)
-}
-
-async fn authorized_order(c: &dyn OperationClient, s: &Scope, co: i64, id: i64) -> Result<Record> {
-    let order = source_order(c, s, co, id).await?;
     if order.status != "confirmed" {
         return Err(bilibi_agent_api::invalid(
             "order_id",

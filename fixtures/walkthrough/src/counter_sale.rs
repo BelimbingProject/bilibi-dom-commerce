@@ -480,26 +480,26 @@ pub(crate) async fn run(
                 "status": "received",
             }),
         },
+        PlannedOperation {
+            key: "commerce.sales.return.transition".into(),
+            input: json!({
+                "company_id": COMPANY,
+                "id": split_return["id"],
+                "revision": 1,
+                "status": "cancelled",
+                "reason": "Wrong return quantities",
+            }),
+        },
     ];
-    let cancel_split_return = PlannedOperation {
-        key: "commerce.sales.return.transition".into(),
-        input: json!({
-            "company_id": COMPANY,
-            "id": split_return["id"],
-            "revision": 1,
-            "status": "cancelled",
-            "reason": "Wrong return quantities",
-        }),
-    };
-    for key in ["commerce.sales.manage", "commerce.sales.confirm"] {
+    for (key, operations) in [
+        ("commerce.sales.returns.manage", &protected_writes[..]),
+        ("commerce.sales.counter.reverse", &protected_writes[..1]),
+    ] {
         grants
             .set_direct(db, admin, manager.user(), key, Some(Direct::Deny))
             .await?;
         let mut unexpected = Vec::new();
-        for operation in protected_writes
-            .iter()
-            .chain((key == "commerce.sales.manage").then_some(&cancel_split_return))
-        {
+        for operation in operations {
             let step = std::slice::from_ref(operation);
             let preview = plans.preview(db, &crate::Held(manager), step).await;
             let commit = plans.commit(db, manager, &crate::Held(manager), step).await;
@@ -530,7 +530,7 @@ pub(crate) async fn run(
     .await?;
     check(
         received["record"]["status"] == "received",
-        "a draft counter sale return can be received after both grants are restored",
+        "a returns clerk can receive a draft counter sale return",
     )?;
 
     let retail_return = write(
@@ -571,7 +571,7 @@ pub(crate) async fn run(
         matches!(preview, Ok(v) if v["valid"] == true)
             && matches!(commit, Ok(v)
                 if v["results"][0]["result"]["result"]["record"]["status"] == "cancelled"),
-        "a draft counter sale return can be cancelled with Manage alone",
+        "a returns clerk can cancel a draft without confirmation authority",
     )?;
 
     // One-tap undo reverses stock (via received sales return) and money (via counter_sale_undone)
