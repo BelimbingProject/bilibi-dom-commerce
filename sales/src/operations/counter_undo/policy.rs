@@ -16,7 +16,7 @@ use serde_json::json;
 const POLICY: &str = "commerce.sales.counter_undo_policy";
 const MINUTES: &str = "commerce.sales.counter_undo_minutes";
 const CHOICES: &[(&str, &str)] = &[
-    ("Own sales within the time limit (recommended)", "own"),
+    ("Own sales (recommended)", "own"),
     ("Any seller, any sale", "any"),
     ("Sales supervisors only", "supervisors"),
 ];
@@ -36,7 +36,7 @@ static WHO: Setting = Definition {
     editor: Some(Editor {
         group: "Commerce",
         label: "Who can undo a counter sale",
-        help: "Sellers must give a reason. Sales supervisors can always undo a sale.",
+        help: "Sellers must give a reason. Supervisors can always undo a sale.",
         capability: Some(SETTINGS_MANAGE),
         reveal_duration_ms: 5_000,
     }),
@@ -55,7 +55,7 @@ static WINDOW: Setting = Definition {
     editor: Some(Editor {
         group: "Commerce",
         label: "Counter sale undo time limit (minutes)",
-        help: "Applies only when sellers can undo their own sales within a time limit.",
+        help: "Only the recommended choice limits how long sellers have to undo a sale.",
         capability: Some(SETTINGS_MANAGE),
         reveal_duration_ms: 5_000,
     }),

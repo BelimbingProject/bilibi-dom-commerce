@@ -53,7 +53,7 @@ Choose the company in **System Settings** and open **Who can undo a counter sale
 
 | Choice | Value | What a seller can undo with a reason |
 | --- | --- | --- |
-| Own sales within the time limit (recommended) | `own` | Only sales they posted in the last five minutes by default. Set **Counter sale undo time limit (minutes)** to a positive whole number to change this. |
+| Own sales (recommended) | `own` | Only sales they posted in the last five minutes by default. Set **Counter sale undo time limit (minutes)** to a positive whole number to change this. |
 | Any seller, any sale | `any` | Any eligible counter sale in that company, regardless of who posted it or when. |
 | Sales supervisors only | `supervisors` | None. Ask a Sales supervisor. |
 
