@@ -305,6 +305,10 @@ async fn create_confirmed_order(
 }
 
 pub async fn run(url: &str) -> Result<()> {
+    run_scenarios(url, false).await
+}
+
+pub async fn run_scenarios(url: &str, counter_only: bool) -> Result<()> {
     bilibi_base::link();
     bilibi_core::link();
     bilibi_domains::link();
@@ -372,6 +376,11 @@ pub async fn run(url: &str) -> Result<()> {
             Some(true),
         )
         .await?;
+
+    if counter_only {
+        return counter_sale::run(db, &services, &plans, &checking, &manager, &grants, &admin)
+            .await;
+    }
 
     let (order_id, order_number) =
         create_confirmed_order(db, &plans, &manager, "PO-PACK-01").await?;
