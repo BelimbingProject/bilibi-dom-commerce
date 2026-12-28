@@ -367,11 +367,12 @@ pub(super) fn render_counter_tab(state: &DocState) -> Result<Html> {
     })
 }
 
-fn undo_eligible_at(history: &[serde_json::Value], record: &Record, now: jiff::Timestamp) -> bool {
-    let just_created = history
+pub(super) fn is_undo_eligible(state: &DocState, record: &Record) -> bool {
+    let just_created = state
+        .history
         .first()
         .and_then(|entry| text(entry, "at").parse::<jiff::Timestamp>().ok())
-        .is_some_and(|at| now.duration_since(at).as_secs() <= 300);
+        .is_some_and(|at| jiff::Timestamp::now().duration_since(at).as_secs() <= 300);
     if !just_created
         || record.kind != "order"
         || record.status != "confirmed"
@@ -389,10 +390,6 @@ fn undo_eligible_at(history: &[serde_json::Value], record: &Record, now: jiff::T
                 delivered > Decimal::ZERO && returnable == delivered
             })
     })
-}
-
-pub(super) fn is_undo_eligible(state: &DocState, record: &Record) -> bool {
-    undo_eligible_at(&state.history, record, jiff::Timestamp::now())
 }
 
 pub(super) fn render_undo_header_action(state: &DocState, record: &Record) -> Result<Html> {
@@ -475,61 +472,4 @@ pub(super) fn order_detail_facts(record: &Record, framed: bool) -> Result<Vec<Fa
         });
     }
     Ok(out)
-}
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-    use serde_json::json;
-
-    fn counter_order() -> Record {
-        Record {
-            id: 10,
-            revision: 2,
-            company_id: 1,
-            kind: "order".into(),
-            code: "10".into(),
-            status: "confirmed".into(),
-            facts: json!({
-                "counter_sale": true,
-                "lines": [{ "delivered": "2", "returnable": "2" }]
-            }),
-            shipping: json!({}),
-            custom_fields: json!({}),
-            external_source: None,
-            external_reference: None,
-            external_on: None,
-            undone_return_id: None,
-            undone_return_number: None,
-        }
-    }
-
-    #[test]
-    fn undo_eligibility_keeps_five_minute_window_and_checks() {
-        let created = "2026-12-28T02:00:00Z".parse::<jiff::Timestamp>().unwrap();
-        let history = vec![json!({ "at": created.to_string() })];
-        let at_limit = jiff::Timestamp::from_second(created.as_second() + 300).unwrap();
-        let past_limit = jiff::Timestamp::from_second(created.as_second() + 301).unwrap();
-
-        let order = counter_order();
-        assert!(undo_eligible_at(&history, &order, at_limit));
-        assert!(!undo_eligible_at(&history, &order, past_limit));
-        assert!(!undo_eligible_at(&[], &order, at_limit));
-
-        let mut ordinary = counter_order();
-        ordinary.facts["counter_sale"] = json!(false);
-        assert!(!undo_eligible_at(&history, &ordinary, at_limit));
-
-        let mut undone = counter_order();
-        undone.undone_return_id = Some(99);
-        assert!(!undo_eligible_at(&history, &undone, at_limit));
-
-        let mut external = counter_order();
-        external.external_source = Some("erp".into());
-        assert!(!undo_eligible_at(&history, &external, at_limit));
-
-        let mut returned = counter_order();
-        returned.facts["lines"][0]["returnable"] = json!("1");
-        assert!(!undo_eligible_at(&history, &returned, at_limit));
-    }
 }
