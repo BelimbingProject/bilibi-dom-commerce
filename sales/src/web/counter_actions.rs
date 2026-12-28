@@ -73,9 +73,7 @@ impl DocState {
                 Ok(true)
             }
             "counter_clear_basket" => {
-                self.counter.basket.clear();
-                self.counter.reset_payment_fields();
-                self.counter.recalculate();
+                self.counter.reset_sale();
                 Ok(true)
             }
             "counter_quick_cash" => {
@@ -353,16 +351,7 @@ impl DocState {
                     undone_return_id: None,
                     undone_return_number: String::new(),
                 });
-                self.counter.basket.clear();
-                self.counter.reset_payment_fields();
-                self.counter.reference.clear();
-                self.counter.customer = None;
-                self.counter.customer_kind.clear();
-                self.counter.customer_code.clear();
-                self.counter.customer_name.clear();
-                self.counter.customer_search.clear();
-                self.counter.customer_open = false;
-                self.counter.recalculate();
+                self.counter.reset_sale();
                 self.flash = None;
             }
             Err(err) => {
