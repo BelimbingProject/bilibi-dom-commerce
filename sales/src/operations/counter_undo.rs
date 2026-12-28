@@ -185,8 +185,7 @@ async fn validate_target(
                      WHERE tenant_id=$1 AND company_id=$2 AND id=$3 AND kind='order' FOR UPDATE",
                 &[&s.tenant(), &company, &order.id],
             )
-            .await
-            .map_err(bilibi_database::Error::from)?
+            .await?
             .ok_or(Error::NotFound)?;
         if locked.get::<_, Option<i64>>(0).is_some() {
             return Err(bilibi_agent_api::invalid(

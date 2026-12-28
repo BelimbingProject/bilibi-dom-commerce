@@ -58,12 +58,13 @@ async fn invalid(
     db: &mut Db,
     plans: &Plans,
     actor: &Scope,
+    operation: &str,
     input: Value,
     field: &str,
     risk: &str,
 ) -> Result<()> {
     let steps = [PlannedOperation {
-        key: UNDO.into(),
+        key: operation.into(),
         input,
     }];
     let preview = plans
@@ -106,6 +107,7 @@ pub(super) async fn run(
         db,
         plans,
         seller,
+        UNDO,
         json!({"company_id":COMPANY,"id":id,"reason":"  "}),
         "reason",
         "A seller cannot reverse payment without explaining the correction",
@@ -145,6 +147,7 @@ pub(super) async fn run(
         db,
         plans,
         seller,
+        UNDO,
         input.clone(),
         "id",
         "An older payment needs a supervisor after five minutes",
@@ -155,6 +158,18 @@ pub(super) async fn run(
         !page.contains("counter-order-undo") && page.contains("time limit has passed"),
         "The order explains why the seller cannot reverse an older payment",
     )?;
+    for (key, value) in [(MINUTES, "0"), (POLICY, "unknown")] {
+        invalid(
+            db,
+            plans,
+            manager,
+            SET,
+            json!({"company_id":COMPANY,"key":key,"value":value}),
+            "value",
+            "An invalid policy cannot change who can reverse payments",
+        )
+        .await?;
+    }
     set(db, plans, manager, MINUTES, "10").await?;
     let result = write(db, plans, &agent, UNDO, input).await?;
     check(
@@ -170,6 +185,7 @@ pub(super) async fn run(
         db,
         plans,
         seller,
+        UNDO,
         input.clone(),
         "id",
         "The default protects another seller's payment",
@@ -195,6 +211,7 @@ pub(super) async fn run(
         db,
         plans,
         seller,
+        UNDO,
         json!({"company_id":COMPANY,"id":id}),
         "reason",
         "Any seller still needs a reason to reverse a payment",
@@ -222,6 +239,7 @@ pub(super) async fn run(
         db,
         plans,
         seller,
+        UNDO,
         input.clone(),
         "id",
         "Supervisors only protects even the seller's latest payment",
