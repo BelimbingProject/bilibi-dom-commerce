@@ -69,7 +69,7 @@ inventory::submit! { Contribution::new(CHOICE_SETTINGS, POLICY, Provenance { mod
 }) }
 
 #[derive(Clone, Copy)]
-pub(crate) enum Authority {
+pub(super) enum Authority {
     Supervisor,
     Seller,
 }
@@ -78,6 +78,7 @@ pub(super) async fn authorize(
     c: &dyn OperationClient,
     s: &Scope,
     company: i64,
+    check: super::Check,
 ) -> Result<Authority> {
     let grants =
         bilibi_authz::effective_grants_in_company(c.sql_client().await?, s, Some(company)).await?;
@@ -93,8 +94,12 @@ pub(super) async fn authorize(
     } else {
         return Err(Error::Forbidden);
     };
-    for key in keys {
-        crate::authorize(c, s, company, key).await?;
+    // The page already proved the workplace for view. Avoid recording
+    // authority decisions for every refresh of the same order.
+    if check != super::Check::Page {
+        for key in keys {
+            crate::authorize(c, s, company, key).await?;
+        }
     }
     Ok(authority)
 }

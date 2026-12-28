@@ -367,6 +367,16 @@ pub(super) fn render_counter_tab(state: &DocState) -> Result<Html> {
     })
 }
 
+#[derive(Template)]
+#[template(
+    source = r#"<div class="flex flex-wrap items-end gap-3">{{ reason }}{{ button }}</div>"#,
+    ext = "html"
+)]
+struct UndoFields {
+    reason: Html,
+    button: Html,
+}
+
 pub(super) async fn undo_action(
     state: &DocState,
     db: &mut bilibi_database::Db,
@@ -410,9 +420,12 @@ pub(super) async fn undo_action(
         id: &format!("undo-sale-{order}"),
         event,
         change: false,
-        class: "flex flex-wrap items-center gap-2",
-        body: render(&reason)?,
-        actions: button,
+        class: "",
+        body: render(&UndoFields {
+            reason: render(&reason)?,
+            button,
+        })?,
+        actions: Html::EMPTY,
     })
 }
 

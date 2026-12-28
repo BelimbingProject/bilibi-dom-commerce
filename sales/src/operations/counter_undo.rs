@@ -98,6 +98,13 @@ fn output_schema() -> Value {
     })
 }
 
+#[derive(Clone, Copy, PartialEq)]
+enum Check {
+    Page,
+    Preview,
+    Commit,
+}
+
 pub(crate) enum Offer {
     Supervisor,
     Seller,
@@ -105,13 +112,18 @@ pub(crate) enum Offer {
 }
 
 pub(crate) async fn offer(c: &dyn OperationClient, s: &Scope, company: i64, id: i64) -> Offer {
-    match validate_target(c, s, company, &json!({"id": id}), false).await {
+    match validate_target(c, s, company, &json!({"id": id}), Check::Page).await {
         Ok((_, policy::Authority::Supervisor, _)) => Offer::Supervisor,
         Ok((_, policy::Authority::Seller, _)) => Offer::Seller,
         Err(Error::InvalidInput(fields)) => {
             Offer::Refused(fields.into_values().flatten().collect::<Vec<_>>().join(" "))
         }
-        Err(_) => Offer::Refused("Ask a Sales supervisor to undo this sale.".into()),
+        Err(Error::Forbidden | Error::Backend(bilibi_database::Error::Forbidden)) => {
+            Offer::Refused("Ask a Sales supervisor to undo this sale.".into())
+        }
+        Err(_) => {
+            Offer::Refused("Could not check this sale. Reload the page and try again.".into())
+        }
     }
 }
 
@@ -129,9 +141,10 @@ async fn validate_target(
     s: &Scope,
     company: i64,
     v: &Value,
-    lock: bool,
+    check: Check,
 ) -> Result<(Record, policy::Authority, i64)> {
-    let authority = policy::authorize(c, s, company).await?;
+    let authority = policy::authorize(c, s, company, check).await?;
+    let lock = check == Check::Commit;
     check_company_writable(c, s, company, lock).await?;
     let order = plan_refs::resolve_document(c, s.tenant(), company, "order", v).await?;
     if crate::external::is_marked(&order) {
@@ -186,7 +199,7 @@ async fn validate_target(
     if !existing_returns.is_empty() {
         return Err(bilibi_agent_api::invalid(
             "id",
-            "A sales return already exists for this counter sale. Return remaining items from Sales returns.",
+            "This sale already has a return. Check Sales returns for the remaining items.",
         ));
     }
     let delivery_id = c
@@ -222,7 +235,8 @@ impl WriteHandler for CounterUndo {
     ) -> OperationFuture<'a> {
         Box::pin(async move {
             let company = integer(v, "company_id")?;
-            let (order, authority, delivery_id) = validate_target(c, s, company, v, false).await?;
+            let (order, authority, delivery_id) =
+                validate_target(c, s, company, v, Check::Preview).await?;
             let reason = reason(v, authority)?;
             Ok(json!({
                 "company_id": company,
@@ -248,7 +262,7 @@ impl WriteHandler for CounterUndo {
         Box::pin(async move {
             let company = integer(v, "company_id")?;
             let (order, authority, delivery_id) =
-                validate_target(tx.sql(), s, company, v, true).await?;
+                validate_target(tx.sql(), s, company, v, Check::Commit).await?;
             let reason = reason(v, authority)?;
 
             let prepared = Write("return.create")
