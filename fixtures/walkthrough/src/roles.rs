@@ -18,10 +18,15 @@ use std::collections::HashMap;
 
 const MEMBER: i64 = 3;
 
+/// Fires the order page's Undo sale button. `credential` must be a real session
+/// token from `UserService::login` (as `duplicate.rs` does), not a label: a page
+/// action commits under that session, and an unknown one flashes "Sign in again"
+/// on the page and changes nothing, without failing the call.
 async fn trigger_ui_undo(
     db: &mut Db,
     services: &Services,
     scope: &Scope,
+    credential: &str,
     id: i64,
 ) -> Result<(String, String)> {
     let pages = services.get::<PageService<Scope, Error>>("commerce/sales.pages")?;
@@ -45,7 +50,7 @@ async fn trigger_ui_undo(
         .update(LiveRequest {
             db,
             scope,
-            credential: "walkthrough",
+            credential,
             input: LiveInput::Params(&query),
         })
         .await?;
@@ -60,7 +65,7 @@ async fn trigger_ui_undo(
         state.update(LiveRequest {
             db,
             scope,
-            credential: "walkthrough",
+            credential,
             input: LiveInput::Event(&event),
         }),
     )
@@ -366,8 +371,22 @@ pub(super) async fn run(
             Some(Direct::Allow(Reach::All)),
         )
         .await?;
-    let (before_undo, after_undo) = trigger_ui_undo(db, services, &actor, sale_id).await?;
+    // The page action commits under the person's own browser session.
+    let login = users
+        .login(
+            db,
+            "staff@example.test",
+            bilibi_walkthrough_fixture::PASSWORD,
+        )
+        .await
+        .map_err(|_| Error::Invalid)?;
+    let (before_undo, after_undo) =
+        trigger_ui_undo(db, services, &actor, &login.token, sale_id).await?;
     let reloaded = sales.get(db, &actor, COMPANY, "order", sale_id).await?;
+    check(
+        reloaded.undone_return_id.is_some(),
+        "Undo sale on the order page reverses the sale for a person signed in with both rights",
+    )?;
     let undo_return_id = reloaded.undone_return_id.ok_or(Error::Invalid)?;
     let undo_return = sales
         .get(db, &actor, COMPANY, "return", undo_return_id)
