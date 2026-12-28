@@ -392,8 +392,6 @@ pub(super) async fn run(
     grants
         .assign_role(db, admin, MEMBER, role("sales_supervisor")?, true)
         .await?;
-    let checking = bilibi_walkthrough_fixture::checking().await?;
-    undo::age(&checking, sale_id).await?;
     undo::set(db, plans, &manager, undo::POLICY, "supervisors").await?;
     let (before_undo, after_undo) =
         trigger_ui_undo(db, services, &actor, &login.token, sale_id, "").await?;
@@ -415,6 +413,7 @@ pub(super) async fn run(
         "A reversal specialist sees and triggers Undo sale from the order page without just_posted and receives the goods without confirmation rights",
     )?;
     undo::restore(db, plans, &manager, undo::POLICY).await?;
+    undo::restore(db, plans, &manager, undo::MINUTES).await?;
     refused(
         db,
         plans,

@@ -5,11 +5,10 @@ use bilibi_agent_api::plans::{PlannedOperation, Plans};
 use bilibi_database::{Db, Error, Result};
 use bilibi_module_registry::Services;
 use bilibi_tenancy::Scope;
-use bilibi_walkthrough_fixture::Checking;
 use serde_json::{json, Value};
 
 pub(super) const POLICY: &str = "commerce.sales.counter_undo_policy";
-const MINUTES: &str = "commerce.sales.counter_undo_minutes";
+pub(super) const MINUTES: &str = "commerce.sales.counter_undo_minutes";
 const SET: &str = "base.settings_editor.company.set";
 const POST: &str = "commerce.sales.counter_sale.post";
 const UNDO: &str = "commerce.sales.counter_sale.undo";
@@ -39,16 +38,6 @@ pub(super) async fn restore(db: &mut Db, plans: &Plans, admin: &Scope, key: &str
         admin,
         "base.settings_editor.company.restore",
         json!({"company_id":COMPANY,"key":key}),
-    )
-    .await?;
-    Ok(())
-}
-
-pub(super) async fn age(c: &Checking, id: i64) -> Result<()> {
-    c.execute(
-        "UPDATE commerce_sales_history SET recorded_at=recorded_at-interval '6 minutes'
-        WHERE tenant_id=$1 AND company_id=$2 AND document_id=$3",
-        &[&TENANT, &COMPANY, &id],
     )
     .await?;
     Ok(())
@@ -141,7 +130,23 @@ pub(super) async fn run(
 
     let old = write(db, plans, seller, POST, basket.clone()).await?;
     let id = old["id"].as_i64().ok_or(Error::Invalid)?;
-    age(&c, id).await?;
+    let other = write(db, plans, manager, POST, basket.clone()).await?;
+    let limit = write(
+        db,
+        plans,
+        manager,
+        SET,
+        json!({"company_id":COMPANY,"key":MINUTES,"value":"1"}),
+    )
+    .await?;
+    check(
+        limit["value_before"] == "5" || limit["value_before"] == 5,
+        "The default undo window is five minutes",
+    )?;
+    // History is append-only. Let both sales actually pass the shortest
+    // configurable window, without altering the clock or rewriting history.
+    db.release();
+    tokio::time::sleep(std::time::Duration::from_secs(61)).await;
     let input = json!({"company_id":COMPANY,"id":id,"reason":"Charged twice"});
     invalid(
         db,
@@ -150,7 +155,7 @@ pub(super) async fn run(
         UNDO,
         input.clone(),
         "id",
-        "An older payment needs a supervisor after five minutes",
+        "An older payment needs a supervisor after the configured minute",
     )
     .await?;
     let page = margins::detail(db, services, seller, id).await?;
@@ -170,15 +175,13 @@ pub(super) async fn run(
         )
         .await?;
     }
-    set(db, plans, manager, MINUTES, "10").await?;
+    restore(db, plans, manager, MINUTES).await?;
     let result = write(db, plans, &agent, UNDO, input).await?;
     check(
         result["undone"] == true,
         "A longer company window lets the seller fix the same payment",
     )?;
-    restore(db, plans, manager, MINUTES).await?;
 
-    let other = write(db, plans, manager, POST, basket.clone()).await?;
     let id = other["id"].as_i64().ok_or(Error::Invalid)?;
     let input = json!({"company_id":COMPANY,"id":id,"reason":"Customer paid twice"});
     invalid(
@@ -206,7 +209,7 @@ pub(super) async fn run(
     )
     .await?;
     set(db, plans, manager, POLICY, "any").await?;
-    age(&c, id).await?;
+    set(db, plans, manager, MINUTES, "1").await?;
     invalid(
         db,
         plans,
