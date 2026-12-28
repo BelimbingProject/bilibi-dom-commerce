@@ -369,7 +369,7 @@ pub(super) fn render_counter_tab(state: &DocState) -> Result<Html> {
 
 #[derive(Template)]
 #[template(
-    source = r#"<div class="flex flex-wrap items-end gap-3">{{ reason }}{{ button }}</div>"#,
+    source = r#"<div class="flex flex-wrap items-center gap-3">{{ reason }}{{ button }}</div>"#,
     ext = "html"
 )]
 struct UndoFields {
@@ -399,6 +399,7 @@ pub(super) async fn undo_action(
     let seller = matches!(offer, Offer::Seller);
     let button = render(&Button {
         id,
+        class: "ui-touch-target",
         button_type: if seller { "submit" } else { "button" },
         event: if seller { "" } else { event },
         working: "Undoing…",
@@ -411,6 +412,7 @@ pub(super) async fn undo_action(
     let reason = Field::in_form("form", "undo_reason")
         .id(format!("undo-reason-{order}"))
         .label("Reason for undo")
+        .wrapper_class("mb-0")
         .attrs(Attrs {
             maxlength: Some("500".into()),
             ..Attrs::default()
