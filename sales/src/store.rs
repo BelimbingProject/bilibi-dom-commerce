@@ -5,6 +5,10 @@ use bilibi_tenancy::Scope;
 use serde_json::{json, Value};
 use tokio_postgres::Row;
 
+/// Search predicate (`$5` is the escaped pattern) shared by `list` and `count` so a page and its total never disagree.
+/// The structured `external_reference` column matches on its own, so an order loaded from another system is found by that reference
+/// even when no `facts.reference` was composed.
+const SEARCH: &str = "(number::text ILIKE $5 OR facts->>'customer_code' ILIKE $5 OR facts->>'customer_name' ILIKE $5 OR facts->>'contact_name' ILIKE $5 OR facts->>'reference' ILIKE $5 OR facts->>'packing_number' ILIKE $5 OR external_reference ILIKE $5)";
 const COLS: &str = "id,revision,number::text,status,facts,shipping,custom_fields,external_source,external_reference,external_on::text,undone_return_id,(SELECT r.number::text FROM commerce_sales_documents r WHERE r.tenant_id=commerce_sales_documents.tenant_id AND r.company_id=commerce_sales_documents.company_id AND r.id=commerce_sales_documents.undone_return_id)";
 
 fn row(r: &Row, kind: &str, company: i64) -> Result<Record> {
@@ -78,7 +82,7 @@ pub(crate) async fn list(
     }
     let query = format!("%{}%", q.replace('%', "\\%").replace('_', "\\_"));
     let sql = format!(
-        "SELECT {COLS},company_id FROM commerce_sales_documents WHERE tenant_id=$1 AND company_id = ANY($2) AND company_id > 0 AND kind=$3 AND ($4='' OR status=$4) AND (number::text ILIKE $5 OR facts->>'customer_code' ILIKE $5 OR facts->>'customer_name' ILIKE $5 OR facts->>'contact_name' ILIKE $5 OR facts->>'reference' ILIKE $5 OR facts->>'packing_number' ILIKE $5) ORDER BY id DESC LIMIT $6 OFFSET $7"
+        "SELECT {COLS},company_id FROM commerce_sales_documents WHERE tenant_id=$1 AND company_id = ANY($2) AND company_id > 0 AND kind=$3 AND ($4='' OR status=$4) AND {SEARCH} ORDER BY id DESC LIMIT $6 OFFSET $7"
     );
     let rows = c
         .query(
@@ -199,6 +203,9 @@ pub(crate) async fn count(
         return Err(bilibi_database::Error::NotFound);
     }
     let query = format!("%{}%", q.replace('%', "\\%").replace('_', "\\_"));
-    let row = c.query_opt("SELECT COUNT(*) FROM commerce_sales_documents WHERE tenant_id=$1 AND company_id = ANY($2) AND company_id > 0 AND kind=$3 AND ($4='' OR status=$4) AND (number::text ILIKE $5 OR facts->>'customer_code' ILIKE $5 OR facts->>'customer_name' ILIKE $5 OR facts->>'contact_name' ILIKE $5 OR facts->>'reference' ILIKE $5 OR facts->>'packing_number' ILIKE $5)",&[&t,&companies,&k,&status,&query]).await?;
+    let sql = format!("SELECT COUNT(*) FROM commerce_sales_documents WHERE tenant_id=$1 AND company_id = ANY($2) AND company_id > 0 AND kind=$3 AND ($4='' OR status=$4) AND {SEARCH}");
+    let row = c
+        .query_opt(&sql, &[&t, &companies, &k, &status, &query])
+        .await?;
     Ok(row.ok_or(bilibi_database::Error::Internal)?.try_get(0)?)
 }
