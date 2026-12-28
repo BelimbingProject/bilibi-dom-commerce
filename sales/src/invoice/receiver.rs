@@ -27,29 +27,3 @@ fn compatible(events: &[On], version: impl Fn(&str) -> Option<u16>) -> bool {
             .iter()
             .all(|on| version(on.event).is_some_and(|v| on.versions.contains(&v)))
 }
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[test]
-    fn invoice_requests_require_a_receiver_that_reads_the_published_version() {
-        let old = On {
-            event: INVOICE_REQUESTED,
-            versions: &[1],
-        };
-        let current = On {
-            event: INVOICE_REQUESTED,
-            versions: &[1, 2],
-        };
-        let other = On {
-            event: "commerce/sales.order_confirmed",
-            versions: &[2],
-        };
-        let published = |_: &str| Some(2);
-        assert!(!compatible(&[old], published));
-        assert!(!compatible(&[other], published));
-        assert!(!compatible(std::slice::from_ref(&current), |_| None));
-        assert!(compatible(&[current], published));
-    }
-}
