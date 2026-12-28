@@ -272,6 +272,17 @@ inventory::submit! {
         },
     )
 }
+// Sales is ordinary account maintenance work: this extension adds only commerce.sales.*
+// permissions to it. Never list tenant_owner or any role that grants access, pay, bank or
+// identity data, or bulk export. The ID and module must match the vocabulary entry above.
+inventory::submit! {
+    Contribution::new(
+        bilibi_authz::ORDINARY_JOBS,
+        "commerce/sales.vocabulary",
+        provenance!(),
+        &bilibi_authz::OrdinaryJobs(&[bilibi_company::SALES_ROLE]),
+    )
+}
 inventory::submit! {Contribution::new(EVENTS, crate::operations::ORDER_CREATED, provenance!(), &EventType{version:1})}
 inventory::submit! {Contribution::new(EVENTS, crate::operations::ORDER_TRANSITIONED, provenance!(), &EventType{version:1})}
 inventory::submit! {Contribution::new(EVENTS, crate::operations::CONFIRMED, provenance!(), &EventType{version:2})}

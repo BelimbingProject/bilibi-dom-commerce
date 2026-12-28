@@ -82,6 +82,8 @@ Quotations move `draft → sent → accepted | rejected | expired`, and a valid 
 
 Use a Platform revision with the built-in Sales role (`bilibi_company::SALES_ROLE`, code `sales`). Commerce extends that role. Staff alone has no Commerce rights. Nobody receives a new role automatically. Existing Sales holders gain the Sales permissions below when built-in roles are reconciled. Tenant Owner retains all the listed rights and settings access.
 
+Commerce marks its Sales extension as an ordinary job, so a Tenant Admin or User Editor can rename and send a password email to an account that holds only Staff and Sales. Any other role on the account keeps it with the Tenant Owner.
+
 Before rollout, review current Sales holders, copies of Staff, direct grants and denies, teams, pending work and agent access. Check for custom roles named Sales or coded `sales`. Run the normal production seed (`seed-production`) with Commerce mounted and resolve reported role collisions. In Users, assign the following duties explicitly and check the person's desks. These rights are tenant-wide and every operation still checks the issuing company. A desk alone grants no sales access.
 
 | Who | Assignment |
