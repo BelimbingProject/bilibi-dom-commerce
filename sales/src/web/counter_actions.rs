@@ -1,4 +1,4 @@
-//! Browser events and 1-tap post/undo submission for the Sales orders Counter tab.
+//! Browser events and post/undo submission for the Sales orders Counter tab.
 use super::{
     contract_error_message,
     counter::{BasketItem, CounterState, LastCounterSale},
@@ -165,8 +165,9 @@ impl DocState {
                 }
                 Ok(true)
             }
-            "counter_undo" => {
-                self.submit_counter_undo(db, scope, credential).await?;
+            "counter_undo" | "undo_counter_sale" => {
+                self.submit_counter_undo(db, scope, credential, event, v)
+                    .await?;
                 Ok(true)
             }
             _ => Ok(false),
@@ -375,41 +376,66 @@ impl DocState {
         Ok(())
     }
 
+    pub(super) fn undo_target(&self) -> Option<(i64, i64, &'static str)> {
+        if self.counter.is_active(self.kind, self.id) {
+            let sale = self.counter.last_sale.as_ref()?;
+            return sale.undone_return_id.is_none().then_some((
+                sale.company_id,
+                sale.order_id,
+                "counter_undo",
+            ));
+        }
+        let order = self.record.as_ref()?;
+        (order.kind == "order" && order.is_counter_order() && order.undone_return_id.is_none())
+            .then_some((order.company_id, order.id, "undo_counter_sale"))
+    }
+
     async fn submit_counter_undo(
         &mut self,
         db: &mut Db,
         scope: &Scope,
         credential: &str,
+        event: &str,
+        v: &Value,
     ) -> Result<()> {
-        let Some(last) = self.counter.last_sale.clone() else {
+        let Some((company, id, expected)) = self.undo_target() else {
             return Ok(());
         };
-        if last.undone_return_id.is_some() {
+        if event != expected {
             return Ok(());
         }
         let call = Call {
             scope,
             credential,
             service: PAGES,
-            event: "counter_undo",
-            contract: crate::counter_undo::OPERATION_KEY,
+            event: expected,
+            contract: crate::operations::counter_undo::OPERATION_KEY,
         };
         let input = json!({
-            "company_id": last.company_id,
-            "id": last.order_id,
+            "company_id": company,
+            "id": id,
+            "reason": text(v, "form[undo_reason]"),
         });
         match self.contracts.submit(db, &call, input).await {
             Ok(out) => {
                 let payload = out.get("result").unwrap_or(&out);
                 let ret_id = payload["return"]["id"].as_i64();
                 let ret_num = text(&payload["return"], "number").to_owned();
-                if let Some(ref mut stored) = self.counter.last_sale {
+                if let Some(stored) = self
+                    .counter
+                    .last_sale
+                    .as_mut()
+                    .filter(|sale| sale.order_id == id)
+                {
                     stored.undone_return_id = ret_id;
                     stored.undone_return_number = ret_num;
                 }
                 self.flash = Some((
                     StatusKind::Success,
-                    crate::counter_undo::refund_instruction(&payload["original_tenders"]).into(),
+                    crate::operations::counter_undo::refund_instruction(
+                        &payload["original_tenders"],
+                    )
+                    .into(),
                 ));
             }
             Err(err) => {

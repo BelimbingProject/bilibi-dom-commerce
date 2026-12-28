@@ -1,4 +1,4 @@
-//! One-tap full reversal of a posted counter sale (`commerce.sales.counter_sale.undo`).
+//! Atomic full reversal of a posted counter sale (`commerce.sales.counter_sale.undo`).
 //!
 //! Creates and receives a sales return for every delivered line (so Factory
 //! restores stock through `commerce/sales.return_received` v2), marks the
@@ -6,12 +6,14 @@
 //! delivery, return and receipt number in append-only history, and records
 //! `commerce/sales.counter_sale_undone` v1 so Finance reverses the invoice and
 //! tender receipts.
+mod policy;
+
+use super::{apply_prepared, services, Write};
 use crate::{
     counter_settings::check_company_writable,
-    operations::{commit_write, services},
     plan_refs,
     prepare::{integer, optional_text},
-    returns, Record, COUNTER_REVERSE, MODULE, RETURNS_MANAGE,
+    returns, Record, MODULE,
 };
 use bilibi_agent_api::{
     Channels, Definitions, Error, Handler, Operation, OperationClient, OperationFuture, Result,
@@ -68,7 +70,7 @@ fn input_schema() -> Value {
             "reason": {
                 "type": "string",
                 "maxLength": 500,
-                "description": "Optional reason recorded on the reversing sales return and history."
+                "description": "Required for sellers. Optional for Sales supervisors. Recorded on the return and in history."
             }
         }
     })
@@ -96,15 +98,62 @@ fn output_schema() -> Value {
     })
 }
 
-async fn validate_target(
+pub(crate) enum Offer {
+    Unavailable,
+    Supervisor,
+    Seller,
+    Refused(String),
+}
+
+pub(crate) async fn offer(c: &dyn OperationClient, s: &Scope, company: i64, id: i64) -> Offer {
+    let order = match validate_order(c, s, company, &json!({"id": id}), false).await {
+        Ok((order, _)) => order,
+        Err(Error::InvalidInput(_) | Error::NotFound) => return Offer::Unavailable,
+        Err(_) => {
+            return Offer::Refused(
+                "Could not check this sale. Reload the page and try again.".into(),
+            );
+        }
+    };
+    let result: Result<policy::Authority> = async {
+        let authority = policy::authorize(c, s, company, false).await?;
+        if matches!(authority, policy::Authority::Seller) {
+            policy::check_seller(c, s, company, order.id).await?;
+        }
+        Ok(authority)
+    }
+    .await;
+    match result {
+        Ok(policy::Authority::Supervisor) => Offer::Supervisor,
+        Ok(policy::Authority::Seller) => Offer::Seller,
+        Err(Error::InvalidInput(fields)) => {
+            Offer::Refused(fields.into_values().flatten().collect::<Vec<_>>().join(" "))
+        }
+        Err(Error::Forbidden | Error::Backend(bilibi_database::Error::Forbidden)) => {
+            Offer::Refused("Ask a Sales supervisor to undo this sale.".into())
+        }
+        Err(_) => {
+            Offer::Refused("Could not check this sale. Reload the page and try again.".into())
+        }
+    }
+}
+
+fn reason(v: &Value, authority: policy::Authority) -> Result<String> {
+    match authority {
+        policy::Authority::Seller => crate::prepare::required(v, "reason", 500),
+        policy::Authority::Supervisor => {
+            Ok(optional_text(v, "reason", 500)?.unwrap_or_else(|| DEFAULT_REASON.into()))
+        }
+    }
+}
+
+async fn validate_order(
     c: &dyn OperationClient,
     s: &Scope,
     company: i64,
     v: &Value,
     lock: bool,
-) -> Result<(Record, String, Option<i64>)> {
-    crate::authorize(c, s, company, RETURNS_MANAGE).await?;
-    crate::authorize(c, s, company, COUNTER_REVERSE).await?;
+) -> Result<(Record, i64)> {
     check_company_writable(c, s, company, lock).await?;
     let order = plan_refs::resolve_document(c, s.tenant(), company, "order", v).await?;
     if crate::external::is_marked(&order) {
@@ -137,11 +186,28 @@ async fn validate_target(
             format!("Counter sale #{} was already undone.", order.code),
         ));
     }
+    if lock {
+        // Serialize concurrent undo calls on the order row.
+        let locked = c
+            .query_opt(
+                "SELECT undone_return_id FROM commerce_sales_documents \
+                     WHERE tenant_id=$1 AND company_id=$2 AND id=$3 AND kind='order' FOR UPDATE",
+                &[&s.tenant(), &company, &order.id],
+            )
+            .await?
+            .ok_or(Error::NotFound)?;
+        if locked.get::<_, Option<i64>>(0).is_some() {
+            return Err(bilibi_agent_api::invalid(
+                "id",
+                format!("Counter sale #{} was already undone.", order.code),
+            ));
+        }
+    }
     let existing_returns = returns::quantities(c, s, company, order.id).await?;
     if !existing_returns.is_empty() {
         return Err(bilibi_agent_api::invalid(
             "id",
-            "A sales return already exists for this counter sale. Return remaining items from Sales returns.",
+            "This sale already has a return. Check Sales returns for the remaining items.",
         ));
     }
     let delivery_id = c
@@ -154,14 +220,25 @@ async fn validate_target(
         )
         .await?
         .map(|row| row.get::<_, i64>(0));
-    if delivery_id.is_none() {
-        return Err(bilibi_agent_api::invalid(
-            "id",
-            "This counter sale has no delivered items to undo.",
-        ));
+    let delivery_id = delivery_id.ok_or_else(|| {
+        bilibi_agent_api::invalid("id", "This counter sale has no delivered items to undo.")
+    })?;
+    Ok((order, delivery_id))
+}
+
+async fn validate_target(
+    c: &dyn OperationClient,
+    s: &Scope,
+    company: i64,
+    v: &Value,
+    lock: bool,
+) -> Result<(Record, policy::Authority, i64)> {
+    let authority = policy::authorize(c, s, company, true).await?;
+    let (order, delivery_id) = validate_order(c, s, company, v, lock).await?;
+    if matches!(authority, policy::Authority::Seller) {
+        policy::check_seller(c, s, company, order.id).await?;
     }
-    let reason = optional_text(v, "reason", 500)?.unwrap_or_else(|| DEFAULT_REASON.into());
-    Ok((order, reason, delivery_id))
+    Ok((order, authority, delivery_id))
 }
 
 struct CounterUndo;
@@ -178,7 +255,8 @@ impl WriteHandler for CounterUndo {
     ) -> OperationFuture<'a> {
         Box::pin(async move {
             let company = integer(v, "company_id")?;
-            let (order, reason, delivery_id) = validate_target(c, s, company, v, false).await?;
+            let (order, authority, delivery_id) = validate_target(c, s, company, v, false).await?;
+            let reason = reason(v, authority)?;
             Ok(json!({
                 "company_id": company,
                 "id": order.id,
@@ -202,39 +280,24 @@ impl WriteHandler for CounterUndo {
     ) -> OperationFuture<'a> {
         Box::pin(async move {
             let company = integer(v, "company_id")?;
-            let (order, reason, delivery_id) =
+            let (order, authority, delivery_id) =
                 validate_target(tx.sql(), s, company, v, true).await?;
+            let reason = reason(v, authority)?;
 
-            // Serialize concurrent undo calls on the order row.
-            let locked = tx
-                .sql()
-                .query_opt(
-                    "SELECT undone_return_id FROM commerce_sales_documents \
-                     WHERE tenant_id=$1 AND company_id=$2 AND id=$3 AND kind='order' FOR UPDATE",
-                    &[&s.tenant(), &company, &order.id],
+            let prepared = Write("return.create")
+                .prepare_authorized(
+                    tx.sql(),
+                    s,
+                    &json!({
+                        "company_id": company,
+                        "order_id": order.id,
+                        "reference": format!("Undo counter sale #{}", order.code),
+                        "reason": reason,
+                    }),
+                    Some(tx),
                 )
-                .await
-                .map_err(bilibi_database::Error::from)?
-                .ok_or(Error::NotFound)?;
-            if locked.get::<_, Option<i64>>(0).is_some() {
-                return Err(bilibi_agent_api::invalid(
-                    "id",
-                    format!("Counter sale #{} was already undone.", order.code),
-                ));
-            }
-
-            let created_return = commit_write(
-                "return.create",
-                tx,
-                s,
-                &json!({
-                    "company_id": company,
-                    "order_id": order.id,
-                    "reference": format!("Undo counter sale #{}", order.code),
-                    "reason": reason,
-                }),
-            )
-            .await?;
+                .await?;
+            let created_return = apply_prepared(tx, s, prepared).await?;
             let return_id = created_return["id"]
                 .as_i64()
                 .ok_or(bilibi_database::Error::Internal)?;
@@ -246,19 +309,21 @@ impl WriteHandler for CounterUndo {
                 .as_i64()
                 .ok_or(bilibi_database::Error::Internal)?;
 
-            let received_return = commit_write(
-                "return.transition",
-                tx,
-                s,
-                &json!({
-                    "company_id": company,
-                    "id": return_id,
-                    "revision": return_rev,
-                    "status": "received",
-                    "reason": reason,
-                }),
-            )
-            .await?;
+            let prepared = Write("return.transition")
+                .prepare_authorized(
+                    tx.sql(),
+                    s,
+                    &json!({
+                        "company_id": company,
+                        "id": return_id,
+                        "revision": return_rev,
+                        "status": "received",
+                        "reason": reason,
+                    }),
+                    Some(tx),
+                )
+                .await?;
+            let received_return = apply_prepared(tx, s, prepared).await?;
 
             let tenant = s.tenant();
             let order_id = order.id;
@@ -389,9 +454,11 @@ inventory::submit! {
             operations: &[Operation {
                 key: OPERATION_KEY,
                 title: "Undo a counter sale",
-                summary: "Reverse a posted counter sale in one step by creating and receiving its full sales return, keeping all document numbers in history.",
+                summary: "Undo a counter sale in full. Sellers need a reason and must meet the company undo policy. Sales supervisors can undo any eligible sale.",
                 keywords: &["commerce", "sales", "counter", "undo", "reverse", "return", "void"],
-                capability: COUNTER_REVERSE,
+                // Neither grant pair implies the other. The handler proves one
+                // pair against the issuing company before reading the order.
+                capability: bilibi_agent_api::SIGNED_IN,
                 input: input_schema,
                 output: output_schema,
                 handler: Handler::SafeWrite(&CounterUndo),

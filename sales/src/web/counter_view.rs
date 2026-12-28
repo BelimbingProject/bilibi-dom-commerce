@@ -63,7 +63,7 @@ struct LabeledToggle<'a> {
 #[template(path = "counter_tab.html")]
 struct CounterTabTemplate<'a> {
     can_sell: bool,
-    can_undo: bool,
+    undo_action: &'a Html,
     last_sale: Option<LastSaleView>,
     show_company_picker: bool,
     company_field: Field,
@@ -334,7 +334,7 @@ pub(super) fn render_counter_tab(state: &DocState) -> Result<Html> {
     };
     render(&CounterTabTemplate {
         can_sell,
-        can_undo: state.can_undo,
+        undo_action: &state.undo_action,
         last_sale,
         show_company_picker: real_companies.len() > 1,
         company_field,
@@ -367,42 +367,68 @@ pub(super) fn render_counter_tab(state: &DocState) -> Result<Html> {
     })
 }
 
-pub(super) fn is_undo_eligible(state: &DocState, record: &Record) -> bool {
-    let just_created = state
-        .history
-        .first()
-        .and_then(|entry| text(entry, "at").parse::<jiff::Timestamp>().ok())
-        .is_some_and(|at| jiff::Timestamp::now().duration_since(at).as_secs() <= 300);
-    if !just_created
-        || record.kind != "order"
-        || record.status != "confirmed"
-        || record.undone_return_id.is_some()
-        || crate::external::is_marked(record)
-        || !record.is_counter_order()
-    {
-        return false;
-    }
-    record.facts["lines"].as_array().is_some_and(|lines| {
-        !lines.is_empty()
-            && lines.iter().all(|l| {
-                let delivered = Decimal::from_str(text(l, "delivered")).unwrap_or(Decimal::ZERO);
-                let returnable = Decimal::from_str(text(l, "returnable")).unwrap_or(Decimal::ZERO);
-                delivered > Decimal::ZERO && returnable == delivered
-            })
-    })
+#[derive(Template)]
+#[template(
+    source = r#"<div class="flex flex-wrap items-center gap-3">{{ reason }}{{ button }}</div>"#,
+    ext = "html"
+)]
+struct UndoFields {
+    reason: Html,
+    button: Html,
 }
 
-pub(super) fn render_undo_header_action(state: &DocState, record: &Record) -> Result<Html> {
-    if !state.can_undo || !is_undo_eligible(state, record) {
+pub(super) async fn undo_action(
+    state: &DocState,
+    db: &mut bilibi_database::Db,
+    scope: &bilibi_tenancy::Scope,
+) -> Result<Html> {
+    use crate::operations::counter_undo::{offer, Offer};
+    let Some((company, order, event)) = state.undo_target() else {
         return Ok(Html::EMPTY);
-    }
-    render(&Button {
-        id: "counter-order-undo",
-        button_type: "button",
-        event: "undo_counter_sale",
+    };
+    let client = db.get().await?;
+    let seller = match offer(&**client, scope, company, order).await {
+        Offer::Unavailable => return Ok(Html::EMPTY),
+        Offer::Refused(message) => return Ok(Html::text(&message)),
+        Offer::Supervisor => false,
+        Offer::Seller => true,
+    };
+    let (id, label) = if event == "counter_undo" {
+        ("counter-last-undo", "Undo")
+    } else {
+        ("counter-order-undo", "Undo sale")
+    };
+    let button = render(&Button {
+        id,
+        class: "ui-touch-target",
+        button_type: if seller { "submit" } else { "button" },
+        event: if seller { "" } else { event },
         working: "Undoing…",
-        body: Html::text("Undo sale"),
+        body: Html::text(label),
         ..Button::default()
+    })?;
+    if !seller {
+        return Ok(button);
+    }
+    let reason = Field::in_form("form", "undo_reason")
+        .id(format!("undo-reason-{order}"))
+        .label("Reason for undo")
+        .wrapper_class("mb-0")
+        .attrs(Attrs {
+            maxlength: Some("500".into()),
+            ..Attrs::default()
+        })
+        .required();
+    render(&Form {
+        id: &format!("undo-sale-{order}"),
+        event,
+        change: false,
+        class: "",
+        body: render(&UndoFields {
+            reason: render(&reason)?,
+            button,
+        })?,
+        actions: Html::EMPTY,
     })
 }
 

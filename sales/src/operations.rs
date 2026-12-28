@@ -1,3 +1,5 @@
+pub(crate) mod counter_undo;
+
 use crate::{custom, plan_refs, prepare, records, shipping, store, CONFIRM, MANAGE, MODULE};
 use bilibi_agent_api::{
     Channels, CreatedRecord, Definitions, Error, Handler, Operation, OperationClient,
@@ -121,19 +123,19 @@ impl Write {
         if tx.is_none() {
             bilibi_company::preview_writable_company(c, company, "company_id")?;
         }
-        let company_row = c
-            .query_opt(
-                "SELECT status FROM companies WHERE tenant_id=$1 AND id=$2 AND deleted_at IS NULL FOR NO KEY UPDATE",
-                &[&s.tenant(), &company],
-            )
-            .await?
-            .ok_or(Error::NotFound)?;
-        if company_row.get::<_, String>(0) == "archived" {
-            return Err(bilibi_agent_api::invalid(
-                "company_id",
-                "This company is archived; nothing in it can change.",
-            ));
-        }
+        crate::counter_settings::check_company_writable(c, s, company, true).await?;
+        self.prepare_authorized(c, s, v, tx).await
+    }
+
+    // Private to the write handlers. Counter undo authorizes one full reversal
+    // itself, then uses the same validation, storage and events as a return.
+    async fn prepare_authorized(
+        &self,
+        c: &dyn OperationClient,
+        s: &Scope,
+        v: &Value,
+        tx: Option<&MutationTransaction<'_>>,
+    ) -> bilibi_agent_api::Result<prepare::Prepared> {
         let services = services()?;
         prepare::prepare(
             c,
@@ -219,21 +221,15 @@ pub(crate) async fn commit_write(
 ) -> bilibi_agent_api::Result<Value> {
     let w = Write(action);
     let input = w.input(tx.sql(), s, v).await?;
-    let v = &input;
-    let company = prepare::integer(v, "company_id")?;
-    crate::authorize(tx.sql(), s, company, write_capability(action)).await?;
-    bilibi_company::require_writable(tx.sql(), s, company, true)
-        .await
-        .map_err(|e| match e {
-            bilibi_company::WriteError::Archived => bilibi_agent_api::invalid(
-                "company_id",
-                "This company is archived; nothing in it can change.",
-            ),
-            bilibi_company::WriteError::NotFound => Error::NotFound,
-            bilibi_company::WriteError::Access(error) => error.into(),
-            _ => bilibi_database::Error::Internal.into(),
-        })?;
-    let p = w.prepare(tx.sql(), s, v, Some(tx)).await?;
+    let p = w.prepare(tx.sql(), s, &input, Some(tx)).await?;
+    apply_prepared(tx, s, p).await
+}
+
+async fn apply_prepared(
+    tx: &mut MutationTransaction<'_>,
+    s: &Scope,
+    p: prepare::Prepared,
+) -> bilibi_agent_api::Result<Value> {
     if let Some(code) = &p.assigns_currency {
         let services = services()?;
         services

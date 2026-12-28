@@ -9,7 +9,6 @@ mod contributions;
 mod counter_sale;
 mod counter_settings;
 mod counter_tenders;
-mod counter_undo;
 mod custom;
 mod delivery;
 mod delivery_layout;
