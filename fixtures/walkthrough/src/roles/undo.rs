@@ -4,7 +4,7 @@ use crate::{check, margins, write, Held, COMPANY, TENANT};
 use bilibi_agent_api::plans::{PlannedOperation, Plans};
 use bilibi_database::{Db, Error, Result};
 use bilibi_module_registry::Services;
-use bilibi_tenancy::{AgentPermission, Scope};
+use bilibi_tenancy::Scope;
 use bilibi_walkthrough_fixture::Checking;
 use serde_json::{json, Value};
 
@@ -90,10 +90,16 @@ pub(super) async fn run(
     credential: &str,
 ) -> Result<()> {
     let c = bilibi_walkthrough_fixture::checking().await?;
+    // The workplace proof rechecks the seller's live connection in the plan.
+    let connection: i64 = c.query_one(
+        "INSERT INTO core_agent_connections(tenant_id, user_id, person_id, agent_id, expires_at)
+         SELECT tenant_id, id, person_id, 'counter-sale', now() + interval '1 hour'
+         FROM users WHERE tenant_id=$1 AND id=$2 RETURNING id",
+        &[&TENANT, &seller.user()],
+    ).await?.get(0);
     let agent = seller
         .clone()
-        .for_agent(901, None, "counter-sale".into(), None)
-        .with_agent_permission(AgentPermission::Full);
+        .for_agent(connection, None, "counter-sale".into(), None);
     let own = write(db, plans, &agent, POST, basket.clone()).await?;
     let id = own["id"].as_i64().ok_or(Error::Invalid)?;
     invalid(
@@ -115,15 +121,21 @@ pub(super) async fn run(
             &[&TENANT, &id],
         )
         .await?;
-    check(page.contains("/commerce/sales-returns/") && events.len()==2
-        && events[0].get::<_,String>(0)=="commerce/sales.return_received"
-        && events[0].get::<_,i64>(1)==2
-        && events[0].get::<_,Value>(2)["lines"][0]["quantity"]=="2.5"
-        && events[0].get::<_,Value>(2)["reason"]=="Duplicate charge"
-        && events[1].get::<_,String>(0)=="commerce/sales.counter_sale_undone"
-        && events[1].get::<_,i64>(1)==1
-        && events[1].get::<_,Value>(2)["total"]=="10.00",
-        "The seller undoes their agent's sale on the page, returning all stock and preserving both event contracts")?;
+    check(
+        page.contains("/commerce/sales-returns/") && events.len() == 2,
+        "The seller undoes their agent's sale on the page and emits both events",
+    )?;
+    let received: Value = events[0].get(2);
+    check(
+        events[0].get::<_, String>(0) == "commerce/sales.return_received"
+            && events[0].get::<_, i64>(1) == 2
+            && received["lines"][0]["quantity"] == "2.5"
+            && received["reason"] == "Duplicate charge"
+            && events[1].get::<_, String>(0) == "commerce/sales.counter_sale_undone"
+            && events[1].get::<_, i64>(1) == 1
+            && events[1].get::<_, Value>(2)["total"] == "10.00",
+        "Undo returns all stock and preserves the payment reversal total",
+    )?;
 
     let old = write(db, plans, seller, POST, basket.clone()).await?;
     let id = old["id"].as_i64().ok_or(Error::Invalid)?;
@@ -144,7 +156,7 @@ pub(super) async fn run(
         "The order explains why the seller cannot reverse an older payment",
     )?;
     set(db, plans, manager, MINUTES, "10").await?;
-    let result = write(db, plans, seller, UNDO, input).await?;
+    let result = write(db, plans, &agent, UNDO, input).await?;
     check(
         result["undone"] == true,
         "A longer company window lets the seller fix the same payment",

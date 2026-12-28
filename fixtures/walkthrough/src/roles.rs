@@ -134,6 +134,19 @@ async fn account_help(
         "A user editor can manage the account of a member who holds only Sales",
     )?;
     grants
+        .assign_role(db, admin, COLLEAGUE, role("sales_supervisor")?, true)
+        .await?;
+    let c = db.get().await?;
+    let approver = bilibi_authz::holds_owner_authority(&**c, &helper, COLLEAGUE).await?;
+    db.release();
+    check(
+        approver,
+        "A user editor cannot take over a Sales supervisor account",
+    )?;
+    grants
+        .assign_role(db, admin, COLLEAGUE, role("sales_supervisor")?, false)
+        .await?;
+    grants
         .assign_role(db, admin, COLLEAGUE, role("tenant_owner")?, true)
         .await?;
     let c = db.get().await?;
