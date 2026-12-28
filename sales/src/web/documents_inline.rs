@@ -49,8 +49,24 @@ impl DocState {
         } else {
             input[&field] = json!(submitted);
         }
+        let mut remount_grid = false;
         if field == "currency_code" {
-            input["lines"] = record.facts["lines"].clone();
+            let changed = !submitted
+                .trim()
+                .eq_ignore_ascii_case(text(&record.facts, "currency_code"));
+            if changed {
+                if let Some(lines) = self.reprice_header_lines(db, scope, &record, true).await? {
+                    input["lines"] = json!(lines);
+                }
+                remount_grid = true;
+            } else {
+                input["lines"] = record.facts["lines"].clone();
+            }
+        } else if field == "price_on" && submitted.trim() != text(&record.facts, "price_on") {
+            if let Some(lines) = self.reprice_header_lines(db, scope, &record, false).await? {
+                input["lines"] = json!(lines);
+                remount_grid = true;
+            }
         }
         let call = Call {
             scope,
@@ -60,7 +76,12 @@ impl DocState {
             contract,
         };
         let status = match self.contracts.submit(db, &call, input).await {
-            Ok(_) => CommitStatus::Saved,
+            Ok(_) => {
+                if remount_grid {
+                    self.grid_generation += 1;
+                }
+                CommitStatus::Saved
+            }
             Err(bilibi_agent_api::Error::InvalidInput(fields)) => {
                 let reasons: Vec<&str> = fields.values().flatten().map(String::as_str).collect();
                 CommitStatus::refusal(&field.replace('_', " "), submitted, &reasons)
@@ -484,24 +505,30 @@ impl DocState {
         } else {
             None
         };
-        let price = if !currency.is_empty() && price_on.parse::<jiff::civil::Date>().is_ok() {
-            crate::catalog::resolve_unit_price(
-                &**client,
-                scope,
-                company,
-                (!customer_kind.is_empty()).then_some(customer_kind),
-                customer_id,
-                product_id,
-                currency,
-                quantity,
-                price_on,
-                &self.products,
-            )
-            .await
-            .map_err(|_| Error::Internal)?
+        let effective_price_on = if price_on.trim().is_empty() {
+            crate::prepare::today(&**client, scope, company).await?
         } else {
-            None
+            price_on.trim().to_owned()
         };
+        let price =
+            if !currency.is_empty() && effective_price_on.parse::<jiff::civil::Date>().is_ok() {
+                crate::catalog::resolve_unit_price(
+                    &**client,
+                    scope,
+                    company,
+                    (!customer_kind.is_empty()).then_some(customer_kind),
+                    customer_id,
+                    product_id,
+                    currency,
+                    quantity,
+                    &effective_price_on,
+                    &self.products,
+                )
+                .await
+                .map_err(|_| Error::Internal)?
+            } else {
+                None
+            };
         Ok((
             product.name,
             product.base_unit,

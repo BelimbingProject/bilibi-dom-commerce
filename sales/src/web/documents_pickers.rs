@@ -436,8 +436,18 @@ impl DocState {
         if self.kind == "quotation" && changed && record.facts["contact_id"].as_i64().is_some() {
             input["contact_id"] = Value::Null;
         }
+        let mut repriced = false;
+        if changed {
+            if let Some(lines) = self.reprice_header_lines(db, scope, &record, false).await? {
+                input["lines"] = json!(lines);
+                repriced = true;
+            }
+        }
         let status = match self.contracts.submit(db, &call, input).await {
             Ok(_) => {
+                if repriced {
+                    self.grid_generation += 1;
+                }
                 self.form.remove("customer");
                 self.form.remove("customer_search");
                 self.errors.remove("customer");
@@ -484,6 +494,7 @@ impl DocState {
                 .await?
                 .map_err(|_| Error::Forbidden)?;
             let id = id_str.parse::<i64>().map_err(|_| Error::Invalid)?;
+            self.line_prices.reset_line(index);
             self.form.insert(key, format!("product:{id}"));
             let qty = self
                 .form
@@ -515,6 +526,7 @@ impl DocState {
                     .insert(format!("line_{index}_unit_price"), vec![NO_PRICE.into()]);
             }
         } else {
+            self.line_prices.reset_line(index);
             self.form.remove(&key);
             self.form.remove(&format!("{key}_search"));
             for fact in ["description", "unit", "unit_price"] {
@@ -558,7 +570,7 @@ impl DocState {
         let price_key = format!("line_{index}_unit_price");
         let needs_unit = self.form.get(&unit_key).is_none_or(|v| v.is_empty());
         let needs_description = self.form.get(&description_key).is_none_or(|v| v.is_empty());
-        let needs_price = self.form.get(&price_key).is_none_or(|v| v.is_empty());
+        let needs_price = !self.line_prices.is_overridden(index);
         if !needs_unit && !needs_description && !needs_price {
             return Ok(());
         }
@@ -592,6 +604,7 @@ impl DocState {
                 self.form.insert(price_key.clone(), price);
                 self.errors.remove(&price_key);
             } else {
+                self.form.remove(&price_key);
                 self.errors.insert(price_key, vec![NO_PRICE.into()]);
             }
         }

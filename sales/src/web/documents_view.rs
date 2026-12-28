@@ -658,6 +658,8 @@ pub(super) fn render_view(state: &DocState) -> Result<Html> {
         custom_controls: state.create_custom_html.clone(),
         margins: &state.margins,
         lines: line_fields(state),
+        line_price_baselines: state.line_price_baselines(),
+        lines_card_id: state.lines_card_id(),
         order_prices_include_tax_baseline: if state.kind == "order" && !state.copies_quotation() {
             state
                 .form
@@ -757,6 +759,8 @@ struct View<'a> {
     shipping_open: bool,
     custom_controls: Vec<Html>,
     lines: Vec<Vec<Field>>,
+    line_price_baselines: Vec<&'a str>,
+    lines_card_id: String,
     order_prices_include_tax_baseline: Option<&'a str>,
     order_tax_baselines: Vec<(&'a str, &'a str)>,
     source_lines: Vec<Html>,
