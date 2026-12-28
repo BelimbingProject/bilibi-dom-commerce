@@ -89,6 +89,69 @@ async fn refused(
     )
 }
 
+/// A user editor can maintain the account of a member who holds Sales, and cannot maintain
+/// the account of one who also holds a protected job.
+async fn account_help(
+    db: &mut Db,
+    auth: &Authentication,
+    grants: &Grants,
+    admin: &Scope,
+    role: &impl Fn(&str) -> Result<i64>,
+    seller: i64,
+) -> Result<()> {
+    const HELPER: i64 = 7;
+    const COLLEAGUE: i64 = 2;
+    grants
+        .assign_role(db, admin, HELPER, role("clerk")?, false)
+        .await?;
+    grants
+        .assign_role(db, admin, HELPER, role("user_editor")?, true)
+        .await?;
+    let c = db.get().await?;
+    let helper = auth
+        .authenticate(&**c, TENANT, HELPER, "walkthrough".into())
+        .await?;
+    db.release();
+    grants
+        .assign_role(db, admin, COLLEAGUE, role("viewer")?, false)
+        .await?;
+    grants
+        .assign_role(db, admin, COLLEAGUE, seller, true)
+        .await?;
+    let c = db.get().await?;
+    let member = bilibi_authz::holds_owner_authority(&**c, &helper, COLLEAGUE).await?;
+    db.release();
+    check(
+        !member,
+        "A user editor can manage the account of a member who holds only Sales",
+    )?;
+    grants
+        .assign_role(db, admin, COLLEAGUE, role("tenant_owner")?, true)
+        .await?;
+    let c = db.get().await?;
+    let protected = bilibi_authz::holds_owner_authority(&**c, &helper, COLLEAGUE).await?;
+    db.release();
+    grants
+        .assign_role(db, admin, COLLEAGUE, role("tenant_owner")?, false)
+        .await?;
+    grants
+        .assign_role(db, admin, COLLEAGUE, seller, false)
+        .await?;
+    grants
+        .assign_role(db, admin, COLLEAGUE, role("viewer")?, true)
+        .await?;
+    grants
+        .assign_role(db, admin, HELPER, role("user_editor")?, false)
+        .await?;
+    grants
+        .assign_role(db, admin, HELPER, role("clerk")?, true)
+        .await?;
+    check(
+        protected,
+        "A user editor cannot manage the account of a member who holds Sales and Tenant Owner",
+    )
+}
+
 pub(super) async fn run(
     db: &mut Db,
     services: &Services,
@@ -121,6 +184,7 @@ pub(super) async fn run(
         .await?;
     let seller = role(bilibi_core::company::SALES_ROLE)?;
     grants.assign_role(db, admin, MEMBER, seller, true).await?;
+    account_help(db, &auth, grants, admin, &role, seller).await?;
     let c = db.get().await?;
     let deskless = auth
         .authenticate(&**c, TENANT, MEMBER, "walkthrough".into())
