@@ -16,6 +16,8 @@ use bilibi_ui::page::{LiveInput, LiveRequest, PageRequest, PageService};
 use serde_json::{json, Value};
 use std::collections::HashMap;
 
+mod undo;
+
 const MEMBER: i64 = 3;
 
 /// Fires the order page's Undo sale button. `credential` must be a real session
@@ -28,6 +30,7 @@ async fn trigger_ui_undo(
     scope: &Scope,
     credential: &str,
     id: i64,
+    reason: &str,
 ) -> Result<(String, String)> {
     let pages = services.get::<PageService<Scope, Error>>("commerce/sales.pages")?;
     let contracts = services.get::<PageContracts>(bilibi_agent_api::page::SERVICE)?;
@@ -54,7 +57,7 @@ async fn trigger_ui_undo(
             input: LiveInput::Params(&query),
         })
         .await?;
-    let event = json!({ "type": "undo_counter_sale" });
+    let event = json!({ "type": "undo_counter_sale", "form[undo_reason]": reason });
     let permit = contracts.permit("commerce/sales.pages", "undo_counter_sale");
     let after = page_write::during(
         page_write::Event {
@@ -276,8 +279,9 @@ pub(super) async fn run(
     check(
         !page.contains("commerce-status-fold")
             && !page.contains("order-return")
-            && !page.contains("counter-order-undo"),
-        "the paid order offers Sales neither cancellation of delivered goods nor a stock return or undo",
+            && page.contains("counter-order-undo")
+            && page.contains("Reason for undo"),
+        "Sales can correct a recent sale with a reason, without cancellation or general returns",
     )?;
     let undo = "commerce.sales.counter_sale.undo";
     let target = json!({"company_id":COMPANY,"id":sale["id"]});
@@ -287,20 +291,27 @@ pub(super) async fn run(
         db,
         plans,
         &actor,
-        undo,
-        target.clone(),
-        "Sales cannot reverse the customer's payment",
-    )
-    .await?;
-    refused(
-        db,
-        plans,
-        &actor,
         create,
         source.clone(),
         "Sales cannot reserve delivered goods for return",
     )
     .await?;
+
+    let login = users
+        .login(
+            db,
+            "staff@example.test",
+            bilibi_walkthrough_fixture::PASSWORD,
+        )
+        .await
+        .map_err(|_| Error::Invalid)?;
+    let manager = {
+        let c = db.get().await?;
+        auth.authenticate(&**c, TENANT, crate::MANAGER, "walkthrough".into())
+            .await?
+    };
+    db.release();
+    undo::run(db, services, plans, &actor, &manager, &basket, &login.token).await?;
 
     grants.assign_role(db, admin, MEMBER, seller, false).await?;
     for key in [VIEW, RETURNS_MANAGE] {
@@ -362,30 +373,21 @@ pub(super) async fn run(
         !page.contains("counter-order-undo"),
         "Counter reversal alone does not offer Undo sale without sales returns access",
     )?;
+    for key in [VIEW, COUNTER_REVERSE] {
+        grants.set_direct(db, admin, MEMBER, key, None).await?;
+    }
     grants
-        .set_direct(
-            db,
-            admin,
-            MEMBER,
-            RETURNS_MANAGE,
-            Some(Direct::Allow(Reach::All)),
-        )
+        .assign_role(db, admin, MEMBER, role("sales_supervisor")?, true)
         .await?;
-    // The page action commits under the person's own browser session.
-    let login = users
-        .login(
-            db,
-            "staff@example.test",
-            bilibi_walkthrough_fixture::PASSWORD,
-        )
-        .await
-        .map_err(|_| Error::Invalid)?;
+    let checking = bilibi_walkthrough_fixture::checking().await?;
+    undo::age(&checking, sale_id).await?;
+    undo::set(db, plans, &manager, undo::POLICY, "supervisors").await?;
     let (before_undo, after_undo) =
-        trigger_ui_undo(db, services, &actor, &login.token, sale_id).await?;
+        trigger_ui_undo(db, services, &actor, &login.token, sale_id, "").await?;
     let reloaded = sales.get(db, &actor, COMPANY, "order", sale_id).await?;
     check(
         reloaded.undone_return_id.is_some(),
-        "Undo sale on the order page reverses the sale for a person signed in with both rights",
+        "Sales supervisor can undo an older sale without a reason under supervisors only",
     )?;
     let undo_return_id = reloaded.undone_return_id.ok_or(Error::Invalid)?;
     let undo_return = sales
@@ -399,6 +401,7 @@ pub(super) async fn run(
             && undo_return.status == "received",
         "A reversal specialist sees and triggers Undo sale from the order page without just_posted and receives the goods without confirmation rights",
     )?;
+    undo::restore(db, plans, &manager, undo::POLICY).await?;
     refused(
         db,
         plans,
