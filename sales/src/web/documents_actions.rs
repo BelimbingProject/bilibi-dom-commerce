@@ -177,6 +177,10 @@ impl DocState {
             .map(|(k, val)| (k.clone(), val.clone()))
             .collect();
         let mut next = posted(v);
+        if matches!(self.kind, "quotation" | "order") {
+            self.line_prices
+                .reconcile_posted(self.line_count, &self.form, &mut next);
+        }
         if self.kind == "order" {
             for i in 0..self.line_count {
                 for field in ["tax_code", "tax_rate"] {
@@ -226,6 +230,7 @@ impl DocState {
                 self.errors.clear();
                 self.form.clear();
                 self.order_tax.clear();
+                self.line_prices.clear();
                 if self.id.is_none() {
                     if let Some(id) = out["id"].as_i64().or_else(|| out["result"]["id"].as_i64()) {
                         self.redirect = Some(format!("{}/{id}", path_for_kind(self.kind)));

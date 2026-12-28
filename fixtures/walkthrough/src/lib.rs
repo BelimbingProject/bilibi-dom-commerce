@@ -26,6 +26,7 @@ mod external_source;
 mod line_patch;
 mod margins;
 mod order_port;
+mod price_follow;
 mod quotation_mail_security;
 mod quotation_port;
 mod quotation_print_email;
@@ -1111,6 +1112,7 @@ pub async fn run(url: &str) -> Result<()> {
     )
     .await?;
     unit_price::run(db, &services, &plans, &checking, &manager, &grants, &admin).await?;
+    price_follow::run(db, &services, &plans, &sales, &checking, &manager).await?;
     chaining::run(db, &registry, &plans, &checking, &manager, &outsider).await?;
     external_source::run(db, &services, &plans, &checking, &manager).await?;
     delivery_lots::run(

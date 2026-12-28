@@ -37,6 +37,7 @@ mod documents_lot_modal;
 mod documents_lots;
 mod documents_margin;
 mod documents_pickers;
+mod documents_pricing;
 mod documents_view;
 mod drops;
 mod pricing;

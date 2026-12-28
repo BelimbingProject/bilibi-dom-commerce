@@ -94,6 +94,8 @@ pub(super) struct DocState {
     pub(super) incoterms: Vec<Incoterm>,
     pub(super) payment_terms: Vec<PaymentTerm>,
     pub(super) order_tax: super::documents_pickers::OrderTaxState,
+    pub(super) line_prices: super::documents_pricing::LinePriceState,
+    pub(super) grid_generation: u64,
     pub(super) tax_codes: Option<Vec<bilibi_ports::TaxCode>>,
     pub(super) custom_defs: Vec<Definition>,
     pub(super) create_custom_html: Vec<Html>,
@@ -235,6 +237,8 @@ impl DocState {
             incoterms: Vec::new(),
             payment_terms: Vec::new(),
             order_tax: Default::default(),
+            line_prices: Default::default(),
+            grid_generation: 0,
             tax_codes: None,
             custom_defs: Vec::new(),
             create_custom_html: Vec::new(),
@@ -774,6 +778,7 @@ impl DocState {
         self.editing = true;
         self.form.clear();
         self.order_tax.clear();
+        self.line_prices.clear();
         self.form.insert("price_on".into(), self.today.clone());
         self.errors.clear();
         self.line_count = 1;

@@ -24,7 +24,7 @@
 {% if !custom_html.is_empty() %}
 {% call ui::card(id="commerce-custom-fields",title="Custom fields") %}{{ custom_html }}{% endcall %}
 {% endif %}
-{% call ui::card(id="commerce-lines",title="Lines",card_actions=lines_card_actions) %}
+{% call ui::card(id=lines_card_id,title="Lines",card_actions=lines_card_actions) %}
 {{ body }}
 {% for margin in margins.summary %}{{ margin }}{% endfor %}
 {% endcall %}
@@ -54,6 +54,9 @@
 {% for (code, rate) in order_tax_baselines %}
 <input type="hidden" name="form[line_{{ loop.index0 }}_tax_code_baseline]" value="{{ code }}" />
 <input type="hidden" data-filled-value name="form[line_{{ loop.index0 }}_tax_rate_baseline]" value="{{ rate }}" />
+{% endfor %}
+{% for price in line_price_baselines %}
+<input type="hidden" data-filled-value name="form[line_{{ loop.index0 }}_unit_price_baseline]" value="{{ price }}" />
 {% endfor %}
 {% call forms::field_row(fields=fields) %}{% endcall %}
 {% if kind == "quotation" || kind == "order" %}{{ customer_picker }}{% endif %}

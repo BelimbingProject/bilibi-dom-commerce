@@ -396,6 +396,7 @@ impl DocState {
             return Ok(());
         }
         let lines = parse_grid_lines(text(v, "rows"), self.tax_codes.is_some())?;
+        let submit_lines = self.reprice_grid_lines(db, scope, &record, &lines).await?;
         let contract = if self.kind == "quotation" {
             "commerce.sales.quotation.update"
         } else {
@@ -412,10 +413,13 @@ impl DocState {
             "company_id": record.company_id,
             "id": record.id,
             "revision": record.revision,
-            "lines": &lines,
+            "lines": &submit_lines,
         });
         match self.contracts.submit(db, &call, input).await {
-            Ok(_) => {
+            Ok(out) => {
+                if super::documents_pricing::prices_changed(&lines, &out) {
+                    self.grid_generation += 1;
+                }
                 self.flash = None;
                 self.refused_lines = None;
             }
