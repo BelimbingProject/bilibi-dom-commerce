@@ -898,6 +898,38 @@ pub async fn run(
         .await
         .map_err(|_| Error::Invalid)?["result"]
         .clone();
+    let by_reference = registry
+        .read(
+            db,
+            manager,
+            "commerce.sales.order.list",
+            &json!({"company_id": COMPANY, "search": "open-1"}),
+        )
+        .await
+        .map_err(|_| Error::Invalid)?["result"]
+        .clone();
+    let missed_reference = registry
+        .read(
+            db,
+            manager,
+            "commerce.sales.order.list",
+            &json!({"company_id": COMPANY, "search": "no-such-reference"}),
+        )
+        .await
+        .map_err(|_| Error::Invalid)?["result"]
+        .clone();
+    check(
+        by_reference["total"] == 1
+            && by_reference["items"].as_array().is_some_and(|items| {
+                items.len() == 1
+                    && items[0]["number"].as_str() == Some(open_number.as_str())
+                    && items[0]["facts"]["reference"]
+                        .as_str()
+                        .is_none_or(str::is_empty)
+            })
+            && missed_reference["total"] == 0,
+        "the order search and its count match the structured external reference when no composed reference exists",
+    )?;
     let deliveries = registry
         .read(
             db,
