@@ -7,6 +7,8 @@ use bilibi_tenancy::Scope;
 use bilibi_walkthrough_fixture::Checking;
 use serde_json::json;
 
+mod clear;
+
 async fn check_reviewed_prices(
     db: &mut Db,
     plans: &Plans,
@@ -157,6 +159,7 @@ async fn check_reviewed_prices(
 
 pub(crate) async fn run(
     db: &mut Db,
+    services: &bilibi_module_registry::Services,
     plans: &Plans,
     checking: &Checking,
     manager: &Scope,
@@ -592,7 +595,9 @@ pub(crate) async fn run(
     let return_facts = &undone["return"]["record"]["facts"];
     let original_tenders = &undone["original_tenders"];
     check(
-        original_tenders.as_array().is_some_and(|items| items.len() == 1)
+        original_tenders
+            .as_array()
+            .is_some_and(|items| items.len() == 1)
             && original_tenders[0]["method"] == "cash"
             && original_tenders[0]["amount"] == "48.50"
             && original_tenders[0]["tendered_amount"] == "50.00"
@@ -803,6 +808,10 @@ pub(crate) async fn run(
             "currency_code": "MYR",
             "unit_price": "6.00"
         }),
+    )
+    .await?;
+    clear::run(
+        db, services, checking, manager, customer, product_id, walk_in_id,
     )
     .await?;
     let walk_in_sale = |amount: &str| {

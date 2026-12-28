@@ -181,7 +181,7 @@ impl CounterState {
         self.payment_open = false;
     }
 
-    fn reset_for_company_change(&mut self) {
+    pub(super) fn reset_sale(&mut self) {
         self.basket.clear();
         self.reset_payment_fields();
         self.customer = None;
@@ -191,7 +191,7 @@ impl CounterState {
         self.customer_search.clear();
         self.customer_open = false;
         self.reference.clear();
-        self.last_sale = None;
+        self.customer_picker = Html::EMPTY;
         self.recalculate();
     }
 
@@ -305,7 +305,8 @@ impl DocState {
         let previous = self.counter.company_id;
         self.counter.company_id = company;
         if previous.is_some() && previous != company {
-            self.counter.reset_for_company_change();
+            self.counter.reset_sale();
+            self.counter.last_sale = None;
         }
         let Some(co) = company else {
             self.counter.shelf.clear();

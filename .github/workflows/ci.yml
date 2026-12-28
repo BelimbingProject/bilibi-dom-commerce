@@ -93,7 +93,14 @@ jobs:
       # Discovery, committed CSS, Cargo.lock pinning, fmt, clippy -D warnings,
       # the locked release build, migrate, seed-production, and GET /.
       - name: Run the mounted gates
-        run: ./scripts/domain-ci.sh
+        run: ./scripts/domain-ci.sh -p bilibi-commerce-walkthrough --bin bilibi-commerce-walkthrough
+
+      - name: Run the Counter walkthrough
+        env:
+          BILIBI_ENV: development
+        run: |
+          psql "$DATABASE_URL" -c 'CREATE DATABASE commerce_walkthrough'
+          DATABASE_URL="${DATABASE_URL%/*}/commerce_walkthrough" target/release/bilibi-commerce-walkthrough --counter-only
 
       # The gates change only the composition files and Cargo.lock; the
       # container repository itself must stay untouched.

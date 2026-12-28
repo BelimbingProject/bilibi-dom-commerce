@@ -305,6 +305,10 @@ async fn create_confirmed_order(
 }
 
 pub async fn run(url: &str) -> Result<()> {
+    run_scenarios(url, false).await
+}
+
+pub async fn run_scenarios(url: &str, counter_only: bool) -> Result<()> {
     bilibi_base::link();
     bilibi_core::link();
     bilibi_domains::link();
@@ -372,6 +376,11 @@ pub async fn run(url: &str) -> Result<()> {
             Some(true),
         )
         .await?;
+
+    if counter_only {
+        return counter_sale::run(db, &services, &plans, &checking, &manager, &grants, &admin)
+            .await;
+    }
 
     let (order_id, order_number) =
         create_confirmed_order(db, &plans, &manager, "PO-PACK-01").await?;
@@ -1072,7 +1081,7 @@ pub async fn run(url: &str) -> Result<()> {
         "an update that omits lines keeps the stored tax code and rate",
     )?;
     order_port::run(db, &services, &checking, &plans, &manager, &outsider).await?;
-    counter_sale::run(db, &plans, &checking, &manager, &grants, &admin).await?;
+    counter_sale::run(db, &services, &plans, &checking, &manager, &grants, &admin).await?;
     let registry = services.get::<bilibi_agent_api::Registry>("base/agent_api.registry")?;
     check(
         !sales.tax_codes_available() && sales.tax_codes(db, &manager, COMPANY).await?.is_none(),
