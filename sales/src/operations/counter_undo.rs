@@ -30,24 +30,93 @@ pub(crate) const OPERATION_KEY: &str = "commerce.sales.counter_sale.undo";
 pub(crate) const COUNTER_SALE_UNDONE: &str = "commerce/sales.counter_sale_undone";
 const DEFAULT_REASON: &str = "Counter sale undone";
 
-pub(crate) fn refund_instruction(tenders: &Value) -> &'static str {
+fn format_refund_amount(amount: Decimal, scale: u32, currency_code: &str) -> String {
+    let formatted = bilibi_locale::money_in_full(amount, scale);
+    let currency = currency_code.trim();
+    if currency.is_empty() {
+        formatted
+    } else {
+        format!("{formatted} {currency}")
+    }
+}
+
+fn capitalize_first(text: &str) -> String {
+    let mut chars = text.chars();
+    match chars.next() {
+        Some(first) => format!("{}{}", first.to_uppercase(), chars.as_str()),
+        None => String::new(),
+    }
+}
+
+pub(crate) fn refund_instruction(tenders: &Value, currency_code: &str) -> String {
     let Some(items) = tenders.as_array().filter(|items| !items.is_empty()) else {
-        return "Return recorded. Check how the customer paid before refunding.";
+        return "Return recorded. Check how the customer paid before refunding.".into();
     };
-    let has = |method: &str| {
-        items.iter().any(|t| {
-            t["method"] == method
-                && t["amount"]
-                    .as_str()
-                    .and_then(|a| a.parse::<Decimal>().ok())
-                    .is_some_and(|amount| amount > Decimal::ZERO)
-        })
+    let mut cash = (Decimal::ZERO, 0_u32);
+    let mut card = (Decimal::ZERO, 0_u32);
+    let mut qr = (Decimal::ZERO, 0_u32);
+    let mut unknown = false;
+    for item in items {
+        let Some(amount) = item["amount"]
+            .as_str()
+            .and_then(|raw| raw.trim().parse::<Decimal>().ok())
+            .filter(|amount| *amount >= Decimal::ZERO)
+        else {
+            unknown = true;
+            continue;
+        };
+        if amount.is_zero() {
+            continue;
+        }
+        let target = match item["method"].as_str() {
+            Some("cash") => &mut cash,
+            Some("card") => &mut card,
+            Some("qr") => &mut qr,
+            _ => {
+                unknown = true;
+                continue;
+            }
+        };
+        let Some(sum) = target.0.checked_add(amount) else {
+            unknown = true;
+            continue;
+        };
+        target.0 = sum;
+        target.1 = target.1.max(amount.scale());
+    }
+    let fmt = |(amount, scale): (Decimal, u32)| {
+        (amount > Decimal::ZERO).then(|| format_refund_amount(amount, scale, currency_code))
     };
-    match (has("card"), has("qr")) {
-        (true, true) => "Return recorded. Refund the card payment at the terminal and the QR payment through the QR provider.",
-        (true, false) => "Return recorded. Refund the card payment at the terminal.",
-        (false, true) => "Return recorded. Refund the QR payment through the QR provider.",
-        _ => "Return recorded. No card or QR refund is required.",
+    let mut steps = Vec::new();
+    if let Some(amount) = fmt(cash) {
+        steps.push(format!("give back {amount} in cash"));
+    }
+    if let Some(amount) = fmt(card) {
+        steps.push(format!("refund {amount} at the card terminal"));
+    }
+    if let Some(amount) = fmt(qr) {
+        steps.push(format!("refund {amount} through the QR provider"));
+    }
+    if unknown {
+        if steps.is_empty() {
+            return "Return recorded. Check how the customer paid before refunding.".into();
+        }
+        steps.push("check the remaining payment before refunding".into());
+    }
+    match steps.as_slice() {
+        [] => "Return recorded. No refund is due.".into(),
+        [only] => format!("Return recorded. {}.", capitalize_first(only)),
+        [first, second] => format!(
+            "Return recorded. {} and {}.",
+            capitalize_first(first),
+            second
+        ),
+        [first, middle @ .., last] => format!(
+            "Return recorded. {}, {} and {}.",
+            capitalize_first(first),
+            middle.join(", "),
+            last
+        ),
     }
 }
 
@@ -84,7 +153,8 @@ fn output_schema() -> Value {
             "id": { "type": "integer" },
             "number": { "type": "string" },
             "undone": { "type": "boolean" },
-            "original_tenders": { "type": "array", "description": "Payments on the original sale. Commit records the return. Refund any card payment at the terminal and any QR payment through the QR provider." },
+            "currency_code": { "type": "string" },
+            "original_tenders": { "type": "array", "description": "Payments on the original sale. Commit records the return. Give back any applied cash amount, refund any card payment at the terminal and refund any QR payment through the QR provider." },
             "return": {
                 "type": "object",
                 "required": ["id", "number", "record"],
@@ -433,6 +503,7 @@ impl WriteHandler for CounterUndo {
                 "id": order_id,
                 "number": order.code,
                 "undone": true,
+                "currency_code": order.facts["currency_code"],
                 "original_tenders": tenders,
                 "return": {
                     "id": return_id,
