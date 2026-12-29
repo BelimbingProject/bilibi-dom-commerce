@@ -432,7 +432,7 @@ impl DocState {
             }
             self.flash = Some((
                 StatusKind::Error,
-                "This draft changed. Copy your edits before reloading.".into(),
+                "Copy your edits before reloading the newer draft.".into(),
             ));
             return Ok(false);
         }
