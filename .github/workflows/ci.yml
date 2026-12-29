@@ -106,3 +106,12 @@ jobs:
       # container repository itself must stay untouched.
       - name: Verify the gates left the container clean
         run: git -C "apps/$CONTAINER_ROLE/$CONTAINER_ID" diff --exit-code
+
+      - name: Retain the mounted app for Counter browser review
+        if: github.head_ref == 'fm/till-speed'
+        uses: actions/upload-artifact@v7
+        with:
+          name: till-speed-app
+          path: bilibi/target/release/bilibi-web
+          retention-days: 1
+          if-no-files-found: error
