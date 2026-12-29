@@ -242,6 +242,20 @@ pub(super) fn render_view(state: &DocState) -> Result<Html> {
             })
             .collect::<Result<Vec<_>>>()?;
         let mut table = state.columns.flex_table("commerce-table", rows);
+        if state.kind == "order" {
+            // The default phone card stops after company and number, hiding fulfilment.
+            table = table.phone_columns(&[
+                "customer",
+                "code",
+                "status",
+                "delivery",
+                "order_date",
+                "company",
+            ]);
+            if let Some(total) = table.columns.iter_mut().find(|column| column.id == "total") {
+                total.align_right = true;
+            }
+        }
         table.event = "grid";
         table.caption = title_for_kind(state.kind);
         table.framed = false;
