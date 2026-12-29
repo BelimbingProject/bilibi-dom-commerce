@@ -784,5 +784,42 @@ pub(crate) async fn run(
     )
     .await?;
 
+    for (event, key) in [
+        ("quotation_transition", "accepted"),
+        ("order_from_quotation", ""),
+    ] {
+        let service = "commerce/sales.pages";
+        let payload = json!({"type": event, "key": key});
+        let result = page_write::during(
+            page_write::Event {
+                service,
+                name: event.into(),
+                permit: contracts.permit(service, event),
+            },
+            state.update(LiveRequest {
+                db,
+                scope: manager,
+                credential: &credential,
+                input: LiveInput::Event(&payload),
+            }),
+        )
+        .await?;
+        if key == "accepted" {
+            check(
+                result.html.contains("Create sales order")
+                    && !result.html.contains("commerce-confirm"),
+                "accepting a quotation exposes the order action immediately",
+            )?;
+        } else {
+            let url = result.redirect.ok_or(Error::Invalid)?;
+            check(
+                url.starts_with("/commerce/sales-orders/")
+                    && result.html.contains(&url)
+                    && !result.html.contains("commerce-create-order"),
+                "conversion opens the draft and replaces Create with the same order link",
+            )?;
+        }
+    }
+
     Ok(())
 }

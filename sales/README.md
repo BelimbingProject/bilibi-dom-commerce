@@ -139,6 +139,14 @@ Return an exact positive decimal string per **one requested unit**, in the cost 
 
 Return JSON `null` when the override does not apply and Commerce should ask Factory. Return `{"missing":"No verified weight per box."}` when it applies but cannot calculate a cost. Only `null` allows fallback. An ambiguous override, a failed lookup, a missing rate, a different unit, a future cost or a zero cost leaves the margin incomplete.
 
+## From quotation to delivery
+
+Choose **Mark accepted** when the customer agrees, then **Create sales order**. This opens a draft with the quoted lines and prices. The quotation then links to that order, even if the order was cancelled. The order links back to the quotation.
+
+Choose **Confirm order** on the draft, then **+ Delivery order**. On the delivery, choose **Mark shipped** or go straight to **Mark delivered**. Use the cancellation or rejection section to give a reason.
+
+On **Sales orders**, **Order date** is the creation date in the time zone shown in the top bar. **Pricing date** is still available separately. **Delivery** shows the same progress as the order. Filter by **To deliver** for confirmed orders with any quantity remaining, including goods already shipped, or **Delivered** for fully delivered orders. AI Connect accepts `status: "to_deliver"` and `status: "delivered"` on `commerce.sales.order.list`.
+
 ## Delivery orders
 
 Open **Delivery orders**, choose **+ Delivery order**, enter a confirmed sales order number and load the lines. Each line shows ordered, shipped, delivered, remaining and available quantities. The form starts with all available quantities; reduce a quantity for a partial delivery, or leave it blank or enter zero to skip that line. Save the draft, review the change to shipped, then review the change to delivered when the customer receives it, or mark the draft delivered directly when it ships and arrives in one step.
