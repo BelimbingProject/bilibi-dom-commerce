@@ -168,7 +168,6 @@ pub(super) fn render_view(state: &DocState) -> Result<Html> {
                 body = super::documents_grid::render_lines_worksheet(
                     record,
                     state.grid_lines(record).unwrap_or(lines),
-                    tc,
                     state.line_tax.grid_default.as_ref(),
                     state.places,
                 )?;

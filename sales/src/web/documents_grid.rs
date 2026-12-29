@@ -55,14 +55,11 @@ pub(super) fn render_tax_codes_strip(tax_codes: Option<&[TaxCode]>) -> Result<Ht
 pub(super) fn render_lines_worksheet(
     record: &Record,
     lines: &[Value],
-    tax_codes: Option<&[TaxCode]>,
     default: Option<&TaxCode>,
     places: u32,
 ) -> Result<Html> {
-    let tax_placeholder = tax_codes
-        .and_then(|codes| codes.first())
-        .map(|tc| tc.code.as_str())
-        .unwrap_or("NONE");
+    // Placeholders also appear on saved rows with blank cells. Only supply tax
+    // when the worksheet promotes a new row, never as a hint on an existing one.
     let mut columns = vec![
         WorksheetColumn::text("description", "Description")
             .width("min-w-56")
@@ -82,9 +79,9 @@ pub(super) fn render_lines_worksheet(
             .decimals(4),
         WorksheetColumn::text("tax_code", "Tax code")
             .width("w-24 min-w-24")
-            .placeholder(tax_placeholder)
             .default_value(default.map_or("NONE", |tax| tax.code.as_str())),
         WorksheetColumn::number("tax_rate", "Tax %")
+            .placeholder("")
             .width("w-24 min-w-24")
             .default_value(
                 default.map_or_else(|| "0".into(), |tax| tax.rate.normalize().to_string()),
