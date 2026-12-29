@@ -128,6 +128,8 @@ pub(super) struct DocState {
     /// Today where the person works, for a new document's pricing date.
     pub(super) today: String,
     pub(super) related: Option<(i64, String)>,
+    /// Delivery orders opened from this sales order: id, number, status.
+    pub(super) deliveries: Vec<(i64, String, String)>,
     pub(super) column_params: HashMap<String, String>,
     pub(super) columns_open: bool,
     pub(super) rows: Vec<Record>,
@@ -279,6 +281,7 @@ impl DocState {
             display: DisplayContext::anonymous(),
             today: String::new(),
             related: None,
+            deliveries: Vec::new(),
             column_params: q.clone(),
             columns_open: false,
             rows: vec![],
@@ -540,6 +543,20 @@ impl DocState {
                 ).await?,
                 _ => None,
             }.map(|row| Ok::<_,Error>((row.try_get(0)?, row.try_get(1)?))).transpose()?;
+            self.deliveries = if self.kind == "order" {
+                c.query(
+                    "SELECT id, number::text, status FROM commerce_sales_documents WHERE tenant_id=$1 AND company_id=$2 AND kind='delivery' AND (facts->>'order_id')::bigint=$3 ORDER BY number",
+                    &[&s.tenant(), &company, &id],
+                )
+                .await?
+                .iter()
+                .map(|row| {
+                    Ok::<_, Error>((row.try_get(0)?, row.try_get(1)?, row.try_get(2)?))
+                })
+                .collect::<Result<Vec<_>>>()?
+            } else {
+                Vec::new()
+            };
             self.places = self
                 .currencies
                 .get(&**c, s, text(&record.facts, "currency_code"))

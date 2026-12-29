@@ -301,6 +301,32 @@ pub(super) fn order_delivery_summary(record: &Record) -> Option<&'static str> {
     })
 }
 
+/// Summary plus a link for every delivery order on this sales order.
+fn render_order_deliveries(state: &DocState, record: &Record) -> Result<Option<Html>> {
+    let summary = order_delivery_summary(record);
+    if summary.is_none() && state.deliveries.is_empty() {
+        return Ok(None);
+    }
+    let mut value = summary.map(Html::text).unwrap_or(Html::EMPTY);
+    for (id, number, status) in &state.deliveries {
+        if !value.is_empty() {
+            value.push(&Html::text(" · "));
+        }
+        let href = format!("/commerce/delivery-orders/{id}");
+        let record_id = id.to_string();
+        let label = format!("#{number} {}", title_case(status));
+        value.push(&render(&RecordLink {
+            workspace: state.framed,
+            kind: crate::MODULE,
+            record_id: &record_id,
+            href: &href,
+            class: "",
+            body: Html::text(&label),
+        })?);
+    }
+    Ok(Some(value))
+}
+
 pub(super) fn render_detail_facts(state: &DocState, record: &Record) -> Result<Html> {
     let editable_draft = state.manage
         && record.status == "draft"
@@ -592,13 +618,13 @@ pub(super) fn render_detail_facts(state: &DocState, record: &Record) -> Result<H
         }
     }
     if state.kind == "order" && record.status == "confirmed" {
-        if let Some(summary) = order_delivery_summary(record) {
+        if let Some(value) = render_order_deliveries(state, record)? {
             facts.insert(
                 1,
                 Fact {
                     title: "Delivery",
                     id: "delivery",
-                    value: Html::text(summary),
+                    value,
                 },
             );
         }

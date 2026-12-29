@@ -306,7 +306,7 @@ pub(super) fn render_view(state: &DocState) -> Result<Html> {
     }
 
     let search_placeholder = match state.kind {
-        "delivery" => "Search number, customer, or packing no…",
+        "delivery" => "Search number, customer, sales order, or packing no…",
         _ => "Search number, customer, or reference…",
     };
     let mut controls = vec![ToolbarControl::search(
