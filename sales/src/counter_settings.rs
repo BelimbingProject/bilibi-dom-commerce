@@ -68,8 +68,8 @@ static DEFAULT_TAX_CODE: Setting = Definition {
     validator: None,
     editor: Some(Editor {
         group: "Commerce",
-        label: "Default counter tax code",
-        help: "Used on counter lines when a product has no selling tax code.",
+        label: "Default tax code",
+        help: "Use on quotations, orders and counter sales when the product has no tax code.",
         capability: Some(SETTINGS_MANAGE),
         reveal_duration_ms: 5_000,
     }),
