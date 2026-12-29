@@ -133,11 +133,6 @@ pub(super) fn render_view(state: &DocState) -> Result<Html> {
                 items,
             })?;
         }
-        let can_edit_draft_lines = state.manage
-            && record.status == "draft"
-            && matches!(state.kind, "quotation" | "order")
-            && !crate::external::is_marked(record);
-
         if record.kind == "order" && record.status == "confirmed" {
             let has_available = record.facts["lines"].as_array().is_some_and(|lines| {
                 lines.iter().any(|l| {
@@ -168,12 +163,13 @@ pub(super) fn render_view(state: &DocState) -> Result<Html> {
         }
 
         if let Some(lines) = record.facts["lines"].as_array() {
-            if can_edit_draft_lines {
+            if state.can_edit_draft_lines(record) {
                 let tc = state.tax_codes.as_deref();
                 body = super::documents_grid::render_lines_worksheet(
                     record,
                     state.grid_lines(record).unwrap_or(lines),
                     tc,
+                    state.line_tax.grid_default.as_ref(),
                     state.places,
                 )?;
                 lines_card_actions = super::documents_grid::render_tax_codes_strip(tc)?;
@@ -736,7 +732,7 @@ pub(super) fn render_view(state: &DocState) -> Result<Html> {
         } else {
             None
         },
-        order_tax_baselines: if state.kind == "order" {
+        line_tax_baselines: if matches!(state.kind, "quotation" | "order") {
             (0..state.line_count)
                 .map(|i| {
                     (
@@ -831,7 +827,7 @@ struct View<'a> {
     line_price_baselines: Vec<&'a str>,
     lines_card_id: String,
     order_prices_include_tax_baseline: Option<&'a str>,
-    order_tax_baselines: Vec<(&'a str, &'a str)>,
+    line_tax_baselines: Vec<(&'a str, &'a str)>,
     source_lines: Vec<Html>,
     pickers: Vec<Html>,
     line_count: usize,

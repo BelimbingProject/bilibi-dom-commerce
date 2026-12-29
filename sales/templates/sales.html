@@ -51,7 +51,7 @@
 {% if let Some(baseline) = order_prices_include_tax_baseline %}
 <input type="hidden" data-filled-value name="form[prices_include_tax_baseline]" value="{{ baseline }}" />
 {% endif %}
-{% for (code, rate) in order_tax_baselines %}
+{% for (code, rate) in line_tax_baselines %}
 <input type="hidden" name="form[line_{{ loop.index0 }}_tax_code_baseline]" value="{{ code }}" />
 <input type="hidden" data-filled-value name="form[line_{{ loop.index0 }}_tax_rate_baseline]" value="{{ rate }}" />
 {% endfor %}
