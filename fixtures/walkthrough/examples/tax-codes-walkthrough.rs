@@ -1276,6 +1276,7 @@ async fn main() -> Result<()> {
             "company_id": COMPANY,
             "currency_code": "MYR",
             "prices_include_tax": false,
+            "tenders": [{"method": "cash"}],
             "lines": [
                 {"product_id": taxed_product_id, "quantity": "1", "unit_price": "100.00", "tax_code": null},
                 {"product_id": taxed_product_id, "quantity": "1", "unit_price": "100.00"}

@@ -4,10 +4,16 @@ use bilibi_agent_api::page::PageContracts;
 use bilibi_database::{page_write, Db, Error, Result};
 use bilibi_module_registry::Services;
 use bilibi_tenancy::Scope;
-use bilibi_ui::page::{LiveInput, LiveRequest, PageRequest, PageService};
+use bilibi_ui::page::{LiveInput, LiveRequest, LiveState, PageRequest, PageService};
 use bilibi_walkthrough_fixture::Checking;
 use serde_json::{json, Value};
 use std::collections::HashMap;
+
+fn tax_switch(html: &str, on: bool) -> bool {
+    html.split_once(r#"id="counter-prices-include-tax""#)
+        .and_then(|(_, button)| button.split_once('>'))
+        .is_some_and(|(attrs, _)| attrs.contains(&format!(r#"aria-checked="{on}""#)))
+}
 
 fn payment_version(html: &str) -> Result<&str> {
     html.split_once(r#"id="counter-pay-card""#)
@@ -67,6 +73,7 @@ pub(super) async fn run(
         json!({"type":"counter_company", "form[company_id]":COMPANY.to_string()}),
         json!({"type":"counter_search", "form[product_search]":"Counter tier bun"}),
         tap.clone(),
+        json!({"type":"counter_toggle_tax"}),
         json!({"type":"counter_pick_customer", "record":format!("company:{customer}")}),
         json!({"type":"counter_draft", "form[reference]":"abandoned-order", "form[payment_ref]":"old-card"}),
     ] {
@@ -84,6 +91,10 @@ pub(super) async fn run(
         html.contains("7.25 MYR") && html.contains("abandoned-order") && html.contains("old-card"),
         "the named buyer has a tier price and both references",
     )?;
+    check(
+        tax_switch(&html, true),
+        "the tax override stays on during this sale",
+    )?;
     let abandoned = payment_version(&html)?;
     let clear = json!({"type":"counter_clear_basket"});
     let empty = state
@@ -99,6 +110,18 @@ pub(super) async fn run(
         empty.contains("counter-empty-basket") && empty.contains("6.00 MYR"),
         "Clear sale immediately returns the shelf to the walk-in price",
     )?;
+    check(
+        tax_switch(&empty, false),
+        "Clear sale restores the company tax setting",
+    )?;
+    state
+        .update(LiveRequest {
+            db,
+            scope,
+            credential,
+            input: LiveInput::Event(&json!({"type":"counter_toggle_tax"})),
+        })
+        .await?;
     let next = state
         .update(LiveRequest {
             db,
@@ -140,6 +163,10 @@ pub(super) async fn run(
             )?;
         } else {
             check(
+                tax_switch(&result.html, false),
+                "payment restores the company tax setting",
+            )?;
+            check(
                 result.html.contains("counter-last-receipt"),
                 "the new basket produces a receipt",
             )?;
@@ -150,12 +177,114 @@ pub(super) async fn run(
         &[&TENANT, &COMPANY],
     ).await?.get(0);
     check(
-        facts["customer_id"] == walk_in
+        facts["prices_include_tax"] == true
+            && facts["customer_id"] == walk_in
             && facts["customer_kind"] == "person"
             && facts["lines"][0]["unit_price"] == "6.00"
             && facts["reference"]
                 .as_str()
                 .is_some_and(|r| r.starts_with("Counter sale ")),
         "the next order posts at the walk-in price and account with a fresh reference",
+    )?;
+    typed_orders(
+        db,
+        scope,
+        credential,
+        state.as_mut(),
+        &contracts,
+        checking,
+        customer,
     )
+    .await
+}
+
+async fn typed_orders(
+    db: &mut Db,
+    scope: &Scope,
+    credential: &str,
+    state: &mut dyn LiveState<Scope, Error>,
+    contracts: &PageContracts,
+    checking: &Checking,
+    customer: i64,
+) -> Result<()> {
+    state
+        .update(LiveRequest {
+            db,
+            scope,
+            credential,
+            input: LiveInput::Params(&HashMap::from([("company".into(), COMPANY.to_string())])),
+        })
+        .await?;
+    for method in ["cash", "card", "qr", "on_account"] {
+        state
+            .update(LiveRequest {
+                db,
+                scope,
+                credential,
+                input: LiveInput::Event(&json!({"type":"new"})),
+            })
+            .await?;
+        let mut form = json!({
+            "type":"draft", "form[company_id]":COMPANY.to_string(), "form[currency_code]":"MYR",
+            "form[line_0_description]":"Tea", "form[line_0_unit]":"cup",
+            "form[line_0_quantity]":"2", "form[line_0_unit_price]":"5.00",
+            "form[line_0_tax_code]":"SST6", "form[line_0_tax_rate]":"6"
+        });
+        let on_account = method == "on_account";
+        if on_account {
+            form["form[customer]"] = json!(format!("company:{customer}"));
+        }
+        let html = state
+            .update(LiveRequest {
+                db,
+                scope,
+                credential,
+                input: LiveInput::Event(&form),
+            })
+            .await?
+            .html;
+        check(
+            html.contains("Post counter sale · 10.60 MYR")
+                && !html.contains("Document margin · Incomplete")
+                && html.contains(&format!(r#"value="counter_{method}""#))
+                && html.contains(r#"value="counter_on_account""#) == on_account,
+            "typed sale shows the total and only offers credit to a named customer",
+        )?;
+        form["type"] = json!("create_order");
+        form["intent"] = json!(format!("counter_{method}"));
+        let response = page_write::during(
+            page_write::Event {
+                service: "commerce/sales.pages",
+                name: "create_order".into(),
+                permit: contracts.permit("commerce/sales.pages", "create_order"),
+            },
+            state.update(LiveRequest {
+                db,
+                scope,
+                credential,
+                input: LiveInput::Event(&form),
+            }),
+        )
+        .await?;
+        let id = response
+            .redirect
+            .as_deref()
+            .and_then(|url| url.rsplit('/').next())
+            .ok_or(Error::Invalid)?;
+        let sale: Value = checking.query_one(
+            "SELECT payload FROM base_events WHERE tenant_id=$1 AND name='commerce/sales.counter_sale_posted' AND subject=$2",
+            &[&TENANT, &format!("order:{id}")],
+        ).await?.get(0);
+        check(
+            if on_account {
+                sale["customer_id"] == customer && sale["tenders"] == json!([])
+            } else {
+                sale["tenders"][0]["method"] == method
+                    && sale["tenders"][0]["amount"] == "10.60"
+                    && sale["paid_total"] == sale["total"]
+            },
+            &format!("the typed order records the chosen payment: {method}"),
+        )?;
+    }
+    Ok(())
 }

@@ -125,11 +125,7 @@ pub(super) fn create_fields(state: &DocState) -> Vec<Field> {
         );
         if !state.copies_quotation() {
             fields.push(
-                form_field(state, PRICES_INCLUDE_TAX, "Prices include tax")
-                    .kind(InputKind::Switch)
-                    .hint(
-                        "Starts from the company setting. Save draft and Post counter sale both use it.",
-                    ),
+                form_field(state, PRICES_INCLUDE_TAX, "Prices include tax").kind(InputKind::Switch),
             );
         }
     }
