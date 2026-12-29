@@ -2,8 +2,7 @@
 use super::{
     documents::DocState,
     documents_email::{
-        quotation_confirm_copy, quotation_status_label, render_email_modal, render_email_status,
-        status_filter_options,
+        render_email_modal, render_email_status, status_filter_options, transition_confirmation,
     },
     documents_facts::{
         create_fields, displayed_tax_code, format_date, line_fields, render_detail_facts,
@@ -187,6 +186,15 @@ pub(super) fn render_view(state: &DocState) -> Result<Html> {
                             body: Html::text(&format!("#{}", r.code)),
                         })?,
                     );
+                if let Some(date) = state.order_dates.get(&r.id) {
+                    row = row.slot("order_date", Html::text(&format_date(state, date)));
+                }
+                if state.kind == "order" && r.status == "confirmed" && r.undone_return_id.is_none()
+                {
+                    let delivery =
+                        super::documents_facts::order_delivery_summary(r).unwrap_or_default();
+                    row = row.slot("delivery", Html::text(delivery));
+                }
                 let packing = super::documents_facts::format_packing_label(&r.facts);
                 let subtotal = format_money(text(&r.facts, "subtotal"));
                 let tax_total = format_money(text(&r.facts, "tax_total"));
@@ -234,6 +242,20 @@ pub(super) fn render_view(state: &DocState) -> Result<Html> {
             })
             .collect::<Result<Vec<_>>>()?;
         let mut table = state.columns.flex_table("commerce-table", rows);
+        if state.kind == "order" {
+            // The default phone card stops after company and number, hiding fulfilment.
+            table = table.phone_columns(&[
+                "customer",
+                "code",
+                "status",
+                "delivery",
+                "order_date",
+                "company",
+            ]);
+            if let Some(total) = table.columns.iter_mut().find(|column| column.id == "total") {
+                total.align_right = true;
+            }
+        }
         table.event = "grid";
         table.caption = title_for_kind(state.kind);
         table.framed = false;
@@ -298,68 +320,17 @@ pub(super) fn render_view(state: &DocState) -> Result<Html> {
         &[25, 50, 100],
     ))?;
 
-    let mut action_options = match state.kind {
-        "quotation" => match state.record.as_ref().map(|r| r.status.as_str()) {
-            Some("draft") => vec!["sent", "accepted", "rejected"],
-            Some("sent") => vec!["accepted", "rejected", "expired"],
-            _ => vec![],
-        },
-        "delivery" => match state.record.as_ref().map(|r| r.status.as_str()) {
-            Some("draft") => vec!["shipped", "delivered", "cancelled"],
-            Some("shipped") => vec!["delivered", "cancelled"],
-            _ => vec![],
-        },
-        "return" => match state.record.as_ref().map(|r| r.status.as_str()) {
-            Some("draft") => vec!["received", "cancelled"],
-            _ => vec![],
-        },
-        _ => match state.record.as_ref().map(|r| r.status.as_str()) {
-            Some("draft") => {
-                if state.confirm {
-                    vec!["confirmed", "cancelled"]
-                } else {
-                    vec!["cancelled"]
-                }
-            }
-            Some("confirmed") if !state.fully_delivered => vec!["cancelled"],
-            _ => vec![],
-        },
+    let status_event = match state.kind {
+        "quotation" => "quotation_transition",
+        "delivery" => "delivery_transition",
+        "return" => "return_transition",
+        _ => "order_transition",
     };
-    if state
-        .record
-        .as_ref()
-        .is_some_and(crate::external::is_marked)
-    {
-        action_options.clear();
-    }
-    let status_hint = if state.kind == "quotation"
-        && state.record.as_ref().is_some_and(|r| r.status == "draft")
-    {
-        "Updates status only and does not email the customer."
-    } else {
-        ""
-    };
-    let mut status_field = Field::in_form("form", "status")
-        .label("New status")
-        .required()
-        .kind(InputKind::Select)
-        .options(
-            action_options
-                .iter()
-                .map(|s| Choice::new(quotation_status_label(state.kind, s), *s))
-                .collect(),
-        );
-    if !status_hint.is_empty() {
-        status_field = status_field.hint(status_hint);
-    }
-    let action_fields = vec![
-        status_field,
-        Field::in_form("form", "reason")
-            .label("Reason")
-            .hint("Required when rejecting or cancelling."),
-    ];
+    let mut reason_action = "";
+    let mut reason_status = "cancelled";
+    let action_fields = vec![Field::in_form("form", "reason").label("Reason").required()];
     let confirmation = if let Some((_, _key, input)) = &state.pending {
-        let (consequence, detail, confirm) = quotation_confirm_copy(state.kind, input);
+        let (consequence, detail, confirm) = transition_confirmation(state.kind, input);
         render(&ConfirmDialog {
             id: "commerce-confirm",
             consequence,
@@ -470,18 +441,93 @@ pub(super) fn render_view(state: &DocState) -> Result<Html> {
                 close_event: "close_preview".into(),
             })?;
         } else {
-            if state.kind == "quotation"
-                && state.manage
-                && matches!(record.status.as_str(), "draft" | "sent")
-            {
-                header_actions.push(&render(&Button {
-                    id: "commerce-send-email",
-                    button_type: "button",
-                    event: "open_send_email",
-                    variant: ButtonVariant::Primary,
-                    body: Html::text("Send email"),
-                    ..Button::default()
-                })?);
+            if state.kind == "quotation" && record.status == "accepted" {
+                if let Some((id, number)) = &state.related {
+                    header_actions.push(&render(&Button {
+                        id: "commerce-open-order",
+                        href: &format!("/commerce/sales-orders/{id}"),
+                        variant: ButtonVariant::Primary,
+                        body: Html::text(&format!("Sales order #{number}")),
+                        ..Button::default()
+                    })?);
+                } else if state.manage {
+                    header_actions.push(&render(&Button {
+                        id: "commerce-create-order",
+                        event: "order_from_quotation",
+                        working: "Creating…",
+                        variant: ButtonVariant::Primary,
+                        body: Html::text("Create sales order"),
+                        ..Button::default()
+                    })?);
+                }
+            }
+            if state.manage && !crate::external::is_marked(record) {
+                let mut next = |status: &'static str, label: &str, primary: bool| -> Result<()> {
+                    header_actions.push(&render(&Button {
+                        id: &format!("commerce-{status}"),
+                        event: status_event,
+                        data_key: status,
+                        working: "Saving…",
+                        variant: if primary {
+                            ButtonVariant::Primary
+                        } else {
+                            ButtonVariant::Secondary
+                        },
+                        body: Html::text(label),
+                        ..Button::default()
+                    })?);
+                    Ok(())
+                };
+                match (state.kind, record.status.as_str()) {
+                    ("quotation", "draft" | "sent") => {
+                        let draft = record.status == "draft";
+                        if text(&record.facts, "valid_until") >= state.today.as_str() {
+                            next("accepted", "Mark accepted", !draft)?;
+                            if draft {
+                                next("sent", "Mark as sent", false)?;
+                            }
+                            reason_status = "rejected";
+                            reason_action = "Reject quotation";
+                            header_actions.push(&render(&Button {
+                                id: "commerce-send-email",
+                                event: "open_send_email",
+                                variant: if draft {
+                                    ButtonVariant::Primary
+                                } else {
+                                    ButtonVariant::Secondary
+                                },
+                                body: Html::text("Send email"),
+                                ..Button::default()
+                            })?);
+                        } else if !draft {
+                            next("expired", "Mark expired", true)?;
+                        }
+                    }
+                    ("order", "draft") => {
+                        if state.confirm {
+                            next("confirmed", "Confirm order", true)?;
+                        }
+                        reason_action = "Cancel order";
+                    }
+                    ("order", "confirmed")
+                        if super::documents_facts::order_delivery_summary(record)
+                            == Some("Not shipped") =>
+                    {
+                        reason_action = "Cancel order"
+                    }
+                    ("delivery", "draft" | "shipped") => {
+                        next("delivered", "Mark delivered", true)?;
+                        if record.status == "draft" {
+                            next("shipped", "Mark shipped", false)?;
+                        }
+                        reason_action = "Cancel delivery";
+                    }
+                    ("return", "draft") => {
+                        next("received", "Mark received", true)?;
+                        reason_action = "Cancel return";
+                    }
+                    _ => {}
+                }
             }
             if state.kind == "quotation" && state.manage {
                 header_actions.push(&render(&Button {
@@ -548,15 +594,6 @@ pub(super) fn render_view(state: &DocState) -> Result<Html> {
         Some(record) => super::documents_lot_modal::render_lot_modal(state, record)?,
         None => Html::EMPTY,
     };
-    let status_submit_label = if state.kind == "quotation"
-        && action_options.as_slice() == ["sent"]
-        && state.record.as_ref().is_some_and(|r| r.status == "draft")
-    {
-        "Mark as sent"
-    } else {
-        "Review change"
-    };
-
     render(&View {
         variant: if state.id.is_some() {
             PageVariant::Detail
@@ -575,12 +612,7 @@ pub(super) fn render_view(state: &DocState) -> Result<Html> {
             "return" => "create_return",
             _ => "create_order",
         },
-        status_event: match state.kind {
-            "quotation" => "quotation_transition",
-            "delivery" => "delivery_transition",
-            "return" => "return_transition",
-            _ => "order_transition",
-        },
+        status_event,
         heading: state.heading(),
         header_actions,
         previewing: state.previewing,
@@ -705,8 +737,8 @@ pub(super) fn render_view(state: &DocState) -> Result<Html> {
         toolbar,
         pagination,
         action_fields,
-        status_submit_label,
-        actions: state.manage && !action_options.is_empty(),
+        reason_action,
+        reason_status,
         confirmation,
         email_status_html,
         email_modal,
@@ -779,8 +811,8 @@ struct View<'a> {
     toolbar: Html,
     pagination: Html,
     action_fields: Vec<Field>,
-    status_submit_label: &'a str,
-    actions: bool,
+    reason_action: &'a str,
+    reason_status: &'a str,
     confirmation: Html,
     email_status_html: Html,
     email_modal: Html,

@@ -64,6 +64,29 @@ pub(crate) async fn get_by_number(
     let r = c.query_opt(&sql, &[&t, &co, &k, &number]).await?;
     r.as_ref().map(|r| row(r, k, co)).transpose()
 }
+// Apply delivery filters before pagination. A draft or shipped delivery reserves
+// stock but leaves the line open until it is delivered. Match each line separately.
+fn status_filter(kind: &str, status: &str) -> &'static str {
+    if kind == "order" && matches!(status, "to_deliver" | "delivered") {
+        return "status='confirmed' AND undone_return_id IS NULL
+          AND ($4::text='to_deliver') = EXISTS (
+            SELECT 1 FROM jsonb_array_elements(commerce_sales_documents.facts->'lines') ordered
+            LEFT JOIN (
+              SELECT (item->>'order_line_number')::bigint AS line_number,
+                     sum((item->>'quantity')::numeric) AS delivered
+              FROM commerce_sales_documents d, jsonb_array_elements(d.facts->'lines') item
+              WHERE d.tenant_id=commerce_sales_documents.tenant_id
+                AND d.company_id=commerce_sales_documents.company_id
+                AND d.kind='delivery' AND d.status IN ('delivered','finished')
+                AND (d.facts->>'order_id')::bigint=commerce_sales_documents.id
+              GROUP BY 1
+            ) quantities ON quantities.line_number=(ordered->>'line_number')::bigint
+            WHERE (ordered->>'quantity')::numeric > COALESCE(quantities.delivered,0)
+          )";
+    }
+    "($4='' OR status=$4)"
+}
+
 pub(crate) async fn list(
     c: &dyn OperationClient,
     t: i64,
@@ -80,9 +103,10 @@ pub(crate) async fn list(
     if companies.iter().any(|company| *company < 1) {
         return Err(bilibi_database::Error::NotFound);
     }
+    let filter = status_filter(k, status);
     let query = format!("%{}%", q.replace('%', "\\%").replace('_', "\\_"));
     let sql = format!(
-        "SELECT {COLS},company_id FROM commerce_sales_documents WHERE tenant_id=$1 AND company_id = ANY($2) AND company_id > 0 AND kind=$3 AND ($4='' OR status=$4) AND {SEARCH} ORDER BY id DESC LIMIT $6 OFFSET $7"
+        "SELECT {COLS},company_id FROM commerce_sales_documents WHERE tenant_id=$1 AND company_id = ANY($2) AND company_id > 0 AND kind=$3 AND {filter} AND {SEARCH} ORDER BY id DESC LIMIT $6 OFFSET $7"
     );
     let rows = c
         .query(
@@ -202,8 +226,9 @@ pub(crate) async fn count(
     if companies.iter().any(|company| *company < 1) {
         return Err(bilibi_database::Error::NotFound);
     }
+    let filter = status_filter(k, status);
     let query = format!("%{}%", q.replace('%', "\\%").replace('_', "\\_"));
-    let sql = format!("SELECT COUNT(*) FROM commerce_sales_documents WHERE tenant_id=$1 AND company_id = ANY($2) AND company_id > 0 AND kind=$3 AND ($4='' OR status=$4) AND {SEARCH}");
+    let sql = format!("SELECT COUNT(*) FROM commerce_sales_documents WHERE tenant_id=$1 AND company_id = ANY($2) AND company_id > 0 AND kind=$3 AND {filter} AND {SEARCH}");
     let row = c
         .query_opt(&sql, &[&t, &companies, &k, &status, &query])
         .await?;

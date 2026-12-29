@@ -546,8 +546,8 @@ impl DocState {
             "save_quotation_field" | "save_order_field" => {
                 self.save_inline_header(db, scope, credential, v).await?;
             }
-            "duplicate_quotation" | "copy_order_to_quotation" => {
-                self.copy_to_quotation(db, scope, credential, event).await?;
+            "duplicate_quotation" | "copy_order_to_quotation" | "order_from_quotation" => {
+                self.copy_document(db, scope, credential, event).await?;
             }
             "save_shipping_field" => {
                 self.save_inline_shipping(db, scope, credential, v).await?;
@@ -614,7 +614,7 @@ impl DocState {
             | "delivery_transition"
             | "return_transition" => {
                 if let Some(record) = self.record.as_ref().filter(|record| record.company_id > 0) {
-                    let status = text(v, "form[status]");
+                    let status = v["key"].as_str().unwrap_or_else(|| text(v, "form[status]"));
                     let reason = text(v, "form[reason]");
                     let input = json!({
                         "company_id": record.company_id,
@@ -636,6 +636,22 @@ impl DocState {
                         event,
                         contract: key,
                     };
+                    if matches!(status, "sent" | "accepted" | "confirmed" | "shipped") {
+                        self.flash = Some(match self.contracts.submit(db, &call, input).await {
+                            Ok(_) => (
+                                StatusKind::Success,
+                                match status {
+                                    "sent" => "Quotation marked as sent.",
+                                    "accepted" => "Quotation accepted.",
+                                    "confirmed" => "Order confirmed.",
+                                    _ => "Delivery marked as shipped.",
+                                }
+                                .into(),
+                            ),
+                            Err(e) => (StatusKind::Error, contract_error_message(&e)),
+                        });
+                        return Ok(());
+                    }
                     match self.contracts.preview(db, &call, input.clone()).await {
                         Ok(r) if r["valid"] == true => {
                             self.pending = Some((event.into(), key.into(), input));

@@ -237,7 +237,14 @@ fn quotation_list_schema() -> Value {
 }
 
 fn order_list_schema() -> Value {
-    list_schema(&["draft", "confirmed", "finished", "cancelled"])
+    list_schema(&[
+        "draft",
+        "confirmed",
+        "to_deliver",
+        "delivered",
+        "finished",
+        "cancelled",
+    ])
 }
 
 fn delivery_list_schema() -> Value {

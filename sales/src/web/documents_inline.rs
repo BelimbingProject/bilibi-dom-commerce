@@ -540,7 +540,7 @@ impl DocState {
         ))
     }
 
-    pub(super) async fn copy_to_quotation(
+    pub(super) async fn copy_document(
         &mut self,
         db: &mut Db,
         scope: &Scope,
@@ -548,6 +548,11 @@ impl DocState {
         event: &str,
     ) -> Result<()> {
         let (expected_kind, contract, success_msg) = match event {
+            "order_from_quotation" => (
+                "quotation",
+                "commerce.sales.order.create",
+                "Draft sales order created.",
+            ),
             "duplicate_quotation" => (
                 "quotation",
                 "commerce.sales.quotation.duplicate",
@@ -573,14 +578,21 @@ impl DocState {
             event,
             contract,
         };
-        let input = json!({
-            "company_id": record.company_id,
-            "id": record.id,
-        });
+        let (target, input) = if event == "order_from_quotation" {
+            (
+                "order",
+                json!({"company_id": record.company_id, "quotation_id": record.id}),
+            )
+        } else {
+            (
+                "quotation",
+                json!({"company_id": record.company_id, "id": record.id}),
+            )
+        };
         match self.contracts.submit(db, &call, input).await {
             Ok(out) => {
                 if let Some(id) = out["id"].as_i64().or_else(|| out["result"]["id"].as_i64()) {
-                    self.redirect = Some(format!("{}/{id}", super::path_for_kind("quotation")));
+                    self.redirect = Some(format!("{}/{id}", super::path_for_kind(target)));
                 }
                 self.flash = Some((StatusKind::Success, success_msg.into()));
             }

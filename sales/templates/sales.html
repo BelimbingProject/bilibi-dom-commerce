@@ -28,15 +28,15 @@
 {{ body }}
 {% for margin in margins.summary %}{{ margin }}{% endfor %}
 {% endcall %}
-{% if actions %}
-{% call ui::card(id="commerce-status") %}
-{% call ui::fold(id="commerce-status-fold",title="Change status") %}
+{% if !reason_action.is_empty() %}
+{% call ui::fold(id="commerce-status-fold",title=reason_action) %}
 {% call forms::form(id="status-form",event=status_event) %}
+<input type="hidden" name="form[status]" value="{{ reason_status }}" />
 {% call forms::fields(fields=action_fields) %}{% endcall %}
 <div class="flex flex-wrap items-center gap-2">
-{% call ui::button(button_type="submit") %}{{ status_submit_label }}{% endcall %}
+{% call ui::button(button_type="submit") %}{{ reason_action }}{% endcall %}
 </div>
-{% endcall %}{% endcall %}{% endcall %}
+{% endcall %}{% endcall %}
 {% endif %}
 {{ history }}
 {{ bottom_panels }}

@@ -258,7 +258,7 @@ pub(super) fn format_packing_label(facts: &serde_json::Value) -> String {
     }
 }
 
-fn order_delivery_summary(record: &Record) -> Option<&'static str> {
+pub(super) fn order_delivery_summary(record: &Record) -> Option<&'static str> {
     let lines = record.facts["lines"].as_array().filter(|l| !l.is_empty())?;
     let mut all_delivered = true;
     let mut all_dispatched = true;
@@ -571,6 +571,25 @@ pub(super) fn render_detail_facts(state: &DocState, record: &Record) -> Result<H
                 false,
             )?,
         });
+    }
+    if state.kind == "order" {
+        if let Some((id, number)) = &state.related {
+            facts.insert(
+                2,
+                Fact {
+                    title: "Quotation",
+                    id: "quotation",
+                    value: render(&RecordLink {
+                        workspace: state.framed,
+                        kind: crate::MODULE,
+                        record_id: &id.to_string(),
+                        href: &format!("/commerce/quotations/{id}"),
+                        class: "",
+                        body: Html::text(&format!("#{number}")),
+                    })?,
+                },
+            );
+        }
     }
     if state.kind == "order" && record.status == "confirmed" {
         if let Some(summary) = order_delivery_summary(record) {
