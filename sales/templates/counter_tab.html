@@ -34,7 +34,7 @@
 {% endcall %}
 {% endif %}
 <div class="grid grid-cols-1 items-start gap-3 lg:grid-cols-3">
-<div class="contents gap-4 lg:grid">
+<div class="ui-stack contents lg:grid">
 {% call ui::card(id="counter-sale-card", title="Current sale", card_actions=tax_toggle) %}
 {% if basket.is_empty() %}
 <p id="counter-empty-basket" class="text-sm text-ink-muted">{% if can_sell %}Tap a product or scan its code.{% else %}Ask a Sales supervisor to ring up the sale.{% endif %}</p>
