@@ -44,6 +44,45 @@ pub(super) fn document_fields() -> &'static [RecordField] {
     doc_fields::ALL
 }
 
+fn list_filters_hide_rows(state: &DocState) -> bool {
+    !state.list.search.trim().is_empty()
+        || state
+            .list
+            .filters
+            .get("status")
+            .is_some_and(|status| !status.is_empty())
+}
+
+fn empty_list_copy(kind: &str, filtered: bool) -> (&'static str, &'static str) {
+    let (none_yet, add, matched) = match kind {
+        "quotation" => (
+            "No quotations yet",
+            "Add a quotation.",
+            "No quotations match these filters.",
+        ),
+        "delivery" => (
+            "No delivery orders yet",
+            "Add a delivery order.",
+            "No delivery orders match these filters.",
+        ),
+        "return" => (
+            "No sales returns yet",
+            "Add a sales return.",
+            "No sales returns match these filters.",
+        ),
+        _ => (
+            "No sales orders yet",
+            "Add a sales order.",
+            "No sales orders match these filters.",
+        ),
+    };
+    if filtered {
+        (matched, "")
+    } else {
+        (none_yet, add)
+    }
+}
+
 fn external_notice(state: &DocState) -> String {
     let Some(record) = state.record.as_ref() else {
         return String::new();
@@ -260,10 +299,8 @@ pub(super) fn render_view(state: &DocState) -> Result<Html> {
         table.caption = title_for_kind(state.kind);
         table.framed = false;
         if state.rows.is_empty() {
-            table.empty = Some(TableEmpty::State(EmptyState::missing(
-                "No records here",
-                "Create a record or change the filters.",
-            )));
+            let (title, detail) = empty_list_copy(state.kind, list_filters_hide_rows(state));
+            table.empty = Some(TableEmpty::State(EmptyState::missing(title, detail)));
         }
         body = render(&table)?;
     }
