@@ -123,6 +123,32 @@ async fn check_reviewed_prices(
         .await
         .map_err(|_| bilibi_database::Error::Invalid)?;
     let wrong_customer = write(db, plans, manager, post, stale_walk_in).await;
+    for implicit in [true, false] {
+        let mut unpaid = sale.clone();
+        let request = unpaid.as_object_mut().unwrap();
+        request.remove("tenders");
+        request.remove("expected_lines");
+        if implicit {
+            request.remove("customer_kind");
+            request.remove("customer_code");
+        }
+        let steps = [PlannedOperation {
+            key: post.into(),
+            input: unpaid,
+        }];
+        let review = plans
+            .preview(db, &crate::Held(manager), &steps)
+            .await
+            .map_err(|_| bilibi_database::Error::Invalid)?;
+        check(
+            review["results"][0]["error"]["fields"]["customer_code"][0].is_string()
+                && plans
+                    .commit(db, manager, &crate::Held(manager), &steps)
+                    .await
+                    .is_err(),
+            "a walk-in cannot buy on account even when picked explicitly",
+        )?;
+    }
     write(
         db,
         plans,
