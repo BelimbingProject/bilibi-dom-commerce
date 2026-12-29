@@ -172,7 +172,7 @@ impl CounterState {
         };
     }
 
-    pub(super) fn reset_payment_fields(&mut self) {
+    fn reset_payment_fields(&mut self) {
         self.cash_received.clear();
         self.first_method = "cash".into();
         self.split_method.clear();
@@ -261,9 +261,14 @@ impl CounterState {
         self.total = bilibi_locale::round_money(sub + tax, self.places);
     }
 
+    pub(super) fn duplicate_cash(&self) -> bool {
+        self.first_method.trim().eq_ignore_ascii_case("cash")
+            && self.split_method.trim().eq_ignore_ascii_case("cash")
+    }
+
     pub(super) fn change_preview(&self) -> String {
         let raw = self.cash_received.trim();
-        if raw.is_empty() || self.total <= Decimal::ZERO {
+        if raw.is_empty() || self.total <= Decimal::ZERO || self.duplicate_cash() {
             return String::new();
         }
         let Ok(handed) = Decimal::from_str(raw) else {

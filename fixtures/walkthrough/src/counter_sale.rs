@@ -849,6 +849,36 @@ pub(crate) async fn run(
             "tenders": [{"method": "card", "amount": amount}]
         })
     };
+    let mut double_cash = walk_in_sale("6.00");
+    double_cash["tenders"] = json!([
+        {"method": "cash", "amount": "4.00", "tendered_amount": "6.00"},
+        {"method": "cash", "amount": "2.00"}
+    ]);
+    let preview = plans
+        .preview(
+            db,
+            &crate::Held(manager),
+            &[PlannedOperation {
+                key: "commerce.sales.counter_sale.post".into(),
+                input: double_cash.clone(),
+            }],
+        )
+        .await
+        .map_err(|_| bilibi_database::Error::Invalid)?;
+    check(
+        preview["results"][0]["error"]["fields"]["tenders"][0]
+            == "Combine the cash into one payment."
+            && write(
+                db,
+                plans,
+                manager,
+                "commerce.sales.counter_sale.post",
+                double_cash,
+            )
+            .await
+            .is_err(),
+        "cash entered twice cannot turn exact payment into extra change",
+    )?;
     let walk_in_tiered = write(
         db,
         plans,

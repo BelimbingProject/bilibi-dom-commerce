@@ -208,14 +208,15 @@ pub(crate) async fn run(
             "currency_code": "MYR",
             "valid_until": "2999-12-31",
             "reference": "WS-META-Q",
+            "prices_include_tax": true,
             "lines": [{
                 "product_id": prod_id,
                 "description": "Worksheet Widget Alpha",
-                "quantity": "2",
+                "quantity": "1",
                 "unit": "pcs",
-                "unit_price": "25.00",
-                "tax_code": "ZERO",
-                "tax_rate": "0"
+                "unit_price": "1.005",
+                "tax_code": "SST8",
+                "tax_rate": "8"
             }]
         }),
     )
@@ -238,6 +239,18 @@ pub(crate) async fn run(
         })
         .await?
         .html;
+    let facts = &quote_created["record"]["facts"];
+    let formulas = rendered
+        .split_once("quantity * unit_price")
+        .and_then(|(_, rest)| rest.split_once("total * tax_rate / (100 + tax_rate)"))
+        .is_some_and(|(_, rest)| rest.contains("total - tax_total"));
+    check(
+        formulas
+            && facts["total"] == "1.01"
+            && facts["tax_total"] == "0.07"
+            && facts["subtotal"] == "0.94",
+        "inclusive worksheet rounds gross, then tax, then subtracts as on the saved quotation",
+    )?;
     let rendered_meta = extract_first_row_meta(&rendered);
     check(
         rendered_meta.as_ref().is_some_and(|meta| {

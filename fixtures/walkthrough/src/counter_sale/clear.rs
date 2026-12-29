@@ -68,52 +68,70 @@ pub(super) async fn run(
         .await?;
 
     let tap = json!({"type":"counter_tap_product", "key":product.to_string()});
-    let mut html = String::new();
-    for event in [
-        json!({"type":"counter_company", "form[company_id]":COMPANY.to_string()}),
-        json!({"type":"counter_search", "form[product_search]":"Counter tier bun"}),
-        tap.clone(),
-        json!({"type":"counter_toggle_tax"}),
-        json!({"type":"counter_pick_customer", "record":format!("company:{customer}")}),
-        json!({"type":"counter_draft", "form[reference]":"abandoned-order", "form[payment_ref]":"old-card"}),
+    let mut abandoned = String::new();
+    for action in [
+        "counter_clear_basket",
+        "counter_dec_line",
+        "counter_remove_line",
     ] {
-        html = state
+        let mut html = String::new();
+        for event in [
+            json!({"type":"counter_company", "form[company_id]":COMPANY.to_string()}),
+            json!({"type":"counter_search", "form[product_search]":"Counter tier bun"}),
+            tap.clone(),
+            json!({"type":"counter_toggle_tax"}),
+            json!({"type":"counter_pick_customer", "record":format!("company:{customer}")}),
+            json!({"type":"counter_draft", "form[reference]":"abandoned-order", "form[payment_ref]":"old-card"}),
+        ] {
+            html = state
+                .update(LiveRequest {
+                    db,
+                    scope,
+                    credential,
+                    input: LiveInput::Event(&event),
+                })
+                .await?
+                .html;
+        }
+        check(
+            html.contains("7.25 MYR")
+                && html.contains("abandoned-order")
+                && html.contains("old-card"),
+            "the named buyer has a tier price and both references",
+        )?;
+        check(
+            tax_switch(&html, true),
+            "the tax override stays on during this sale",
+        )?;
+        abandoned = payment_version(&html)?.to_owned();
+        let key = html
+            .split_once(r#"id="counter-line-"#)
+            .and_then(|(_, tail)| tail.split_once('"'))
+            .map(|(key, _)| key)
+            .ok_or(Error::Invalid)?;
+        let clear = match action {
+            "counter_dec_line" => json!({"type":action, "key":key}),
+            "counter_remove_line" => json!({"type":action, "line":key}),
+            _ => json!({"type":action}),
+        };
+        let empty = state
             .update(LiveRequest {
                 db,
                 scope,
                 credential,
-                input: LiveInput::Event(&event),
+                input: LiveInput::Event(&clear),
             })
             .await?
             .html;
+        check(
+            empty.contains("counter-empty-basket") && empty.contains("6.00 MYR"),
+            "Emptying the basket immediately returns the shelf to the walk-in price",
+        )?;
+        check(
+            tax_switch(&empty, false),
+            "Emptying the basket restores the company tax setting",
+        )?;
     }
-    check(
-        html.contains("7.25 MYR") && html.contains("abandoned-order") && html.contains("old-card"),
-        "the named buyer has a tier price and both references",
-    )?;
-    check(
-        tax_switch(&html, true),
-        "the tax override stays on during this sale",
-    )?;
-    let abandoned = payment_version(&html)?;
-    let clear = json!({"type":"counter_clear_basket"});
-    let empty = state
-        .update(LiveRequest {
-            db,
-            scope,
-            credential,
-            input: LiveInput::Event(&clear),
-        })
-        .await?
-        .html;
-    check(
-        empty.contains("counter-empty-basket") && empty.contains("6.00 MYR"),
-        "Clear sale immediately returns the shelf to the walk-in price",
-    )?;
-    check(
-        tax_switch(&empty, false),
-        "Clear sale restores the company tax setting",
-    )?;
     state
         .update(LiveRequest {
             db,
@@ -138,7 +156,27 @@ pub(super) async fn run(
         "adding the same product starts with no chosen customer or old references",
     )?;
 
-    for version in [abandoned, payment_version(&next)?] {
+    for (method, change) in [("cash", false), ("card", true), ("", false)] {
+        let draft = json!({
+            "type":"counter_draft",
+            "form[first_method]":"cash", "form[split_method]":method,
+            "form[split_amount]": if method.is_empty() { "" } else { "2.00" },
+            "form[cash_received]": if method.is_empty() { "" } else { "6.00" },
+        });
+        let preview = state
+            .update(LiveRequest {
+                db,
+                scope,
+                credential,
+                input: LiveInput::Event(&draft),
+            })
+            .await?;
+        check(
+            preview.html.contains("counter-change-due") == change,
+            "only a real cash and card split shows change for the second amount",
+        )?;
+    }
+    for version in [abandoned.as_str(), payment_version(&next)?] {
         let event = json!({"type":"counter_pay", "version":version, "key":"card"});
         let result = page_write::during(
             page_write::Event {
@@ -172,10 +210,40 @@ pub(super) async fn run(
             )?;
         }
     }
-    let facts: Value = checking.query_one(
-        "SELECT facts FROM commerce_sales_documents WHERE tenant_id=$1 AND company_id=$2 AND kind='order' ORDER BY id DESC LIMIT 1",
+    let order = checking.query_one(
+        "SELECT facts, id FROM commerce_sales_documents WHERE tenant_id=$1 AND company_id=$2 AND kind='order' ORDER BY id DESC LIMIT 1",
         &[&TENANT, &COMPANY],
-    ).await?.get(0);
+    ).await?;
+    let facts: Value = order.get(0);
+    let id: i64 = order.get(1);
+    for stale in [
+        format!("{COMPANY}:{}", id - 1),
+        format!("2:{id}"),
+        String::new(),
+    ] {
+        let event = json!({"type":"counter_undo", "sale":stale, "form[undo_reason]":"Wrong sale"});
+        let result = page_write::during(
+            page_write::Event {
+                service: "commerce/sales.pages",
+                name: "counter_undo".into(),
+                permit: contracts.permit("commerce/sales.pages", "counter_undo"),
+            },
+            state.update(LiveRequest {
+                db,
+                scope,
+                credential,
+                input: LiveInput::Event(&event),
+            }),
+        )
+        .await?;
+        check(
+            result
+                .html
+                .contains(&format!(r#"name="sale" value="{COMPANY}:{id}""#))
+                && result.html.contains("Open the sale you meant to undo"),
+            "a queued Undo cannot reverse a different sale or a different company's order",
+        )?;
+    }
     check(
         facts["prices_include_tax"] == true
             && facts["customer_id"] == walk_in

@@ -62,16 +62,7 @@ pub(super) fn render_lines_worksheet(
         .and_then(|codes| codes.first())
         .map(|tc| tc.code.as_str())
         .unwrap_or("NONE");
-    let (amount_formula, tax_formula) =
-        if record.facts.get("prices_include_tax") == Some(&Value::Bool(true)) {
-            (
-                "(quantity * unit_price) * 100 / (100 + tax_rate)",
-                "(quantity * unit_price) - subtotal",
-            )
-        } else {
-            ("quantity * unit_price", "subtotal * tax_rate / 100")
-        };
-    let columns = vec![
+    let mut columns = vec![
         WorksheetColumn::text("description", "Description")
             .width("min-w-56")
             .placeholder("Type item or paste rows from Excel…")
@@ -95,11 +86,24 @@ pub(super) fn render_lines_worksheet(
         WorksheetColumn::number("tax_rate", "Tax %")
             .width("w-24 min-w-24")
             .default_value("0"),
-        // Tax is worked out from the rounded amount, as the save does.
-        WorksheetColumn::computed("subtotal", "Amount", amount_formula).width("w-24"),
-        WorksheetColumn::computed("tax_total", "Tax", tax_formula).width("w-24"),
-        WorksheetColumn::computed("total", "Total", "subtotal + tax_total").width("w-28"),
     ];
+    // The worksheet rounds each computed column before the next one reads it.
+    // Match line::amounts, including half-cent ties where tax must round first.
+    if record.facts["prices_include_tax"] == true {
+        columns.extend([
+            WorksheetColumn::computed("total", "Total", "quantity * unit_price"),
+            WorksheetColumn::computed("tax_total", "Tax", "total * tax_rate / (100 + tax_rate)")
+                .width("w-24"),
+            WorksheetColumn::computed("subtotal", "Before tax", "total - tax_total").width("w-24"),
+        ]);
+    } else {
+        columns.extend([
+            WorksheetColumn::computed("subtotal", "Amount", "quantity * unit_price").width("w-24"),
+            WorksheetColumn::computed("tax_total", "Tax", "subtotal * tax_rate / 100")
+                .width("w-24"),
+            WorksheetColumn::computed("total", "Total", "subtotal + tax_total"),
+        ]);
+    }
     let rows = lines
         .iter()
         .map(|l| {
