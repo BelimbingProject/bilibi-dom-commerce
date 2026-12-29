@@ -58,7 +58,7 @@ fn parse_optional_money(item: &Value, key: &str, places: Places) -> Result<Optio
 pub(crate) fn schema() -> Value {
     json!({
         "type": "array",
-        "description": "Omit payment only to sell on account to a named customer.",
+        "description": "Use one entry for all cash received. Omit payment only to sell on account to a named customer.",
         "items": {
             "type": "object",
             "required": ["method"],
@@ -176,10 +176,19 @@ pub(crate) fn resolve(
     let mut tendered_total = Decimal::ZERO;
     let mut paid_total = Decimal::ZERO;
     let mut change_due = Decimal::ZERO;
-    let mut change_lines = 0usize;
+    let mut cash_seen = false;
     let mut methods_seen: Vec<&'static str> = Vec::new();
 
     for (idx, draft) in drafts.into_iter().enumerate() {
+        if draft.method == "cash" {
+            if cash_seen {
+                return Err(bilibi_agent_api::invalid(
+                    "tenders",
+                    "Combine the cash into one payment.",
+                ));
+            }
+            cash_seen = true;
+        }
         let remaining = (order_total - explicit_sum).max(Decimal::ZERO);
         let amount = match draft.amount {
             Some(a) => a,
@@ -203,20 +212,11 @@ pub(crate) fn resolve(
         let change = places
             .check(tendered - amount)
             .map_err(|_| bilibi_database::Error::Internal)?;
-        if change > Decimal::ZERO {
-            if draft.method != "cash" {
-                return Err(bilibi_agent_api::invalid(
-                    "tenders",
-                    "Only cash tenders can exceed the amount due and return change.",
-                ));
-            }
-            change_lines += 1;
-            if change_lines > 1 {
-                return Err(bilibi_agent_api::invalid(
-                    "tenders",
-                    "Include change on at most one cash tender.",
-                ));
-            }
+        if change > Decimal::ZERO && draft.method != "cash" {
+            return Err(bilibi_agent_api::invalid(
+                "tenders",
+                "Only cash tenders can exceed the amount due and return change.",
+            ));
         }
         tendered_total = tendered_total
             .checked_add(tendered)

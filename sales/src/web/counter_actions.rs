@@ -211,7 +211,9 @@ impl DocState {
         let second_amt = self.counter.split_amount.trim();
 
         let refusal = if mode == "split" {
-            if second_method.is_empty() || second_amt.is_empty() {
+            if self.counter.duplicate_cash() {
+                Some("Choose Card or QR for one payment, or use Cash for the whole sale.")
+            } else if second_method.is_empty() || second_amt.is_empty() {
                 Some("Choose a second payment method and enter the second amount, or use Cash, Card, or QR.")
             } else if first_method != "cash" && second_method != "cash" && cash_handed.is_some() {
                 Some("Clear Cash received when neither payment is cash.")

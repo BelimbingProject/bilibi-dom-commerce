@@ -284,6 +284,18 @@ pub(super) fn render_counter_tab(state: &DocState) -> Result<Html> {
         })
         .collect();
 
+    let electronic = [Choice::new("Card", "card"), Choice::new("QR", "qr")];
+    let mut first_methods = Vec::new();
+    let mut second_methods = vec![Choice::new("None", "")];
+    // Keep a stale double selection visible until the cashier corrects it.
+    if c.split_method != "cash" || c.first_method == "cash" {
+        first_methods.push(Choice::new("Cash", "cash"));
+    }
+    first_methods.extend(electronic.clone());
+    second_methods.extend(electronic);
+    if c.first_method != "cash" || c.split_method == "cash" {
+        second_methods.push(Choice::new("Cash", "cash"));
+    }
     let payment_fields = vec![
         Field::in_form("form", "cash_received")
             .label("Cash received")
@@ -293,21 +305,12 @@ pub(super) fn render_counter_tab(state: &DocState) -> Result<Html> {
             .label("First payment")
             .kind(InputKind::Select)
             .value(&c.first_method)
-            .options(vec![
-                Choice::new("Cash", "cash"),
-                Choice::new("Card", "card"),
-                Choice::new("QR", "qr"),
-            ]),
+            .options(first_methods),
         Field::in_form("form", "split_method")
             .label("Second payment")
             .kind(InputKind::Select)
             .value(&c.split_method)
-            .options(vec![
-                Choice::new("None", ""),
-                Choice::new("Card", "card"),
-                Choice::new("QR", "qr"),
-                Choice::new("Cash", "cash"),
-            ]),
+            .options(second_methods),
         Field::in_form("form", "split_amount")
             .label("Second amount")
             .value(&c.split_amount),

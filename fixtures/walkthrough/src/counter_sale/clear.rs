@@ -156,6 +156,26 @@ pub(super) async fn run(
         "adding the same product starts with no chosen customer or old references",
     )?;
 
+    for (method, change) in [("cash", false), ("card", true), ("", false)] {
+        let draft = json!({
+            "type":"counter_draft",
+            "form[first_method]":"cash", "form[split_method]":method,
+            "form[split_amount]": if method.is_empty() { "" } else { "2.00" },
+            "form[cash_received]": if method.is_empty() { "" } else { "6.00" },
+        });
+        let preview = state
+            .update(LiveRequest {
+                db,
+                scope,
+                credential,
+                input: LiveInput::Event(&draft),
+            })
+            .await?;
+        check(
+            preview.html.contains("counter-change-due") == change,
+            "only a real cash and card split shows change for the second amount",
+        )?;
+    }
     for version in [abandoned.as_str(), payment_version(&next)?] {
         let event = json!({"type":"counter_pay", "version":version, "key":"card"});
         let result = page_write::during(
