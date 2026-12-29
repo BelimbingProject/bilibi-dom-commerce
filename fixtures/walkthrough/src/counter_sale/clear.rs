@@ -127,12 +127,16 @@ pub(super) async fn run(
             db,
             scope,
             credential,
-            input: LiveInput::Event(&tap),
+            input: LiveInput::Event(
+                &json!({"type":"counter_scan","form[product_search]":"COUNTER-TIER"}),
+            ),
         })
         .await?
         .html;
     check(
-        !next.contains("counter-customer-chosen")
+        next.contains("counter-pay-card")
+            && !next.contains(r#"value="COUNTER-TIER""#)
+            && !next.contains("counter-customer-chosen")
             && !next.contains("abandoned-order")
             && !next.contains("old-card"),
         "adding the same product starts with no chosen customer or old references",
@@ -167,8 +171,11 @@ pub(super) async fn run(
                 "payment restores the company tax setting",
             )?;
             check(
-                result.html.contains("counter-last-receipt"),
-                "the new basket produces a receipt",
+                result
+                    .html
+                    .contains(r#"id="counter-last-receipt" target="_blank""#)
+                    && result.html.contains("counter-today-MYR"),
+                "the receipt opens separately and the cashier can check today's takings",
             )?;
         }
     }

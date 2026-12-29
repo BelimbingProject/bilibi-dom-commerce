@@ -18,12 +18,12 @@
 {% endif %}
 </div>
 <div class="flex flex-wrap items-center gap-2">
-{% call ui::button(id="counter-last-receipt", href=last.receipt_url, variant=bilibi_ui::ButtonVariant::Primary, class="ui-touch-target") %}Receipt{% endcall %}
-{{ undo_action }}
+{% call ui::button(id="counter-last-receipt", href=last.receipt_url, new_tab=true, variant=bilibi_ui::ButtonVariant::Primary, class="ui-touch-target") %}Print receipt{% endcall %}
 {% if last.undone && !last.return_url.is_empty() %}
-{% call ui::button(id="counter-last-return", href=last.return_url, class="ui-touch-target") %}Return #{{ last.return_number }}{% endcall %}
+{% call ui::button(id="counter-last-return", href=last.return_url, new_tab=true, class="ui-touch-target") %}Return #{{ last.return_number }}{% endcall %}
 {% endif %}
-{% call ui::button(id="counter-last-open", href=last.order_url, class="ui-touch-target") %}Order #{{ last.order_number }}{% endcall %}
+{% call ui::button(id="counter-last-open", href=last.order_url, new_tab=true, class="ui-touch-target") %}Order #{{ last.order_number }}{% endcall %}
+{{ undo_action }}
 </div>
 </div>
 {% endcall %}
@@ -34,34 +34,10 @@
 {% endcall %}
 {% endif %}
 <div class="grid grid-cols-1 items-start gap-3 lg:grid-cols-3">
-<div class="lg:col-span-2">
-{% call ui::card(id="counter-products-card", title="Products") %}
 <div class="ui-stack">
-{% call forms::form(id="counter-search-form", event="counter_search", change=true) %}
-{% call forms::input(field=search_field) %}{% endcall %}
-{% endcall %}
-{% if products.is_empty() %}
-{{ empty_products }}
-{% else %}
-<div id="counter-product-grid" class="grid grid-cols-1 gap-2 sm:grid-cols-2">
-{% for item in products %}
-<button type="button" id="counter-product-{{ item.id }}" data-event="counter_tap_product" data-value-key="{{ item.id }}"{% if !can_sell %} disabled{% endif %} class="ui-button flex min-h-11 w-full items-center justify-between gap-2 rounded-md border border-control-line bg-surface px-3 py-2 text-left transition hover:bg-surface-sunken focus-visible:outline-none disabled:cursor-not-allowed disabled:opacity-50">
-<span class="min-w-0 flex-1">
-<span class="block truncate text-sm font-medium text-ink">{{ item.name }}</span>
-<span class="block truncate text-xs text-ink-muted">{{ item.meta }}</span>
-</span>
-<span class="shrink-0 text-sm font-semibold text-ink tabular-nums">{{ item.price_label }}</span>
-</button>
-{% endfor %}
-</div>
-{% endif %}
-</div>
-{% endcall %}
-</div>
-<div>
 {% call ui::card(id="counter-sale-card", title="Current sale", card_actions=tax_toggle) %}
 {% if basket.is_empty() %}
-<p id="counter-empty-basket" class="text-sm text-ink-muted">Tap a product to start a sale.</p>
+<p id="counter-empty-basket" class="text-sm text-ink-muted">{% if can_sell %}Tap a product or scan its code.{% else %}Ask a Sales supervisor to ring up the sale.{% endif %}</p>
 {% else %}
 <div class="flex flex-col gap-3">
 <div id="counter-basket-lines" class="divide-y divide-line">
@@ -146,6 +122,34 @@
 {% endcall %}
 </div>
 {% endif %}
+{% endcall %}
+{{ today }}
+</div>
+<div class="lg:order-first lg:col-span-2">
+{% call ui::card(id="counter-products-card", title="Products") %}
+<div class="ui-stack">
+{% call forms::form(id="counter-search-form", event="counter_search", change=true, submit_event="counter_scan", keep_draft=true) %}
+{% call forms::input(field=search_field) %}{% endcall %}
+{% endcall %}
+{% if products.is_empty() %}
+{{ empty_products }}
+{% else %}
+{% if let Some(count) = more_products %}
+<p class="text-xs text-ink-muted">Showing {{ products.len() }} of {{ count }} products</p>
+{% endif %}
+<div id="counter-product-grid" class="grid max-h-96 grid-cols-1 gap-2 overflow-y-auto sm:grid-cols-2 lg:max-h-none">
+{% for item in products %}
+<button type="button" id="counter-product-{{ item.id }}" data-event="counter_tap_product" data-value-key="{{ item.id }}"{% if !can_sell %} disabled{% endif %} class="ui-button flex min-h-11 w-full items-center justify-between gap-2 rounded-md border border-control-line bg-surface px-3 py-2 text-left transition hover:bg-surface-sunken focus-visible:outline-none disabled:cursor-not-allowed disabled:opacity-50">
+<span class="min-w-0 flex-1">
+<span class="block truncate text-sm font-medium text-ink">{{ item.name }}</span>
+<span class="block truncate text-xs text-ink-muted">{{ item.meta }}</span>
+</span>
+<span class="shrink-0 text-sm font-semibold text-ink tabular-nums">{{ item.price_label }}</span>
+</button>
+{% endfor %}
+</div>
+{% endif %}
+</div>
 {% endcall %}
 </div>
 </div>

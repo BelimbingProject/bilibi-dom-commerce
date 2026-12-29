@@ -57,6 +57,28 @@ async fn trigger_ui_undo(
             input: LiveInput::Params(&query),
         })
         .await?;
+    if reason.is_empty() {
+        let ask = json!({"type":"ask_counter_undo", "key":id.to_string()});
+        for (event, visible) in [
+            (&ask, true),
+            (&json!({"type":"cancel_counter_undo"}), false),
+            (&ask, true),
+        ] {
+            let view = state
+                .update(LiveRequest {
+                    db,
+                    scope,
+                    credential,
+                    input: LiveInput::Event(event),
+                })
+                .await?;
+            check(
+                view.html.contains("counter-undo-confirmation") == visible
+                    && view.html.contains("counter-order-undo"),
+                "A supervisor can cancel Undo and still see the original sale",
+            )?;
+        }
+    }
     let event = json!({ "type": "undo_counter_sale", "form[undo_reason]": reason });
     let permit = contracts.permit("commerce/sales.pages", "undo_counter_sale");
     let after = page_write::during(

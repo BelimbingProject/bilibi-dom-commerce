@@ -370,7 +370,7 @@ pub(super) fn render_view(state: &DocState) -> Result<Html> {
             cancel_event: "close",
         })?
     } else {
-        Html::EMPTY
+        super::counter_view::undo_confirmation(state)?
     };
     // The counter sale action is only offered where it can run: the person may
     // manage and confirm orders for the selected company, and the form is not
@@ -496,7 +496,6 @@ pub(super) fn render_view(state: &DocState) -> Result<Html> {
             header_actions.push(&super::documents_facts::render_pdf_header_action(
                 state, record,
             )?);
-            header_actions.push(&state.undo_action);
             header_actions.push(&super::documents_facts::render_invoice_header_action(
                 state, record,
             )?);
@@ -516,6 +515,7 @@ pub(super) fn render_view(state: &DocState) -> Result<Html> {
                 body: Html::text("Preview"),
                 ..Button::default()
             })?);
+            header_actions.push(&state.undo_action);
         }
         header_actions.push(&render(&BackLink {
             id: "commerce-back",
