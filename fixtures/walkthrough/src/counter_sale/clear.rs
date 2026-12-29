@@ -193,6 +193,30 @@ pub(super) async fn run(
                 .is_some_and(|r| r.starts_with("Counter sale ")),
         "the next order posts at the walk-in price and account with a fresh reference",
     )?;
+
+    let orders = pages
+        .0
+        .render(PageRequest {
+            db,
+            operation: "orders",
+            scope: Some(scope),
+            path: &HashMap::new(),
+            query: &HashMap::from([
+                ("company".into(), COMPANY.to_string()),
+                ("status".into(), "delivered".into()),
+            ]),
+            body: &[],
+            framed: false,
+        })
+        .await?
+        .html;
+    check(
+        orders.contains("All delivered")
+            && orders.contains(r#"data-phone-label="Delivery""#)
+            && orders.contains(r#"data-phone-label="Order date""#)
+            && orders.contains(r#"data-phone-label="Number""#),
+        "the delivered list shows delivery progress, date and order number on phones",
+    )?;
     typed_orders(
         db,
         scope,

@@ -265,6 +265,7 @@ async fn note_failure(
 /// Human-readable message for a stored Finance refusal code. The raw code is never rendered.
 fn failure_message(reason: &str) -> &'static str {
     match reason {
+        "partial_delivery" => "Check the existing delivery invoice in Receivables before billing the balance.",
         "actor_refused" => {
             "The Finance invoice worker is not allowed to create invoices for this company. Ask your administrator to check its permissions, then try again."
         }

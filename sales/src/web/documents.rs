@@ -45,6 +45,7 @@ static SPEC: LazyLock<Arc<ListSpec>> = LazyLock::new(|| {
                         "delivered",
                         "received",
                         "confirmed",
+                        "to_deliver",
                         "finished",
                         "cancelled",
                     ],
@@ -125,10 +126,12 @@ pub(super) struct DocState {
     pub(super) locales: Arc<bilibi_locale::Locales>,
     pub(super) display: DisplayContext,
     /// Today where the person works, for a new document's pricing date.
-    today: String,
+    pub(super) today: String,
+    pub(super) related: Option<(i64, String)>,
     pub(super) column_params: HashMap<String, String>,
     pub(super) columns_open: bool,
     pub(super) rows: Vec<Record>,
+    pub(super) order_dates: HashMap<i64, String>,
     pub(super) record: Option<Record>,
     pub(super) fully_delivered: bool,
     pub(super) source: Option<Record>,
@@ -193,6 +196,16 @@ impl DocState {
                 ("order", "Sales order"),
                 ("total", "Total"),
                 ("status", "Status"),
+            ]
+        } else if k == "order" {
+            vec![
+                ("customer", "Customer"),
+                ("company", "Company"),
+                ("code", "Number"),
+                ("order_date", "Order date"),
+                ("total", "Total"),
+                ("status", "Status"),
+                ("delivery", "Delivery"),
             ]
         } else {
             vec![
@@ -265,9 +278,11 @@ impl DocState {
             locales: p.locales.clone(),
             display: DisplayContext::anonymous(),
             today: String::new(),
+            related: None,
             column_params: q.clone(),
             columns_open: false,
             rows: vec![],
+            order_dates: HashMap::new(),
             record: None,
             fully_delivered: false,
             source: None,
@@ -509,6 +524,22 @@ impl DocState {
             let company = company.ok_or(Error::NotFound)?;
             let record = self.sales.get(db, s, company, self.kind, id).await?;
             let c = db.get().await?;
+            if self.kind == "quotation" {
+                self.today = crate::prepare::today(&**c, s, company).await?;
+            }
+            self.related = match self.kind {
+                "quotation" if record.status == "accepted" => c.query_opt(
+                    "SELECT id, number::text FROM commerce_sales_documents WHERE tenant_id=$1 AND company_id=$2 AND kind='order' AND quotation_id=$3",
+                    &[&s.tenant(), &company, &id],
+                ).await?,
+                "order" => c.query_opt(
+                    "SELECT q.id, q.number::text FROM commerce_sales_documents o JOIN commerce_sales_documents q
+                       ON q.tenant_id=o.tenant_id AND q.company_id=o.company_id AND q.id=o.quotation_id AND q.kind='quotation'
+                     WHERE o.tenant_id=$1 AND o.company_id=$2 AND o.kind='order' AND o.id=$3",
+                    &[&s.tenant(), &company, &id],
+                ).await?,
+                _ => None,
+            }.map(|row| Ok::<_,Error>((row.try_get(0)?, row.try_get(1)?))).transpose()?;
             self.places = self
                 .currencies
                 .get(&**c, s, text(&record.facts, "currency_code"))
@@ -649,6 +680,23 @@ impl DocState {
                         self.list.offset().min(i64::MAX as u64) as i64,
                     )
                     .await?;
+            }
+            if self.kind == "order" {
+                let c = db.get().await?;
+                crate::delivery::list_progress(&**c, s, &mut self.rows).await?;
+                // A converted order keeps the quotation's price date, even months later.
+                let ids: Vec<_> = self
+                    .rows
+                    .iter()
+                    .filter(|r| !crate::external::is_marked(r))
+                    .map(|r| r.id)
+                    .collect();
+                self.order_dates = c.query(
+                    "SELECT document_id, ((min(recorded_at) AT TIME ZONE 'UTC') AT TIME ZONE $4)::date::text
+                     FROM commerce_sales_history WHERE tenant_id=$1 AND company_id=ANY($2)
+                       AND document_id=ANY($3) AND from_status IS NULL GROUP BY document_id",
+                    &[&s.tenant(), &listed, &ids, &self.display.timezone],
+                ).await?.iter().map(|row| Ok((row.try_get(0)?, row.try_get(1)?))).collect::<Result<_>>()?;
             }
             self.customer_names.clear();
             let codes: Vec<String> = self
@@ -830,6 +878,7 @@ impl LiveState<Scope, Error> for DocState {
 
     fn update<'a>(&'a mut self, r: LiveRequest<'a, Scope>) -> LiveFuture<'a, Error> {
         Box::pin(async move {
+            let mut events = Vec::new();
             match &r.input {
                 LiveInput::Params(q) => {
                     self.company_touched = q.contains_key("company");
@@ -837,6 +886,13 @@ impl LiveState<Scope, Error> for DocState {
                     self.list = list(q)?;
                     self.column_params = (*q).clone();
                     self.columns_open = false;
+                }
+                LiveInput::Event(v) if text(v, "type") == "save_grid_lines" => {
+                    let saved = self.save_grid_lines(r.db, r.scope, r.credential, v).await?;
+                    events.push((
+                        "worksheet-save",
+                        json!({"id": "document-lines", "saved": saved}),
+                    ));
                 }
                 LiveInput::Event(v) => self.event(r.db, r.scope, r.credential, v).await?,
                 _ => {}
@@ -861,6 +917,7 @@ impl LiveState<Scope, Error> for DocState {
                 },
                 redirect,
                 flash,
+                events,
                 rows: self.rows.len(),
                 ..LiveBody::default()
             })

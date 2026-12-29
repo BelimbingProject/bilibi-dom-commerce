@@ -40,35 +40,79 @@ pub(crate) async fn quantities(
     co: i64,
     order: i64,
 ) -> Result<BTreeMap<i64, LineDeliveryQty>> {
-    let rows = c.query("SELECT (line->>'order_line_number')::bigint, sum((line->>'quantity')::numeric)::text, COALESCE(sum((line->>'quantity')::numeric) FILTER (WHERE status='shipped'),0)::text, COALESCE(sum((line->>'quantity')::numeric) FILTER (WHERE status IN ('delivered','finished')),0)::text FROM commerce_sales_documents CROSS JOIN LATERAL jsonb_array_elements(facts->'lines') line WHERE tenant_id=$1 AND company_id=$2 AND kind='delivery' AND (facts->>'order_id')::bigint=$3 AND status<>'cancelled' GROUP BY 1", &[&s.tenant(), &co, &order]).await?;
-    rows.iter()
-        .map(|r| {
-            let reserved = Decimal::from_str(
-                &r.try_get::<_, String>(1)
-                    .map_err(bilibi_database::Error::from)?,
-            )
-            .map_err(|_| bilibi_database::Error::Internal)?;
-            let shipped = Decimal::from_str(
-                &r.try_get::<_, String>(2)
-                    .map_err(bilibi_database::Error::from)?,
-            )
-            .map_err(|_| bilibi_database::Error::Internal)?;
-            let delivered = Decimal::from_str(
-                &r.try_get::<_, String>(3)
-                    .map_err(bilibi_database::Error::from)?,
-            )
-            .map_err(|_| bilibi_database::Error::Internal)?;
-            Ok((
-                r.try_get(0).map_err(bilibi_database::Error::from)?,
-                LineDeliveryQty {
-                    reserved,
-                    shipped,
-                    delivered,
-                },
-            ))
-        })
-        .collect()
+    let mut by_order = quantities_for(c, s, co, &[order]).await?;
+    Ok(by_order.remove(&order).unwrap_or_default())
 }
+
+async fn quantities_for(
+    c: &dyn OperationClient,
+    s: &Scope,
+    co: i64,
+    orders: &[i64],
+) -> Result<BTreeMap<i64, BTreeMap<i64, LineDeliveryQty>>> {
+    let rows = c.query(
+        "SELECT (line->>'order_line_number')::bigint, sum((line->>'quantity')::numeric)::text,
+                COALESCE(sum((line->>'quantity')::numeric) FILTER (WHERE status='shipped'),0)::text,
+                COALESCE(sum((line->>'quantity')::numeric) FILTER (WHERE status IN ('delivered','finished')),0)::text,
+                (facts->>'order_id')::bigint
+         FROM commerce_sales_documents CROSS JOIN LATERAL jsonb_array_elements(facts->'lines') line
+         WHERE tenant_id=$1 AND company_id=$2 AND kind='delivery'
+           AND (facts->>'order_id')::bigint=ANY($3) AND status<>'cancelled' GROUP BY 5,1",
+        &[&s.tenant(), &co, &orders]).await?;
+    let mut by_order = BTreeMap::new();
+    for r in rows {
+        let reserved = Decimal::from_str(
+            &r.try_get::<_, String>(1)
+                .map_err(bilibi_database::Error::from)?,
+        )
+        .map_err(|_| bilibi_database::Error::Internal)?;
+        let shipped = Decimal::from_str(
+            &r.try_get::<_, String>(2)
+                .map_err(bilibi_database::Error::from)?,
+        )
+        .map_err(|_| bilibi_database::Error::Internal)?;
+        let delivered = Decimal::from_str(
+            &r.try_get::<_, String>(3)
+                .map_err(bilibi_database::Error::from)?,
+        )
+        .map_err(|_| bilibi_database::Error::Internal)?;
+        let order: i64 = r.try_get(4).map_err(bilibi_database::Error::from)?;
+        by_order.entry(order).or_insert_with(BTreeMap::new).insert(
+            r.try_get(0).map_err(bilibi_database::Error::from)?,
+            LineDeliveryQty {
+                reserved,
+                shipped,
+                delivered,
+            },
+        );
+    }
+    Ok(by_order)
+}
+
+pub(crate) async fn list_progress(
+    c: &dyn OperationClient,
+    s: &Scope,
+    orders: &mut [Record],
+) -> bilibi_database::Result<()> {
+    let mut companies = BTreeMap::new();
+    for order in orders.iter_mut().filter(|r| r.status == "confirmed") {
+        companies
+            .entry(order.company_id)
+            .or_insert_with(Vec::new)
+            .push(order);
+    }
+    for (company, rows) in companies {
+        let ids: Vec<_> = rows.iter().map(|r| r.id).collect();
+        let mut used = quantities_for(c, s, company, &ids)
+            .await
+            .map_err(|_| bilibi_database::Error::Internal)?;
+        for order in rows {
+            apply_progress(order, &used.remove(&order.id).unwrap_or_default())?;
+        }
+    }
+    Ok(())
+}
+
 pub(crate) async fn progress(
     c: &dyn OperationClient,
     s: &Scope,
@@ -78,6 +122,13 @@ pub(crate) async fn progress(
     let used = quantities(c, s, co, order.id)
         .await
         .map_err(|_| bilibi_database::Error::Internal)?;
+    apply_progress(order, &used)
+}
+
+fn apply_progress(
+    order: &mut Record,
+    used: &BTreeMap<i64, LineDeliveryQty>,
+) -> bilibi_database::Result<()> {
     if let Some(lines) = order.facts["lines"].as_array_mut() {
         for line in lines {
             let number = line["line_number"]

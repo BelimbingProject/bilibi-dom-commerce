@@ -878,6 +878,25 @@ pub async fn run_scenarios(url: &str, counter_only: bool) -> Result<()> {
         }),
     )
     .await?;
+    // The second draft already reserves the rest, but the seller still owes it.
+    for (filter, expected) in [("to_deliver", true), ("delivered", false)] {
+        let orders = sales
+            .list(
+                db,
+                &manager,
+                &[COMPANY],
+                "order",
+                "PO-PACK-01",
+                filter,
+                1,
+                0,
+            )
+            .await?;
+        check(
+            orders.iter().any(|order| order.id == order_id) == expected,
+            "part delivery stays open until the remaining draft is delivered",
+        )?;
+    }
     let delivered_rows = checking
         .query(
             "SELECT payload FROM base_events WHERE tenant_id=$1 AND name='commerce/sales.delivery_delivered' AND subject=$2 ORDER BY id ASC",

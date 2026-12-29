@@ -37,7 +37,7 @@ async fn send_grid_lines(
         .await?
         .ok_or(Error::Internal)?;
     // Initial load so `DocState.record` is populated just like a mounted live socket.
-    let _ = state
+    let initial = state
         .update(LiveRequest {
             db,
             scope,
@@ -45,7 +45,14 @@ async fn send_grid_lines(
             input: LiveInput::Params(&query),
         })
         .await?;
+    let revision = initial
+        .html
+        .split_once("data-grid-revision=\"")
+        .and_then(|(_, tail)| tail.split_once('"'))
+        .map(|(value, _)| value)
+        .ok_or(Error::Invalid)?;
     let event = json!({
+        "revision": revision,
         "type": "save_grid_lines",
         "rows": rows_json,
     });
@@ -64,6 +71,14 @@ async fn send_grid_lines(
         }),
     )
     .await?;
+    check(
+        body.events
+            == vec![(
+                "worksheet-save",
+                json!({"id":"document-lines", "saved": !has_flash_error(&body.html)}),
+            )],
+        "worksheet reports this save's outcome on its own reply",
+    )?;
     if !then_close {
         return Ok(body.html);
     }
@@ -76,6 +91,10 @@ async fn send_grid_lines(
             input: LiveInput::Event(&close),
         })
         .await?;
+    check(
+        closed.events.is_empty(),
+        "closing a dialog never repeats a save result",
+    )?;
     Ok(closed.html)
 }
 
