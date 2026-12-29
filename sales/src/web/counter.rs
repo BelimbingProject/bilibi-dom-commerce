@@ -182,6 +182,8 @@ impl CounterState {
     }
 
     pub(super) fn reset_sale(&mut self) {
+        // Reload the company's current default before showing the next sale.
+        self.tax_loaded_company = None;
         self.basket.clear();
         self.reset_payment_fields();
         self.customer = None;
@@ -338,7 +340,7 @@ impl DocState {
                 self.counter.prices_include_tax =
                     counter_settings::prices_include_tax(&**client, scope, co)
                         .await
-                        .unwrap_or(false);
+                        .map_err(|_| Error::Internal)?;
                 self.counter.tax_loaded_company = Some(co);
             }
             self.counter.company_default_tax =

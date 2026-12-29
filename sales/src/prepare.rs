@@ -647,6 +647,23 @@ pub(crate) async fn prepare(
         let cc = required(v, "customer_code", 255)?;
         catalog::verify_customer(c, scope, co, records, parties, &ck, &cc).await?
     };
+    if action == "counter.create"
+        && v["tenders"].is_null()
+        && (text(v, "customer_code").is_empty()
+            || !crate::counter_settings::can_sell_on_account(
+                c,
+                scope,
+                co,
+                &customer.kind,
+                &customer.code,
+            )
+            .await?)
+    {
+        return Err(bilibi_agent_api::invalid(
+            "customer_code",
+            "For a walk-in sale, choose cash, card or QR.",
+        ));
+    }
     let (customer_kind, customer_id, customer_code, customer_name) =
         (customer.kind, customer.id, customer.code, customer.name);
 

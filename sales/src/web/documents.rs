@@ -133,6 +133,7 @@ pub(super) struct DocState {
     pub(super) fully_delivered: bool,
     pub(super) source: Option<Record>,
     pub(super) can_post_counter_sale: bool,
+    pub(super) can_sell_on_account: bool,
     pub(super) can_return: bool,
     pub(super) undo_action: Html,
     pub(super) loaded_source_key: Option<(i64, i64)>,
@@ -271,6 +272,7 @@ impl DocState {
             fully_delivered: false,
             source: None,
             can_post_counter_sale: false,
+            can_sell_on_account: false,
             can_return: false,
             undo_action: Html::EMPTY,
             loaded_source_key: None,
@@ -726,12 +728,23 @@ impl DocState {
         self.undo_action = super::counter_view::undo_action(self, db, s).await?;
         // After receive_drop: a dropped customer opens the form during this load.
         self.can_post_counter_sale = false;
+        self.can_sell_on_account = false;
         if self.editing && self.kind == "order" {
             self.load_order_tax(db, s).await?;
             if let Some(company) = self.writing_company(s) {
                 let c = db.get().await?;
                 self.load_rights(&**c, s, Some(company)).await?;
                 self.can_post_counter_sale = self.can_sell_at_counter();
+                self.can_sell_on_account = self.can_post_counter_sale
+                    && crate::counter_settings::can_sell_on_account(
+                        &**c,
+                        s,
+                        company,
+                        self.form.get("customer_kind").map_or("", String::as_str),
+                        self.form.get("customer_code").map_or("", String::as_str),
+                    )
+                    .await
+                    .map_err(|_| Error::Internal)?;
             }
         }
         self.margins = self.draft_margins(db, s).await?;

@@ -377,7 +377,7 @@ pub(crate) async fn run(
         .await?
         .html;
     check(
-        form.contains("New sales order") && form.contains(r#"value="post_counter_sale""#),
+        form.contains("New sales order") && form.contains(r#"value="counter_on_account""#),
         "an order started from a dropped customer can be posted as a counter sale",
     )?;
 

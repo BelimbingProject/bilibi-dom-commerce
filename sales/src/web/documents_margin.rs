@@ -15,6 +15,7 @@ use rust_decimal::Decimal;
 
 #[derive(Default)]
 pub(super) struct Margins {
+    pub counter_total: Option<String>,
     pub inline: Vec<Html>,
     pub summary: Vec<Html>,
 }
@@ -63,6 +64,29 @@ impl Margin {
             detail: String::new(),
         }
     }
+}
+
+// Cashiers need the selling total even when they cannot see costs.
+fn counter_total(draft: &Draft<'_>, rows: &[serde_json::Value]) -> Option<String> {
+    let currency = draft.currency;
+    let total = rows.iter().try_fold(Decimal::ZERO, |sum, row| {
+        let qty = prepare::decimal(row, "quantity", true).ok()?;
+        let price = crate::line::unit_price(row, currency.minor_units).ok()?;
+        let code = prepare::optional_text(row, "tax_code", 50).ok()?;
+        let mut rate = crate::tax::parse_optional_rate(row).ok()?;
+        if draft.codes.is_none() && code.is_none() && rate.is_none() {
+            rate = Some(Decimal::ZERO);
+        }
+        let (_, rate) = crate::tax::resolve_line(code, rate, draft.codes, false).ok()?;
+        let (net, tax) =
+            crate::line::amounts(currency.places(), qty, price, rate, draft.inclusive).ok()?;
+        sum.checked_add(net)?.checked_add(tax)
+    })?;
+    Some(format!(
+        "{} {}",
+        money(total, currency.minor_units),
+        currency.code
+    ))
 }
 
 impl DocState {
@@ -116,10 +140,13 @@ impl DocState {
             "" => prepare::today(sql, scope, company).await?,
             date => date.to_owned(),
         };
-        let currency = self
-            .currencies
-            .get(sql, scope, text(facts, "currency_code"))
-            .await?;
+        let code = text(facts, "currency_code");
+        let currency = if self.can_post_counter_sale && code.is_empty() {
+            let org = bilibi_party_ids::OrganisationId::new(company).ok();
+            self.currencies.base(sql, scope, org).await?
+        } else {
+            self.currencies.get(sql, scope, code).await?
+        };
         let (Some(currency), Ok(on)) = (currency, date.parse()) else {
             if bilibi_company::authorize_work_target(sql, scope, company, crate::MARGIN_VIEW)
                 .await
@@ -139,6 +166,9 @@ impl DocState {
             inclusive: facts["prices_include_tax"].as_bool().unwrap_or(false),
             codes: self.tax_codes.as_deref(),
         };
+        if self.can_post_counter_sale && inline {
+            view.counter_total = counter_total(&draft, rows);
+        }
         let Some(estimates) = self
             .sales
             .draft_costs(sql, scope, &self.currencies, &draft, rows)
