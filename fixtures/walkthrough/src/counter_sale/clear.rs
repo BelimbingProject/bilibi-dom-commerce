@@ -288,7 +288,7 @@ pub(super) async fn run(
         product,
     )
     .await?;
-    let cash_order_id = typed_orders(
+    let (cash_order_id, on_account_order_id) = typed_orders(
         db,
         scope,
         credential,
@@ -298,53 +298,62 @@ pub(super) async fn run(
         customer,
     )
     .await?;
-    let path = HashMap::from([("id".into(), cash_order_id.to_string())]);
-    let empty_query = HashMap::new();
-    let mut order_state = pages
-        .0
-        .mount(PageRequest {
-            db,
-            operation: "order",
-            scope: Some(scope),
-            path: &path,
-            query: &empty_query,
-            body: &[],
-            framed: false,
-        })
-        .await?
-        .ok_or(Error::Internal)?;
-    order_state
-        .update(LiveRequest {
-            db,
-            scope,
-            credential,
-            input: LiveInput::Params(&empty_query),
-        })
+    for (order_id, expected, label) in [
+        (
+            cash_order_id,
+            "Return recorded. Give back 10.60 MYR in cash.",
+            "undoing a cash sale from the order page tells the cashier how much cash to give back",
+        ),
+        (
+            on_account_order_id,
+            "Return recorded. Check how the customer paid before refunding.",
+            "undoing an on-account sale from the order page asks the cashier to check how the customer paid",
+        ),
+    ] {
+        let path = HashMap::from([("id".into(), order_id.to_string())]);
+        let empty_query = HashMap::new();
+        let mut order_state = pages
+            .0
+            .mount(PageRequest {
+                db,
+                operation: "order",
+                scope: Some(scope),
+                path: &path,
+                query: &empty_query,
+                body: &[],
+                framed: false,
+            })
+            .await?
+            .ok_or(Error::Internal)?;
+        order_state
+            .update(LiveRequest {
+                db,
+                scope,
+                credential,
+                input: LiveInput::Params(&empty_query),
+            })
+            .await?;
+        let order_undo = json!({
+            "type": "undo_counter_sale",
+            "sale": format!("{COMPANY}:{order_id}"),
+        });
+        let undone_order = page_write::during(
+            page_write::Event {
+                service: "commerce/sales.pages",
+                name: "undo_counter_sale".into(),
+                permit: contracts.permit("commerce/sales.pages", "undo_counter_sale"),
+            },
+            order_state.update(LiveRequest {
+                db,
+                scope,
+                credential,
+                input: LiveInput::Event(&order_undo),
+            }),
+        )
         .await?;
-    let order_undo = json!({
-        "type": "undo_counter_sale",
-        "sale": format!("{COMPANY}:{cash_order_id}"),
-    });
-    let undone_order = page_write::during(
-        page_write::Event {
-            service: "commerce/sales.pages",
-            name: "undo_counter_sale".into(),
-            permit: contracts.permit("commerce/sales.pages", "undo_counter_sale"),
-        },
-        order_state.update(LiveRequest {
-            db,
-            scope,
-            credential,
-            input: LiveInput::Event(&order_undo),
-        }),
-    )
-    .await?;
-    check(
-        undone_order
-            .html
-            .contains("Return recorded. Give back 10.60 MYR in cash."),
-        "undoing a cash sale from the order page tells the cashier how much cash to give back",
-    )
+        check(undone_order.html.contains(expected), label)?;
+    }
+    Ok(())
 }
 
 async fn check_cash_undo_wording(
@@ -375,6 +384,29 @@ async fn check_cash_undo_wording(
             }),
             "Return recorded. Give back 4.00 MYR in cash and refund 2.00 MYR at the card terminal.",
             "undoing a split cash and card sale names both the cash to give back and the card refund",
+        ),
+        (
+            "split",
+            json!({
+                "type":"counter_draft",
+                "form[first_method]":"cash",
+                "form[split_method]":"qr",
+                "form[split_amount]":"2.00",
+            }),
+            "Return recorded. Give back 4.00 MYR in cash and refund 2.00 MYR through the QR provider.",
+            "undoing a split cash and QR sale names both the cash to give back and the QR refund",
+        ),
+        (
+            "card",
+            json!({"type":"counter_draft"}),
+            "Return recorded. Refund 6.00 MYR at the card terminal.",
+            "undoing a card sale names the card refund amount",
+        ),
+        (
+            "qr",
+            json!({"type":"counter_draft"}),
+            "Return recorded. Refund 6.00 MYR through the QR provider.",
+            "undoing a QR sale names the QR refund amount",
         ),
     ];
     for (pay_key, draft, expected, label) in cases {
@@ -452,8 +484,9 @@ async fn typed_orders(
     contracts: &PageContracts,
     checking: &Checking,
     customer: i64,
-) -> Result<i64> {
+) -> Result<(i64, i64)> {
     let mut cash_order_id = None;
+    let mut on_account_order_id = None;
     state
         .update(LiveRequest {
             db,
@@ -520,6 +553,8 @@ async fn typed_orders(
             .ok_or(Error::Invalid)?;
         if method == "cash" {
             cash_order_id = id.parse::<i64>().ok();
+        } else if on_account {
+            on_account_order_id = id.parse::<i64>().ok();
         }
         let sale: Value = checking.query_one(
             "SELECT payload FROM base_events WHERE tenant_id=$1 AND name='commerce/sales.counter_sale_posted' AND subject=$2",
@@ -536,5 +571,8 @@ async fn typed_orders(
             &format!("the typed order records the chosen payment: {method}"),
         )?;
     }
-    cash_order_id.ok_or(Error::Invalid)
+    Ok((
+        cash_order_id.ok_or(Error::Invalid)?,
+        on_account_order_id.ok_or(Error::Invalid)?,
+    ))
 }
