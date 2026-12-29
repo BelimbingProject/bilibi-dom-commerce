@@ -72,7 +72,7 @@ pub(super) async fn run(
     for event in [
         json!({"type":"counter_company", "form[company_id]":COMPANY.to_string()}),
         json!({"type":"counter_search", "form[product_search]":"Counter tier bun"}),
-        tap.clone(),
+        tap,
         json!({"type":"counter_toggle_tax"}),
         json!({"type":"counter_pick_customer", "record":format!("company:{customer}")}),
         json!({"type":"counter_draft", "form[reference]":"abandoned-order", "form[payment_ref]":"old-card"}),
