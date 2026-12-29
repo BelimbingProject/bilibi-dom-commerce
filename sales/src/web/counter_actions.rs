@@ -424,12 +424,20 @@ impl DocState {
                     stored.undone_return_id = ret_id;
                     stored.undone_return_number = ret_num;
                 }
+                let currency = {
+                    let code = text(payload, "currency_code");
+                    if code.is_empty() {
+                        text(&payload["return"]["record"]["facts"], "currency_code")
+                    } else {
+                        code
+                    }
+                };
                 self.flash = Some((
                     StatusKind::Success,
                     crate::operations::counter_undo::refund_instruction(
                         &payload["original_tenders"],
-                    )
-                    .into(),
+                        currency,
+                    ),
                 ));
             }
             Err(err) => {

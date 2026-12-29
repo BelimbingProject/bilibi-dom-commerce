@@ -633,6 +633,7 @@ pub(crate) async fn run(
     )?;
     check(
         undone["undone"] == true
+            && undone["currency_code"] == "MYR"
             && undone.get("tenders_reversed").is_none()
             && return_id > 0
             && !return_number.is_empty()
