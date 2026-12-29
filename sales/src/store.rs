@@ -9,7 +9,7 @@ use tokio_postgres::Row;
 /// The structured `external_reference` column matches on its own, so an order loaded from another system is found by that reference
 /// even when no `facts.reference` was composed.
 /// `facts.order_number` is the sales order number on a delivery or a return, so that list finds the order the person is holding.
-const SEARCH: &str = "(number::text ILIKE $5 OR facts->>'customer_code' ILIKE $5 OR facts->>'customer_name' ILIKE $5 OR facts->>'contact_name' ILIKE $5 OR facts->>'reference' ILIKE $5 OR facts->>'packing_number' ILIKE $5 OR facts->>'order_number' ILIKE $5 OR external_reference ILIKE $5)";
+const SEARCH: &str = "(number::text ILIKE $5 OR ('#' || number::text) ILIKE $5 OR facts->>'customer_code' ILIKE $5 OR facts->>'customer_name' ILIKE $5 OR facts->>'contact_name' ILIKE $5 OR facts->>'reference' ILIKE $5 OR facts->>'packing_number' ILIKE $5 OR facts->>'order_number' ILIKE $5 OR ('#' || NULLIF(facts->>'order_number', '')) ILIKE $5 OR external_reference ILIKE $5)";
 const COLS: &str = "id,revision,number::text,status,facts,shipping,custom_fields,external_source,external_reference,external_on::text,undone_return_id,(SELECT r.number::text FROM commerce_sales_documents r WHERE r.tenant_id=commerce_sales_documents.tenant_id AND r.company_id=commerce_sales_documents.company_id AND r.id=commerce_sales_documents.undone_return_id)";
 
 fn row(r: &Row, kind: &str, company: i64) -> Result<Record> {
