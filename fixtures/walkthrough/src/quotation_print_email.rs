@@ -694,7 +694,7 @@ pub(crate) async fn run(
     check(
         initial.html.contains("Send email")
             && initial.html.contains("Mark as sent")
-            && initial.html.contains("does not email")
+            && initial.html.contains("commerce-sent")
             && initial
                 .html
                 .contains(&format!("/commerce/quotations/{ui_quote_id}/pdf")),

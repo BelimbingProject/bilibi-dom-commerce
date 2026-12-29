@@ -270,50 +270,26 @@ pub(super) fn status_filter_options(kind: &str) -> &'static [(&'static str, &'st
             ("", "All statuses"),
             ("draft", "Draft"),
             ("confirmed", "Confirmed"),
+            ("to_deliver", "To deliver"),
+            ("delivered", "Delivered"),
             ("finished", "Finished"),
             ("cancelled", "Cancelled"),
         ],
     }
 }
 
-pub(super) fn quotation_status_label(kind: &str, status: &str) -> &'static str {
-    if kind == "quotation" {
-        match status {
-            "sent" => "Mark as sent (status only, does not email)",
-            "accepted" => "Accepted",
-            "rejected" => "Rejected",
-            "expired" => "Expired",
-            _ => "Update status",
-        }
-    } else {
-        match status {
-            "shipped" => "Shipped",
-            "delivered" => "Delivered",
-            "received" => "Received",
-            "confirmed" => "Confirmed",
-            "cancelled" => "Cancelled",
-            _ => "Update status",
-        }
-    }
-}
-
-pub(super) fn quotation_confirm_copy(
+pub(super) fn transition_confirmation(
     kind: &str,
     input: &Value,
 ) -> (&'static str, String, &'static str) {
-    let status = text(input, "status");
-    if kind == "quotation" && status == "sent" {
-        return (
-            "Mark quotation as sent?",
-            "Marks the status as sent without emailing the PDF (use Send email instead).".into(),
-            "Mark as sent",
-        );
-    }
-    let detail = match status {
-        "confirmed" => "Set status to confirmed so Finance can prepare an invoice.".to_owned(),
-        "delivered" => "This prepares an invoice.".to_owned(),
-        "received" => "Set status to received for stock and credit notes.".to_owned(),
-        _ => format!("Set status to {status} (kept in status history)."),
+    let (question, button) = match (kind, text(input, "status")) {
+        ("quotation", "rejected") => ("Reject this quotation?", "Reject quotation"),
+        ("quotation", "expired") => ("Mark this quotation as expired?", "Mark expired"),
+        ("order", "cancelled") => ("Cancel this order?", "Cancel order"),
+        ("delivery", "cancelled") => ("Cancel this delivery?", "Cancel delivery"),
+        ("return", "cancelled") => ("Cancel this return?", "Cancel return"),
+        ("return", "received") => ("Mark this return as received?", "Mark received"),
+        _ => ("Mark as delivered?", "Mark delivered"),
     };
-    ("Change this record?", detail, "Confirm")
+    (question, text(input, "reason").to_owned(), button)
 }
