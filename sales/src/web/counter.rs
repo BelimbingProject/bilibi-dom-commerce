@@ -172,7 +172,7 @@ impl CounterState {
         };
     }
 
-    pub(super) fn reset_payment_fields(&mut self) {
+    fn reset_payment_fields(&mut self) {
         self.cash_received.clear();
         self.first_method = "cash".into();
         self.split_method.clear();

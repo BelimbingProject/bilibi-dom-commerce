@@ -68,52 +68,70 @@ pub(super) async fn run(
         .await?;
 
     let tap = json!({"type":"counter_tap_product", "key":product.to_string()});
-    let mut html = String::new();
-    for event in [
-        json!({"type":"counter_company", "form[company_id]":COMPANY.to_string()}),
-        json!({"type":"counter_search", "form[product_search]":"Counter tier bun"}),
-        tap.clone(),
-        json!({"type":"counter_toggle_tax"}),
-        json!({"type":"counter_pick_customer", "record":format!("company:{customer}")}),
-        json!({"type":"counter_draft", "form[reference]":"abandoned-order", "form[payment_ref]":"old-card"}),
+    let mut abandoned = String::new();
+    for action in [
+        "counter_clear_basket",
+        "counter_dec_line",
+        "counter_remove_line",
     ] {
-        html = state
+        let mut html = String::new();
+        for event in [
+            json!({"type":"counter_company", "form[company_id]":COMPANY.to_string()}),
+            json!({"type":"counter_search", "form[product_search]":"Counter tier bun"}),
+            tap.clone(),
+            json!({"type":"counter_toggle_tax"}),
+            json!({"type":"counter_pick_customer", "record":format!("company:{customer}")}),
+            json!({"type":"counter_draft", "form[reference]":"abandoned-order", "form[payment_ref]":"old-card"}),
+        ] {
+            html = state
+                .update(LiveRequest {
+                    db,
+                    scope,
+                    credential,
+                    input: LiveInput::Event(&event),
+                })
+                .await?
+                .html;
+        }
+        check(
+            html.contains("7.25 MYR")
+                && html.contains("abandoned-order")
+                && html.contains("old-card"),
+            "the named buyer has a tier price and both references",
+        )?;
+        check(
+            tax_switch(&html, true),
+            "the tax override stays on during this sale",
+        )?;
+        abandoned = payment_version(&html)?.to_owned();
+        let key = html
+            .split_once(r#"id="counter-line-"#)
+            .and_then(|(_, tail)| tail.split_once('"'))
+            .map(|(key, _)| key)
+            .ok_or(Error::Invalid)?;
+        let clear = match action {
+            "counter_dec_line" => json!({"type":action, "key":key}),
+            "counter_remove_line" => json!({"type":action, "line":key}),
+            _ => json!({"type":action}),
+        };
+        let empty = state
             .update(LiveRequest {
                 db,
                 scope,
                 credential,
-                input: LiveInput::Event(&event),
+                input: LiveInput::Event(&clear),
             })
             .await?
             .html;
+        check(
+            empty.contains("counter-empty-basket") && empty.contains("6.00 MYR"),
+            "Emptying the basket immediately returns the shelf to the walk-in price",
+        )?;
+        check(
+            tax_switch(&empty, false),
+            "Emptying the basket restores the company tax setting",
+        )?;
     }
-    check(
-        html.contains("7.25 MYR") && html.contains("abandoned-order") && html.contains("old-card"),
-        "the named buyer has a tier price and both references",
-    )?;
-    check(
-        tax_switch(&html, true),
-        "the tax override stays on during this sale",
-    )?;
-    let abandoned = payment_version(&html)?;
-    let clear = json!({"type":"counter_clear_basket"});
-    let empty = state
-        .update(LiveRequest {
-            db,
-            scope,
-            credential,
-            input: LiveInput::Event(&clear),
-        })
-        .await?
-        .html;
-    check(
-        empty.contains("counter-empty-basket") && empty.contains("6.00 MYR"),
-        "Clear sale immediately returns the shelf to the walk-in price",
-    )?;
-    check(
-        tax_switch(&empty, false),
-        "Clear sale restores the company tax setting",
-    )?;
     state
         .update(LiveRequest {
             db,
@@ -138,7 +156,7 @@ pub(super) async fn run(
         "adding the same product starts with no chosen customer or old references",
     )?;
 
-    for version in [abandoned, payment_version(&next)?] {
+    for version in [abandoned.as_str(), payment_version(&next)?] {
         let event = json!({"type":"counter_pay", "version":version, "key":"card"});
         let result = page_write::during(
             page_write::Event {

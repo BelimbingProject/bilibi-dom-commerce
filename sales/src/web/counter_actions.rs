@@ -511,9 +511,10 @@ impl CounterState {
                 }
             }
             if self.basket.is_empty() {
-                self.reset_payment_fields();
+                self.reset_sale();
+            } else {
+                self.recalculate();
             }
-            self.recalculate();
         }
     }
 
