@@ -13,6 +13,7 @@ use bilibi_ui::{
     Badge, BadgeKind, Cell, Cluster, ColumnType, FlexColumn, FlexRow, FlexTable, Html, StatusKind,
     Worksheet, WorksheetColumn, WorksheetRow, WorksheetSummaryRow,
 };
+use rust_decimal::Decimal;
 use serde_json::{json, Value};
 
 const META_PRODUCT_ID: &str = "product_id";
@@ -138,6 +139,7 @@ pub(super) fn render_lines_worksheet(
             .emphasize(),
     ];
     let grid = Worksheet::new("document-lines", "save_grid_lines", columns, rows)
+        .revision(record.revision)
         .summary(summary)
         .currency(text(&record.facts, "currency_code"), places)
         .readonly(false);
@@ -372,6 +374,28 @@ fn parse_grid_lines(raw_rows: &str, has_catalog: bool) -> Result<Vec<Value>> {
         .collect())
 }
 
+fn stored_lines_match(record: &Record, lines: &[Value]) -> bool {
+    let Some(stored) = record.facts["lines"].as_array() else {
+        return false;
+    };
+    stored.len() == lines.len()
+        && stored.iter().zip(lines).all(|(saved, submitted)| {
+            let mut saved = crate::line_patch::copy_existing_line(saved);
+            // The worksheet pads numbers for display. Compare their exact decimal values.
+            for key in ["quantity", "unit_price", "tax_rate"] {
+                if let (Ok(a), Ok(b)) = (
+                    text(&saved, key).parse::<Decimal>(),
+                    text(submitted, key).parse::<Decimal>(),
+                ) {
+                    if a == b {
+                        saved[key] = submitted[key].clone();
+                    }
+                }
+            }
+            saved == *submitted
+        })
+}
+
 impl DocState {
     /// The refused lines stay in the grid as typed, so the wrong value can be
     /// corrected. Any later save of the document replaces them.
@@ -388,14 +412,30 @@ impl DocState {
         scope: &Scope,
         credential: &str,
         v: &Value,
-    ) -> Result<()> {
+    ) -> Result<bool> {
         let Some(record) = self.record.clone() else {
-            return Ok(());
+            return Ok(false);
         };
         if record.status != "draft" || !matches!(self.kind, "quotation" | "order") {
-            return Ok(());
+            return Ok(false);
         }
         let lines = parse_grid_lines(text(v, "rows"), self.tax_codes.is_some())?;
+        // A remount can already see a write whose reply was lost. Never
+        // resubmit old rows against a newer revision from that remount.
+        if v.get("revision").is_some()
+            && text(v, "revision").parse::<i64>().ok() != Some(record.revision)
+        {
+            if stored_lines_match(&record, &lines) {
+                self.refused_lines = None;
+                self.flash = None;
+                return Ok(true);
+            }
+            self.flash = Some((
+                StatusKind::Error,
+                "This draft changed. Copy your edits before reloading.".into(),
+            ));
+            return Ok(false);
+        }
         let submit_lines = self.reprice_grid_lines(db, scope, &record, &lines).await?;
         let contract = if self.kind == "quotation" {
             "commerce.sales.quotation.update"
@@ -422,6 +462,7 @@ impl DocState {
                 }
                 self.flash = None;
                 self.refused_lines = None;
+                return Ok(true);
             }
             Err(bilibi_agent_api::Error::InvalidInput(fields)) => {
                 let details = fields
@@ -442,6 +483,6 @@ impl DocState {
                 self.flash = Some((StatusKind::Error, contract_error_message(&e)));
             }
         }
-        Ok(())
+        Ok(false)
     }
 }

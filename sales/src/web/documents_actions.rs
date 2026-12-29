@@ -580,9 +580,6 @@ impl DocState {
                 self.save_custom_reference(db, scope, credential, text(v, "key"), None)
                     .await?;
             }
-            "save_grid_lines" => {
-                self.save_grid_lines(db, scope, credential, v).await?;
-            }
             "create_invoice" => {
                 if let Some(record) = self.record.clone().filter(|record| record.company_id > 0) {
                     self.flash = None;

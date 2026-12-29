@@ -878,6 +878,7 @@ impl LiveState<Scope, Error> for DocState {
 
     fn update<'a>(&'a mut self, r: LiveRequest<'a, Scope>) -> LiveFuture<'a, Error> {
         Box::pin(async move {
+            let mut events = Vec::new();
             match &r.input {
                 LiveInput::Params(q) => {
                     self.company_touched = q.contains_key("company");
@@ -885,6 +886,13 @@ impl LiveState<Scope, Error> for DocState {
                     self.list = list(q)?;
                     self.column_params = (*q).clone();
                     self.columns_open = false;
+                }
+                LiveInput::Event(v) if text(v, "type") == "save_grid_lines" => {
+                    let saved = self.save_grid_lines(r.db, r.scope, r.credential, v).await?;
+                    events.push((
+                        "worksheet-save",
+                        json!({"id": "document-lines", "saved": saved}),
+                    ));
                 }
                 LiveInput::Event(v) => self.event(r.db, r.scope, r.credential, v).await?,
                 _ => {}
@@ -909,6 +917,7 @@ impl LiveState<Scope, Error> for DocState {
                 },
                 redirect,
                 flash,
+                events,
                 rows: self.rows.len(),
                 ..LiveBody::default()
             })
