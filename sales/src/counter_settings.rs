@@ -255,6 +255,22 @@ pub(crate) async fn effective_walk_in(
     })
 }
 
+/// Both the picker and the prepared order supply the party's canonical code.
+pub(crate) async fn can_sell_on_account(
+    c: &dyn OperationClient,
+    scope: &Scope,
+    company: i64,
+    kind: &str,
+    code: &str,
+) -> Result<bool> {
+    if kind.is_empty() || code.is_empty() {
+        return Ok(false);
+    }
+    Ok(effective_walk_in(c, scope, company)
+        .await?
+        .is_none_or(|walk_in| walk_in.kind != kind || walk_in.code != code))
+}
+
 fn walk_in_unavailable() -> Error {
     bilibi_agent_api::invalid("customer_code", WALK_IN_UNAVAILABLE_MSG)
 }

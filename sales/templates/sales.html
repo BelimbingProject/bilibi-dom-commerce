@@ -95,12 +95,22 @@
 {% endif %}
 <div class="flex flex-wrap items-center gap-2">
 {% if (kind == "quotation" || kind == "order") && line_count < 100 %}{% call ui::button(button_type="submit",name="intent",value="add_line") %}+ Line{% endcall %}{% endif %}
-{% if counter_sale %}{% call ui::button(button_type="submit",name="intent",value="post_counter_sale",working="Posting…") %}Post counter sale{% endcall %}{% endif %}
 {% if (kind != "delivery" && kind != "return") || can_save_source %}
 {% call ui::button(button_type="submit",variant=bilibi_ui::ButtonVariant::Primary) %}Save draft{% endcall %}
 {% endif %}
 {% call ui::button(event="close",button_type="button") %}Cancel{% endcall %}
 </div>
+{% if counter_sale %}
+<div role="group" aria-labelledby="counter-sale-heading" class="flex flex-wrap items-center gap-2">
+<span id="counter-sale-heading" class="text-sm font-semibold text-ink">Post counter sale{% if let Some(total) = margins.counter_total.as_deref() %} · {{ total }}{% endif %}</span>
+<div class="flex flex-wrap items-center gap-2">
+{% call ui::button(button_type="submit",name="intent",value="counter_cash",working="Posting…") %}Cash{% endcall %}
+{% call ui::button(button_type="submit",name="intent",value="counter_card",working="Posting…") %}Card{% endcall %}
+{% call ui::button(button_type="submit",name="intent",value="counter_qr",working="Posting…") %}QR{% endcall %}
+{% if on_account %}{% call ui::button(button_type="submit",name="intent",value="counter_on_account",working="Posting…") %}On account{% endcall %}{% endif %}
+</div>
+</div>
+{% endif %}
 {% endcall %}
 {% endcall %}
 {% endif %}

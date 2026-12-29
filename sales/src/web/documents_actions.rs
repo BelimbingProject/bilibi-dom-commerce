@@ -515,15 +515,32 @@ impl DocState {
                 if self.kind == "order" && !self.copies_quotation() {
                     self.load_order_tax(db, scope).await?;
                 }
-                let counter_sale = self.kind == "order" && text(v, "intent") == "post_counter_sale";
+                let mut input = self.input(scope);
+                let intent = text(v, "intent");
                 let key = match self.kind {
                     "quotation" => "commerce.sales.quotation.create",
                     "delivery" => "commerce.sales.delivery.create",
                     "return" => "commerce.sales.return.create",
-                    _ if counter_sale => "commerce.sales.counter_sale.post",
-                    _ => "commerce.sales.order.create",
+                    _ if intent.is_empty() => "commerce.sales.order.create",
+                    _ => {
+                        match intent.strip_prefix("counter_") {
+                            Some(method @ ("cash" | "card" | "qr")) => {
+                                // Let the operation apply the exact rounded balance.
+                                input["tenders"] = json!([{"method": method}]);
+                            }
+                            Some("on_account") => {}
+                            _ => {
+                                self.flash = Some((
+                                    StatusKind::Error,
+                                    "Choose how the customer paid.".into(),
+                                ));
+                                return Ok(());
+                            }
+                        }
+                        "commerce.sales.counter_sale.post"
+                    }
                 };
-                self.submit(db, scope, credential, event, key, self.input(scope))
+                self.submit(db, scope, credential, event, key, input)
                     .await?;
             }
             "save_quotation_field" | "save_order_field" => {

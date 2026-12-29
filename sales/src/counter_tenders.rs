@@ -58,7 +58,7 @@ fn parse_optional_money(item: &Value, key: &str, places: Places) -> Result<Optio
 pub(crate) fn schema() -> Value {
     json!({
         "type": "array",
-        "description": "Payment tenders collected at the counter (cash, card or QR).",
+        "description": "Omit payment only to sell on account to a named customer.",
         "items": {
             "type": "object",
             "required": ["method"],
@@ -105,7 +105,7 @@ pub(crate) fn resolve(
     if list.is_empty() {
         return Err(bilibi_agent_api::invalid(
             "tenders",
-            "Add at least one payment tender, or omit tenders.",
+            "Choose cash, card or QR.",
         ));
     }
     if list.len() > 10 {
@@ -288,5 +288,7 @@ pub(crate) fn stamp_facts(v: &Value, facts: &mut Value) {
         facts["paid_total"] = resolved.get("paid_total").cloned().unwrap_or(Value::Null);
         facts["change_due"] = resolved.get("change_due").cloned().unwrap_or(Value::Null);
         facts["payment_summary"] = resolved.get("summary").cloned().unwrap_or(Value::Null);
+    } else if v["tenders"].is_null() {
+        facts["payment_summary"] = json!("On account");
     }
 }
