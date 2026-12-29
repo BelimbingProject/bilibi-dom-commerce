@@ -210,10 +210,40 @@ pub(super) async fn run(
             )?;
         }
     }
-    let facts: Value = checking.query_one(
-        "SELECT facts FROM commerce_sales_documents WHERE tenant_id=$1 AND company_id=$2 AND kind='order' ORDER BY id DESC LIMIT 1",
+    let order = checking.query_one(
+        "SELECT facts, id FROM commerce_sales_documents WHERE tenant_id=$1 AND company_id=$2 AND kind='order' ORDER BY id DESC LIMIT 1",
         &[&TENANT, &COMPANY],
-    ).await?.get(0);
+    ).await?;
+    let facts: Value = order.get(0);
+    let id: i64 = order.get(1);
+    for stale in [
+        format!("{COMPANY}:{}", id - 1),
+        format!("2:{id}"),
+        String::new(),
+    ] {
+        let event = json!({"type":"counter_undo", "sale":stale, "form[undo_reason]":"Wrong sale"});
+        let result = page_write::during(
+            page_write::Event {
+                service: "commerce/sales.pages",
+                name: "counter_undo".into(),
+                permit: contracts.permit("commerce/sales.pages", "counter_undo"),
+            },
+            state.update(LiveRequest {
+                db,
+                scope,
+                credential,
+                input: LiveInput::Event(&event),
+            }),
+        )
+        .await?;
+        check(
+            result
+                .html
+                .contains(&format!(r#"name="sale" value="{COMPANY}:{id}""#))
+                && result.html.contains("Open the sale you meant to undo"),
+            "a queued Undo cannot reverse a different sale or a different company's order",
+        )?;
+    }
     check(
         facts["prices_include_tax"] == true
             && facts["customer_id"] == walk_in

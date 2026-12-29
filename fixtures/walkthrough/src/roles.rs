@@ -57,7 +57,14 @@ async fn trigger_ui_undo(
             input: LiveInput::Params(&query),
         })
         .await?;
-    let event = json!({ "type": "undo_counter_sale", "form[undo_reason]": reason });
+    let target = format!("{COMPANY}:{id}");
+    check(
+        initial
+            .html
+            .contains(&format!(r#"name="sale" value="{target}""#)),
+        "Undo sale names the company and order shown",
+    )?;
+    let event = json!({ "type": "undo_counter_sale", "sale": target, "form[undo_reason]": reason });
     let permit = contracts.permit("commerce/sales.pages", "undo_counter_sale");
     let after = page_write::during(
         page_write::Event {

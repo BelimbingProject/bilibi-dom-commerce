@@ -406,6 +406,9 @@ pub(super) async fn undo_action(
         class: "ui-touch-target",
         button_type: if seller { "submit" } else { "button" },
         event: if seller { "" } else { event },
+        // Live sends the button name and value for both clicks and form submits.
+        name: "sale",
+        value: &format!("{company}:{order}"),
         working: "Undoing…",
         body: Html::text(label),
         ..Button::default()

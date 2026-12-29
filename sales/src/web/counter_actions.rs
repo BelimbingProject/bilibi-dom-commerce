@@ -389,12 +389,15 @@ impl DocState {
         event: &str,
         v: &Value,
     ) -> Result<()> {
-        let Some((company, id, expected)) = self.undo_target() else {
+        let Some((company, id, expected)) = self.undo_target().filter(|(company, id, expected)| {
+            event == *expected && text(v, "sale") == format!("{company}:{id}")
+        }) else {
+            self.flash = Some((
+                StatusKind::Error,
+                "Open the sale you meant to undo in Sales orders.".into(),
+            ));
             return Ok(());
         };
-        if event != expected {
-            return Ok(());
-        }
         let call = Call {
             scope,
             credential,
