@@ -250,6 +250,7 @@ pub(crate) async fn run(
     check(
         order.get::<_, String>(0) == "confirmed"
             && facts["customer_id"] == customer
+            && facts["payment_summary"] == "On account"
             && facts["reference"] == format!("Counter sale {day}")
             && facts["total"] == "10.00",
         "the order is confirmed for the counter customer with a default reference and the posted total",

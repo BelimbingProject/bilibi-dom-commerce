@@ -288,5 +288,7 @@ pub(crate) fn stamp_facts(v: &Value, facts: &mut Value) {
         facts["paid_total"] = resolved.get("paid_total").cloned().unwrap_or(Value::Null);
         facts["change_due"] = resolved.get("change_due").cloned().unwrap_or(Value::Null);
         facts["payment_summary"] = resolved.get("summary").cloned().unwrap_or(Value::Null);
+    } else if v["tenders"].is_null() {
+        facts["payment_summary"] = json!("On account");
     }
 }

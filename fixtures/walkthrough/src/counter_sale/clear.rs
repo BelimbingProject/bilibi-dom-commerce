@@ -245,6 +245,7 @@ async fn typed_orders(
             .html;
         check(
             html.contains("Post counter sale · 10.60 MYR")
+                && !html.contains("Document margin · Incomplete")
                 && html.contains(&format!(r#"value="counter_{method}""#))
                 && html.contains(r#"value="counter_on_account""#) == on_account,
             "typed sale shows the total and only offers credit to a named customer",

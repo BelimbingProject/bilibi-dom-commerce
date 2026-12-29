@@ -168,6 +168,10 @@ impl DocState {
         };
         if self.can_post_counter_sale && inline {
             view.counter_total = counter_total(&draft, rows);
+            // Typed lines have no cost source. There is no missing product to fix.
+            if rows.iter().all(|row| row["product_id"].is_null()) {
+                return Ok(view);
+            }
         }
         let Some(estimates) = self
             .sales
