@@ -331,13 +331,28 @@ impl DocState {
         } else {
             vec![]
         };
+        let mut choices = self.records.picker_hits(&hits);
+        let name = query.trim();
+        if selected.is_none()
+            && !name.is_empty()
+            && self.editing
+            && self.kind == "quotation"
+            && bilibi_authz::holds(&**db.get().await?, scope, bilibi_company::CREATE).await?
+        {
+            choices.push(bilibi_ui::PickerHit {
+                value: format!("new-company:{name}"),
+                label: format!("Create company “{name}”"),
+                kind_label: String::new(),
+                instant: None,
+            });
+        }
         let mut picker = RecordPicker::new(
             id,
             "form",
             "customer",
             "Customer",
             &query,
-            &self.records.picker_hits(&hits),
+            &choices,
             selected,
             ("pick_customer", "clear_customer"),
             errors.to_vec(),
@@ -357,6 +372,42 @@ impl DocState {
         credential: &str,
         raw: &str,
     ) -> Result<()> {
+        let created;
+        let raw = if let Some(name) = raw.strip_prefix("new-company:") {
+            if !self.editing
+                || self.kind != "quotation"
+                || self.form.get("customer_search").map(|query| query.trim()) != Some(name)
+                || name.is_empty()
+            {
+                return Ok(());
+            }
+            let call = Call {
+                scope,
+                credential,
+                service: PAGES,
+                event: "pick_customer",
+                contract: "core.company.create",
+            };
+            let result = match self
+                .contracts
+                .submit(db, &call, json!({"name": name}))
+                .await
+            {
+                Ok(result) => result,
+                Err(error) => {
+                    self.errors
+                        .insert("customer".into(), vec![contract_error_message(&error)]);
+                    return Ok(());
+                }
+            };
+            let id = result["result"]["record"]["id"]
+                .as_i64()
+                .ok_or(Error::Internal)?;
+            created = format!("company:{id}");
+            created.as_str()
+        } else {
+            raw
+        };
         let Some((kind, id_str)) = raw.split_once(':') else {
             return Err(Error::Invalid);
         };

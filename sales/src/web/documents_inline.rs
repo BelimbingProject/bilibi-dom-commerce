@@ -361,20 +361,17 @@ impl DocState {
             }
         }
         let errors = self.errors.get("contact_id").cloned().unwrap_or_default();
-        self.contact_picker = render(
-            &RecordPicker::new(
-                "quotation-contact",
-                "form",
-                "contact",
-                "Contact (optional)",
-                &query,
-                &self.records.picker_hits(&hits),
-                selected,
-                ("pick_contact", "clear_contact"),
-                errors,
-            )
-            .hint("For a company customer, choose a contact affiliated with that company."),
-        )?;
+        self.contact_picker = render(&RecordPicker::new(
+            "quotation-contact",
+            "form",
+            "contact",
+            "Contact (optional)",
+            &query,
+            &self.records.picker_hits(&hits),
+            selected,
+            ("pick_contact", "clear_contact"),
+            errors,
+        ))?;
         Ok(())
     }
 
@@ -435,11 +432,11 @@ impl DocState {
             let selected_owned = contact_id
                 .zip(pill)
                 .map(|(id, p)| (format!("person:{id}"), p));
-            let mut picker = RecordPicker::new(
+            let picker = RecordPicker::new(
                 "doc-contact",
                 "contact_ref",
                 "contact",
-                "Contact",
+                "Find a contact",
                 &query,
                 &hits,
                 selected_owned
@@ -450,9 +447,6 @@ impl DocState {
             )
             .in_fact()
             .search_name("contact_ref[contact_search]");
-            if text(&record.facts, "customer_kind") == "company" {
-                picker = picker.hint("Choose a contact affiliated with the customer company.");
-            }
             let mut out = render(&Form {
                 id: "doc-contact-form",
                 event: "contact_search",

@@ -120,7 +120,7 @@ pub(super) async fn run(
     let html = detail(db, services, manager, id).await?;
     check(html.contains("Loss MYR -80.00 · No percentage at zero sales")
         && html.contains("No cost without a product")
-        && html.contains("Document margin · Incomplete")
+        && html.contains("Document margin · Cost missing")
         && !updated.to_string().contains("Material per carton"),
         "zero sales still lose the cost, a typed line leaves the total incomplete and cost stays off the record")?;
 

@@ -321,6 +321,7 @@ inventory::submit! {
                 ("send_quotation_email", "commerce.sales.quotation.send_email"),
                 ("save_grid_lines", "commerce.sales.quotation.update"),
                 ("save_quotation_field", "commerce.sales.quotation.update"),
+                ("pick_customer", "core.company.create"),
                 ("pick_customer", "commerce.sales.quotation.update"),
                 ("pick_quotation_contact", "commerce.sales.quotation.update"),
                 ("clear_quotation_contact", "commerce.sales.quotation.update"),
