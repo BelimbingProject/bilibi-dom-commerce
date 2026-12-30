@@ -16,6 +16,12 @@ use rust_decimal::Decimal;
 use serde_json::{json, Value};
 use std::str::FromStr;
 
+/// A typed amount without its thousands commas. Text with any other comma
+/// stays as typed, so the sale refuses it instead of reading `1,25` as 125.
+fn plain_amount(typed: &str) -> String {
+    bilibi_locale::ungrouped(typed).unwrap_or_else(|| typed.to_owned())
+}
+
 impl DocState {
     pub(super) fn can_sell_at_counter(&self) -> bool {
         self.manage && self.confirm
@@ -94,7 +100,7 @@ impl DocState {
                     }
                 }
                 if let Some(cr) = form.get("cash_received") {
-                    self.counter.cash_received = cr.replace(',', "");
+                    self.counter.cash_received = plain_amount(cr);
                 }
                 if let Some(fm) = form.get("first_method") {
                     self.counter.first_method = fm.clone();
@@ -103,7 +109,7 @@ impl DocState {
                     self.counter.split_method = sm.clone();
                 }
                 if let Some(sa) = form.get("split_amount") {
-                    self.counter.split_amount = sa.replace(',', "");
+                    self.counter.split_amount = plain_amount(sa);
                 }
                 if let Some(pr) = form.get("payment_ref") {
                     self.counter.payment_ref = pr.clone();
@@ -541,8 +547,7 @@ impl CounterState {
                 }
             }
             if let Some(p_raw) = form.get(&format!("price_{key}")) {
-                let cleaned = p_raw.trim().replace(',', "");
-                if cleaned != item.price_input.trim().replace(',', "") {
+                if plain_amount(p_raw) != plain_amount(&item.price_input) {
                     item.price_overridden = true;
                 }
                 item.price_input = p_raw.clone();
