@@ -353,6 +353,21 @@ The delivered event is recorded on the same audited transaction as the delivered
 
 The return received event is recorded on the same audited transaction as the received status and history. It uses subject `return:<id>` and key `return:<id>:revision:<revision>:received:line:<part_index>`. Each part contains `company_id`, `return_id`, `return_number`, return `revision`, `status`, `order_id`, `order_number`, `order_revision`, `customer_kind`, `customer_id`, `customer_code`, `currency_code`, `incoterm_code`, `payment_term_code`, `reference`, `reason`, `subtotal`, `tax_total`, `total`, `part_index`, `part_count` and one line in `lines`. Each line contains `line_number`, `order_line_number`, `product_id`, `product_code`, `description`, `unit`, `ordered_quantity`, `delivered_quantity`, `quantity`, `unit_price`, `price_includes_tax`, `tax_code`, `tax_rate`, `subtotal`, `tax_total` and `total`. A received return cannot be cancelled.
 
+## History of a page
+
+**A person who may edit on a sales page sees its History on the title row. So does anyone who may read the audit log.** [`src/history.rs`](src/history.rs) declares every page. Add a new page there, not an `audit.record-history` panel, which opens to auditors only.
+
+| Page | Who sees it without the audit permission |
+| --- | --- |
+| Quotation, sales order, delivery order | Sales editors of the document's company |
+| Counter sales order | Also a Sales supervisor, who can undo the sale |
+| Sales return | People who may handle returns |
+| Customer prices, Incoterms, Payment terms | Sales editors of the company shown |
+
+Lists have no History. A document another system is the master of has none either, because nobody can edit it here.
+
+Decide "may edit" as the write does: the permission in the record's company, at a company the person works at. When a write starts recording a new audit kind, add it to the page's declaration.
+
 ## Where to go next
 
 - [Domain build and selling guide](../README.md)

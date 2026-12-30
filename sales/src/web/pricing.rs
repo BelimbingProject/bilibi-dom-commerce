@@ -146,13 +146,12 @@ impl PricingState {
             .get("company")
             .map(String::as_str)
             .unwrap_or("");
-        let picked = crate::companies::pick_company(
+        let picked = crate::companies::page_company(
             self.company_touched,
             raw,
             current_company(scope),
             &allowed,
-        )
-        .or_else(|| allowed.first().copied());
+        );
         self.selected_company = picked;
         self.list.filters.insert(
             "company".into(),

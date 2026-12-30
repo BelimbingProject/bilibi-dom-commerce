@@ -18,6 +18,7 @@ mod external;
 mod follow_up;
 mod from_quotation;
 mod handoff;
+mod history;
 mod invoice;
 mod issuing;
 mod line;

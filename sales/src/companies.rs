@@ -104,3 +104,14 @@ pub(crate) fn pick_company(
         current.filter(|id| allowed_id(*id))
     }
 }
+
+/// The company a one-company page shows: the pick, else the first allowed. Its
+/// History reads the same one.
+pub(crate) fn page_company(
+    query_has_company: bool,
+    raw: &str,
+    current: Option<i64>,
+    allowed: &[i64],
+) -> Option<i64> {
+    pick_company(query_has_company, raw, current, allowed).or_else(|| allowed.first().copied())
+}

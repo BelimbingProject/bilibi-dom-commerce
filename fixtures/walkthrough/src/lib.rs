@@ -23,6 +23,7 @@ mod counter_sale;
 mod delivery_lots;
 mod duplicate;
 mod external_source;
+mod history;
 mod line_patch;
 mod margins;
 mod order_port;
@@ -1153,6 +1154,7 @@ pub async fn run_scenarios(url: &str, counter_only: bool) -> Result<()> {
     .await?;
 
     margins::run(db, &services, &plans, &manager, &grants, &admin).await?;
+    history::run(db, &services, &plans, &manager, &grants, &admin).await?;
 
     println!("ALL WALKTHROUGH CHECKS PASSED");
     Ok(())
