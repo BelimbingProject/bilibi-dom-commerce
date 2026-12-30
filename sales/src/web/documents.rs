@@ -613,6 +613,8 @@ impl DocState {
                 let link = crate::invoice::link(&**c, s.tenant(), record.company_id, record.id)
                     .await
                     .map_err(|_| Error::Internal)?;
+                self.invoice_watch
+                    .set_waiting(link.requested && link.document_id.is_none());
                 self.invoice_draft = link.requested;
                 self.invoice_document_id = link.document_id;
                 self.invoice_blocked = link.blocked;

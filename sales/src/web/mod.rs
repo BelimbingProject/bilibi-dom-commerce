@@ -143,6 +143,7 @@ pub(super) struct InvoiceWatch {
     tenant: i64,
     doc_id: i64,
     pending: Option<bilibi_database::Subscription>,
+    waiting: Option<tokio::sync::watch::Sender<bool>>,
     bridge: Option<tokio::task::JoinHandle<()>>,
 }
 
@@ -163,24 +164,46 @@ impl InvoiceWatch {
             tenant,
             doc_id,
             pending,
+            waiting: Some(tokio::sync::watch::channel(false).0),
             bridge: None,
         }
     }
 
+    pub(super) fn set_waiting(&self, pending: bool) {
+        if let Some(waiting) = &self.waiting {
+            waiting.send_if_modified(|current| {
+                if *current == pending {
+                    return false;
+                }
+                *current = pending;
+                true
+            });
+        }
+    }
+
     pub(super) fn subscriptions(&mut self) -> Vec<LiveSubscription> {
-        let Some(mut rx) = self.pending.take() else {
+        let Some(mut waiting) = self.waiting.as_ref().map(|state| state.subscribe()) else {
             return Vec::new();
         };
+        let mut notices = self.pending.take();
         let (sender, receiver) = tokio::sync::broadcast::channel(4);
         let tenant = self.tenant;
         let doc_id = self.doc_id;
         self.bridge = Some(tokio::spawn(async move {
-            while let Some(notice) = rx.next().await {
-                let matched = match notice {
-                    bilibi_database::Notice::Payload(payload) => {
-                        crate::invoice::matches_notification(&payload, tenant, doc_id)
+            loop {
+                let pending = *waiting.borrow_and_update();
+                let matched = tokio::select! {
+                    changed = waiting.changed() => {
+                        if changed.is_err() { break; }
+                        continue;
                     }
-                    bilibi_database::Notice::Refresh => true,
+                    notice = async { notices.as_mut().expect("subscribed").next().await }, if notices.is_some() => match notice {
+                        Some(bilibi_database::Notice::Payload(payload)) => crate::invoice::matches_notification(&payload, tenant, doc_id),
+                        Some(bilibi_database::Notice::Refresh) => true,
+                        None => { notices = None; continue; }
+                    },
+                    // Recheck only outstanding drafts if a notification was missed.
+                    _ = tokio::time::sleep(std::time::Duration::from_secs(10)), if pending => true,
                 };
                 if matched && sender.send(LiveChange { tenant, user: None }).is_err() {
                     break;

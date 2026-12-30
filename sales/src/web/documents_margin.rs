@@ -168,10 +168,10 @@ impl DocState {
         };
         if self.can_post_counter_sale && inline {
             view.counter_total = counter_total(&draft, rows);
-            // Typed lines have no cost source. There is no missing product to fix.
-            if rows.iter().all(|row| row["product_id"].is_null()) {
-                return Ok(view);
-            }
+        }
+        // Typed lines have no catalogue cost to show.
+        if rows.iter().all(|row| row["product_id"].is_null()) {
+            return Ok(view);
         }
         let Some(estimates) = self
             .sales
@@ -224,7 +224,7 @@ impl DocState {
             Some(sum) => Margin::known("Document margin".into(), sum, &currency, String::new()),
             None => Margin::unknown(
                 "Document margin".into(),
-                "Incomplete. Check the lines above.",
+                "Cost missing on one or more lines.",
             ),
         };
         view.summary.push(render(&total)?);

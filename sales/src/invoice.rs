@@ -265,16 +265,30 @@ async fn note_failure(
 /// Human-readable message for a stored Finance refusal code. The raw code is never rendered.
 fn failure_message(reason: &str) -> &'static str {
     match reason {
-        "partial_delivery" => "Check the existing delivery invoice in Receivables before billing the balance.",
+        "partial_delivery" => {
+            "Check the existing delivery invoice in Receivables before billing the balance."
+        }
+        "book_missing" => "Ask your accountant to open the company book in Finance.",
+        "receivables_setup_missing" => {
+            "Ask your accountant to set the default accounts in Receivables settings."
+        }
+        "invoice_series_missing" => {
+            "Ask your accountant to add an invoice numbering series in Receivables settings."
+        }
+        "customer_missing" => "Ask your accountant to check this customer in Receivables.",
+        "tax_code_missing" => "Ask your accountant to check the tax codes on this sale.",
+        "invoice_currency" => {
+            "Ask your accountant to check the currency and exchange rate for this sale."
+        }
         "actor_refused" => {
-            "The Finance invoice worker is not allowed to create invoices for this company. Ask your administrator to check its permissions, then try again."
+            "Ask your administrator to check invoice creation permissions in Finance."
         }
-        "company_archived" => "This company is archived, so a draft invoice cannot be created.",
-        "company_not_found" => "This company could not be found in Finance.",
+        "company_archived" => "Ask the company owner to reactivate this company before invoicing.",
+        "company_not_found" => "Ask your administrator to check this company in Finance.",
         "invoice_request_refused" => {
-            "Finance could not create the draft invoice from this document. Check the customer, currency, tax codes, and numbering series, then try again."
+            "Ask your accountant to check the customer and line amounts against this sale."
         }
-        _ => "Could not create the draft invoice. Try again.",
+        _ => "Ask your administrator to check the failed invoice request in Jobs.",
     }
 }
 
@@ -297,7 +311,11 @@ pub(crate) async fn link(
     let row = c
         .query_opt(
             "SELECT i.invoice_draft, i.invoice_document_id, i.invoice_failure, \
-                    i.invoice_terms, d.facts, i.id=d.id, i.kind \
+                    i.invoice_terms, d.facts, i.id=d.id, i.kind, \
+                    CASE WHEN i.invoice_draft AND i.invoice_document_id IS NULL THEN NOT EXISTS ( \
+                        SELECT 1 FROM commerce_sales_history h WHERE h.tenant_id=i.tenant_id \
+                        AND h.company_id=i.company_id AND h.document_id=i.id AND h.reason=$4 \
+                        AND h.recorded_at > (now() AT TIME ZONE 'UTC') - interval '30 seconds') ELSE false END \
              FROM commerce_sales_documents d \
              JOIN commerce_sales_documents i ON i.tenant_id=d.tenant_id AND i.company_id=d.company_id \
                AND (i.id=d.id OR i.id=d.quotation_id OR i.quotation_id=d.id) \
@@ -352,13 +370,15 @@ pub(crate) async fn link(
             });
         }
     }
+    let delayed: bool = row.try_get(7).map_err(bilibi_database::Error::from)?;
     let failure: Option<String> = row.try_get(2).map_err(bilibi_database::Error::from)?;
     Ok(InvoiceLink {
         requested: requested || document_id.is_some(),
         document_id,
         notice: failure
             .filter(|_| !requested && document_id.is_none())
-            .map(|reason| failure_message(&reason).to_owned()),
+            .map(|reason| failure_message(&reason).to_owned())
+            .or_else(|| delayed.then(|| "Finance has not replied. Ask your administrator to check the invoice request in Jobs.".into())),
         blocked: false,
     })
 }
