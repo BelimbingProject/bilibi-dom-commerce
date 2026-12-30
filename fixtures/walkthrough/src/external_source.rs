@@ -1230,8 +1230,8 @@ pub async fn run(
     )
     .await?;
     check(
-        ordinary_confirm.contains("This prepares an invoice."),
-        "Delivered on an ordinary delivery says that it prepares an invoice",
+        ordinary_confirm.contains("Mark as delivered?"),
+        "Delivered on an ordinary delivery asks for confirmation",
     )?;
     let delivered = write(
         db,
