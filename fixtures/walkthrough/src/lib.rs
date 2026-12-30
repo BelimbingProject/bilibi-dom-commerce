@@ -32,6 +32,7 @@ mod quotation_port;
 mod quotation_print_email;
 mod reads;
 mod roles;
+mod shipped_lines;
 mod unit_price;
 mod worksheet_grid;
 
@@ -862,6 +863,9 @@ pub async fn run_scenarios(url: &str, counter_only: bool) -> Result<()> {
         }),
     )
     .await?;
+    if has_supply_chain {
+        shipped_lines::verify(db, &services, &manager, order_id, packing_id_1).await?;
+    }
     let ship_rev = shipped["record"]["revision"]
         .as_i64()
         .ok_or(Error::Invalid)?;

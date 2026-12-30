@@ -39,6 +39,7 @@ mod receipt_layout;
 mod receipt_print;
 mod records;
 mod returns;
+mod shipments;
 mod shipping;
 mod store;
 mod tax;
