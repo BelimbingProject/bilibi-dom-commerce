@@ -1,13 +1,27 @@
 -- Use the same local transition dates and indexed history range as Sales by item.
 -- A later-day Undo takes money out on the return day, even for an older sale.
-WITH local_day AS (
+WITH today AS (
     SELECT base_company_today($1, $2) AS day, base_company_zone($1, $2) AS zone
+), bounds AS (
+    SELECT make_timestamptz(
+               extract(year FROM day)::int,
+               extract(month FROM day)::int,
+               extract(day FROM day)::int,
+               0, 0, 0::double precision, zone
+           ) AT TIME ZONE 'UTC' AS first_at,
+           make_timestamptz(
+               extract(year FROM (day + 1))::int,
+               extract(month FROM (day + 1))::int,
+               extract(day FROM (day + 1))::int,
+               0, 0, 0::double precision, zone
+           ) AT TIME ZONE 'UTC' AS after_at
+    FROM today
 ), movements AS (
     SELECT o.id, o.facts, o.undone_return_id, d.kind = 'order' AS sale
-    FROM local_day b
+    FROM bounds b
     JOIN commerce_sales_history h ON h.tenant_id=$1 AND h.company_id=$2
-        AND h.recorded_at >= (b.day::timestamp AT TIME ZONE b.zone) AT TIME ZONE 'UTC'
-        AND h.recorded_at < ((b.day + 1)::timestamp AT TIME ZONE b.zone) AT TIME ZONE 'UTC'
+        AND h.recorded_at >= b.first_at
+        AND h.recorded_at < b.after_at
         AND h.to_status IN ('confirmed','received') AND h.from_status IS DISTINCT FROM h.to_status
     JOIN commerce_sales_documents d ON d.tenant_id=h.tenant_id AND d.company_id=h.company_id
         AND d.id=h.document_id AND d.status=h.to_status AND d.kind IN ('order','return')
