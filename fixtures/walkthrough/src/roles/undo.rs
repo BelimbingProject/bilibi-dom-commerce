@@ -102,8 +102,8 @@ pub(super) async fn run(
         "A seller cannot reverse payment without explaining the correction",
     )
     .await?;
-    let (_, page) =
-        trigger_ui_undo(db, services, seller, credential, id, "Duplicate charge").await?;
+    let reason = "Duplicate charge";
+    let (_, page) = trigger_ui_undo(db, services, seller, credential, id, reason, None).await?;
     let events = c
         .query(
             "SELECT name, version::bigint, payload FROM base_events WHERE tenant_id=$1
@@ -126,6 +126,17 @@ pub(super) async fn run(
             && events[1].get::<_, i64>(1) == 1
             && events[1].get::<_, Value>(2)["total"] == "10.00",
         "Undo returns all stock and preserves the payment reversal total",
+    )?;
+
+    let raced = write(db, plans, seller, POST, basket.clone()).await?;
+    let id = raced["id"].as_i64().ok_or(Error::Invalid)?;
+    let meanwhile = Some((plans, manager));
+    let (_, refusal) =
+        trigger_ui_undo(db, services, seller, credential, id, reason, meanwhile).await?;
+    check(
+        refusal.contains("was already undone by sales return")
+            && !refusal.contains("Open the sale you meant to undo in Sales orders."),
+        "A seller whose undo is refused sees the real reason",
     )?;
 
     let old = write(db, plans, seller, POST, basket.clone()).await?;

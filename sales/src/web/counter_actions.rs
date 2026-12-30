@@ -84,10 +84,7 @@ impl DocState {
                     .or_else(|| text(v, "value").parse::<i64>().ok())
                     .unwrap_or(0);
                 if self.can_sell_at_counter() {
-                    if let Some(product) = self.counter.shelf.iter().find(|p| p.id == pid) {
-                        self.counter
-                            .add_product(pid, product.name.clone(), product.unit.clone());
-                    }
+                    self.counter.tap_product(pid);
                 }
                 Ok(true)
             }
@@ -433,23 +430,24 @@ impl DocState {
     ) -> Result<()> {
         // A supervisor's dialog was opened for one named sale; a seller's form names it itself.
         let confirmed = self.counter.confirming_undo.take();
-        let target = self
-            .undo_target()
-            .filter(|(_, _, expected)| event == *expected);
-        let allowed = match target {
-            None => false,
-            Some((_, id, _)) if confirmed == Some(id) => true,
-            Some((company, id, _)) if text(v, "sale") == format!("{company}:{id}") => {
-                use crate::operations::counter_undo::{offer, Offer};
-                let client = db.get().await?;
-                matches!(offer(&**client, scope, company, id).await, Offer::Seller)
-            }
-            Some(_) => false,
-        };
-        let Some((company, id, expected)) = target.filter(|_| allowed) else {
+        let Some((company, id, expected)) = self.undo_target().filter(|(company, id, expected)| {
+            event == *expected
+                && (confirmed == Some(*id) || text(v, "sale") == format!("{company}:{id}"))
+        }) else {
             self.flash = Some((StatusKind::Error, UNDO_ELSEWHERE.into()));
             return Ok(());
         };
+        if confirmed != Some(id) {
+            use crate::operations::counter_undo::{offer, Offer};
+            let client = db.get().await?;
+            if matches!(
+                offer(&**client, scope, company, id).await,
+                Offer::Supervisor
+            ) {
+                self.flash = Some((StatusKind::Error, UNDO_ELSEWHERE.into()));
+                return Ok(());
+            }
+        }
         let call = Call {
             scope,
             credential,
@@ -526,6 +524,23 @@ impl CounterState {
                 Ok((line, expected))
             })
             .collect()
+    }
+
+    fn tap_product(&mut self, pid: i64) {
+        let found = self
+            .shelf
+            .iter()
+            .find(|p| p.id == pid)
+            .map(|p| (p.name.clone(), p.unit.clone()))
+            .or_else(|| {
+                self.basket
+                    .iter()
+                    .find(|line| line.product_id == pid)
+                    .map(|line| (line.name.clone(), line.unit.clone()))
+            });
+        if let Some((name, unit)) = found {
+            self.add_product(pid, name, unit);
+        }
     }
 
     fn add_product(&mut self, pid: i64, name: String, unit: String) {
