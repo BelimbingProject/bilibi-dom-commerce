@@ -245,6 +245,22 @@ The answer is either `{"order_id": 123}` for a newly created draft or `{"refused
 
 The port is additive. To adopt it, depend on `base/ports`, check `Ports::writable("commerce/sales.order_create")`, and call the port by name within the write that saves the caller's records. Handle `refused` and `Unavailable` before storing the returned ID. Existing callers need no changes.
 
+## Quantities shipped for picking
+
+The read port `commerce/sales.shipped_lines` accepts one company and 1 to 2,000 named order lines. The request below asks about the first line of order 42.
+
+```json
+{"company_id":1,"lines":[{"order_id":42,"line_number":1}]}
+```
+
+The result is an array. Each entry gives the quantity dispatched for that line on one packing list. A null packing list groups deliveries entered independently. Repeated request keys have no effect. Drafts and cancellations contribute nothing. Shipped, delivered and finished deliveries count once.
+
+```json
+[{"order_id":42,"line_number":1,"packing_list_id":7,"quantity":"3.5"}]
+```
+
+The port checks the caller’s tenant, work access and Warehouse view, manage picking or confirm pick permission in that company. It runs on the supplied connection or transaction. It grants no access to sales documents and exposes no prices, customer details or addresses. It is available only to modules through Base Ports.
+
 ## Loaded orders and deliveries
 
 An extension that brings in orders and deliveries already open in another system calls these write ports on its own transaction. They are not agent operations. No screen sets the source mark or Finished, so an agent connection cannot either. The platform channel setting is not a way to hide that work: the operations are not registered.
