@@ -361,20 +361,17 @@ impl DocState {
             }
         }
         let errors = self.errors.get("contact_id").cloned().unwrap_or_default();
-        self.contact_picker = render(
-            &RecordPicker::new(
-                "quotation-contact",
-                "form",
-                "contact",
-                "Contact (optional)",
-                &query,
-                &self.records.picker_hits(&hits),
-                selected,
-                ("pick_contact", "clear_contact"),
-                errors,
-            )
-            .hint("For a company customer, choose a contact affiliated with that company."),
-        )?;
+        self.contact_picker = render(&RecordPicker::new(
+            "quotation-contact",
+            "form",
+            "contact",
+            "Contact (optional)",
+            &query,
+            &self.records.picker_hits(&hits),
+            selected,
+            ("pick_contact", "clear_contact"),
+            errors,
+        ))?;
         Ok(())
     }
 

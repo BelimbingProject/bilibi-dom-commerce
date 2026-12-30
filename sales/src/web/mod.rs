@@ -190,11 +190,14 @@ impl InvoiceWatch {
         let tenant = self.tenant;
         let doc_id = self.doc_id;
         self.bridge = Some(tokio::spawn(async move {
+            let mut recheck = tokio::time::interval(std::time::Duration::from_secs(10));
+            recheck.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Skip);
             loop {
                 let pending = *waiting.borrow_and_update();
                 let matched = tokio::select! {
                     changed = waiting.changed() => {
                         if changed.is_err() { break; }
+                        recheck.reset();
                         continue;
                     }
                     notice = async { notices.as_mut().expect("subscribed").next().await }, if notices.is_some() => match notice {
@@ -203,7 +206,7 @@ impl InvoiceWatch {
                         None => { notices = None; continue; }
                     },
                     // Recheck only outstanding drafts if a notification was missed.
-                    _ = tokio::time::sleep(std::time::Duration::from_secs(10)), if pending => true,
+                    _ = recheck.tick(), if pending => true,
                 };
                 if matched && sender.send(LiveChange { tenant, user: None }).is_err() {
                     break;
