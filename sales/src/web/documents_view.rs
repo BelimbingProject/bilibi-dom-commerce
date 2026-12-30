@@ -110,6 +110,7 @@ pub(super) fn render_view(state: &DocState) -> Result<Html> {
     let mut lines_card_actions = Html::EMPTY;
     let mut detail = Html::EMPTY;
     let mut shipping_html = Html::EMPTY;
+    let mut shipping_detail_open = false;
     let mut custom_html = Html::EMPTY;
     let mut history = Html::EMPTY;
     let mut delivery_link = String::new();
@@ -118,6 +119,24 @@ pub(super) fn render_view(state: &DocState) -> Result<Html> {
     if let Some(record) = &state.record {
         detail = render_detail_facts(state, record)?;
         shipping_html = render_shipping_facts(state, record)?;
+        shipping_detail_open = crate::shipping::TEXT_FIELDS
+            .iter()
+            .any(|(k, ..)| !text(&record.shipping, k).is_empty())
+            || record.shipping["container_count"].as_i64().is_some()
+            || !text(&record.shipping, "etd").is_empty()
+            || !text(&record.shipping, "eta").is_empty()
+            || [
+                "ship_container_type",
+                "ship_container_count",
+                "ship_vessel_voyage",
+                "ship_seal_number",
+                "ship_port_of_loading",
+                "ship_port_of_discharge",
+                "ship_etd",
+                "ship_eta",
+            ]
+            .iter()
+            .any(|k| state.statuses.get(k).lasting());
         if !state.detail_custom_facts.is_empty() {
             let items = state
                 .detail_custom_facts
@@ -578,6 +597,22 @@ pub(super) fn render_view(state: &DocState) -> Result<Html> {
             header_actions.push(&super::documents_facts::render_invoice_header_action(
                 state, record,
             )?);
+            if state.manage && !delivery_link.is_empty() {
+                header_actions.push(&render(&Button {
+                    id: "order-delivery",
+                    href: &delivery_link,
+                    body: Html::text("+ Delivery order"),
+                    ..Button::default()
+                })?);
+            }
+            if !return_link.is_empty() {
+                header_actions.push(&render(&Button {
+                    id: "order-return",
+                    href: &return_link,
+                    body: Html::text("+ Sales return"),
+                    ..Button::default()
+                })?);
+            }
             if state.kind == "order" && state.manage {
                 header_actions.push(&render(&Button {
                     id: "commerce-copy-to-quotation",
@@ -652,8 +687,6 @@ pub(super) fn render_view(state: &DocState) -> Result<Html> {
         kind: state.kind,
         counter_sale,
         on_account: state.can_sell_on_account,
-        delivery_link,
-        return_link,
         external_notice: external_notice(state),
         invoice_notice: state.invoice_notice.clone(),
         invoice_pending: state.invoice_receiver_mounted
@@ -662,7 +695,6 @@ pub(super) fn render_view(state: &DocState) -> Result<Html> {
         can_save_source: state.source.is_some(),
         record_id: state.id.map(|id| id.to_string()).unwrap_or_default(),
         is_detail: state.id.is_some(),
-        manage: state.manage,
         editing: state.editing,
         flash,
         fields: create_fields(state),
@@ -764,6 +796,7 @@ pub(super) fn render_view(state: &DocState) -> Result<Html> {
         lines_card_actions,
         detail,
         shipping_html,
+        shipping_detail_open,
         custom_html,
         history,
         toolbar,
@@ -803,14 +836,11 @@ struct View<'a> {
     counter_sale: bool,
     on_account: bool,
     record_id: String,
-    delivery_link: String,
-    return_link: String,
     external_notice: String,
     invoice_notice: String,
     invoice_pending: bool,
     can_save_source: bool,
     is_detail: bool,
-    manage: bool,
     editing: bool,
     flash: FlashMap<'a>,
     fields: Vec<Field>,
@@ -838,6 +868,7 @@ struct View<'a> {
     lines_card_actions: Html,
     detail: Html,
     shipping_html: Html,
+    shipping_detail_open: bool,
     custom_html: Html,
     history: Html,
     toolbar: Html,
