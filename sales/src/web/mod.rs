@@ -314,27 +314,9 @@ pub(super) fn format_price(raw: &str, places: u32) -> String {
 }
 
 pub(super) fn format_quantity(raw: &str) -> String {
-    let Ok(amount) = Decimal::from_str(raw.trim()) else {
-        return raw.to_owned();
-    };
-    let normalized = amount.normalize();
-    let digits = normalized.abs().to_string();
-    let (whole, fraction) = digits.split_once('.').unwrap_or((&digits, ""));
-    let mut out = String::with_capacity(digits.len() + whole.len() / 3 + 1);
-    if normalized.is_sign_negative() && !normalized.is_zero() {
-        out.push('-');
-    }
-    for (i, digit) in whole.char_indices() {
-        if i > 0 && (whole.len() - i).is_multiple_of(3) {
-            out.push(',');
-        }
-        out.push(digit);
-    }
-    if !fraction.is_empty() {
-        out.push('.');
-        out.push_str(fraction);
-    }
-    out
+    Decimal::from_str(raw.trim())
+        .map(bilibi_locale::quantity)
+        .unwrap_or_else(|_| raw.to_owned())
 }
 
 pub(super) fn current_company(scope: &Scope) -> Option<i64> {

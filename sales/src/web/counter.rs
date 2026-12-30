@@ -57,8 +57,9 @@ impl BasketItem {
     }
 
     pub(super) fn parsed_price(&self) -> Option<Decimal> {
+        let typed = bilibi_locale::ungrouped(&self.price_input)?;
         prepare::decimal(
-            &serde_json::json!({"unit_price": self.price_input.replace(',', "")}),
+            &serde_json::json!({ "unit_price": typed }),
             "unit_price",
             false,
         )
