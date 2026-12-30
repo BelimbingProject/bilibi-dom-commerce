@@ -378,7 +378,11 @@ pub(crate) async fn link(
         notice: failure
             .filter(|_| !requested && document_id.is_none())
             .map(|reason| failure_message(&reason).to_owned())
-            .or_else(|| delayed.then(|| "Ask your administrator to check the unanswered invoice request in Jobs.".into())),
+            .or_else(|| {
+                delayed.then(|| {
+                    "Ask your administrator to check the unanswered invoice request in Jobs.".into()
+                })
+            }),
         blocked: false,
     })
 }
