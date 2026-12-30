@@ -16,6 +16,14 @@ use rust_decimal::Decimal;
 use serde_json::{json, Value};
 use std::str::FromStr;
 
+/// A typed amount without its thousands commas. Text with any other comma
+/// stays as typed, so the sale refuses it instead of reading `1,25` as 125.
+fn plain_amount(typed: &str) -> String {
+    bilibi_locale::ungrouped(typed).unwrap_or_else(|| typed.to_owned())
+}
+
+const UNDO_ELSEWHERE: &str = "Open the sale you meant to undo in Sales orders.";
+
 impl DocState {
     pub(super) fn can_sell_at_counter(&self) -> bool {
         self.manage && self.confirm
@@ -114,7 +122,7 @@ impl DocState {
                     }
                 }
                 if let Some(cr) = form.get("cash_received") {
-                    self.counter.cash_received = cr.replace(',', "");
+                    self.counter.cash_received = plain_amount(cr);
                 }
                 if let Some(fm) = form.get("first_method") {
                     self.counter.first_method = fm.clone();
@@ -123,7 +131,7 @@ impl DocState {
                     self.counter.split_method = sm.clone();
                 }
                 if let Some(sa) = form.get("split_amount") {
-                    self.counter.split_amount = sa.replace(',', "");
+                    self.counter.split_amount = plain_amount(sa);
                 }
                 if let Some(pr) = form.get("payment_ref") {
                     self.counter.payment_ref = pr.clone();
@@ -186,8 +194,11 @@ impl DocState {
             "ask_counter_undo" => {
                 self.counter.confirming_undo = self
                     .undo_target()
-                    .filter(|(_, id, _)| text(v, "key").parse::<i64>().ok() == Some(*id))
+                    .filter(|(company, id, _)| text(v, "sale") == format!("{company}:{id}"))
                     .map(|(_, id, _)| id);
+                if self.counter.confirming_undo.is_none() {
+                    self.flash = Some((StatusKind::Error, UNDO_ELSEWHERE.into()));
+                }
                 Ok(true)
             }
             "cancel_counter_undo" => {
@@ -242,7 +253,9 @@ impl DocState {
         let second_amt = self.counter.split_amount.trim();
 
         let refusal = if mode == "split" {
-            if second_method.is_empty() || second_amt.is_empty() {
+            if self.counter.duplicate_cash() {
+                Some("Choose Card or QR for one payment, or use Cash for the whole sale.")
+            } else if second_method.is_empty() || second_amt.is_empty() {
                 Some("Choose a second payment method and enter the second amount, or use Cash, Card, or QR.")
             } else if first_method != "cash" && second_method != "cash" && cash_handed.is_some() {
                 Some("Clear Cash received when neither payment is cash.")
@@ -418,21 +431,25 @@ impl DocState {
         event: &str,
         v: &Value,
     ) -> Result<()> {
-        let Some((company, id, expected)) = self.undo_target() else {
+        // A supervisor's dialog was opened for one named sale; a seller's form names it itself.
+        let confirmed = self.counter.confirming_undo.take();
+        let target = self
+            .undo_target()
+            .filter(|(_, _, expected)| event == *expected);
+        let allowed = match target {
+            None => false,
+            Some((_, id, _)) if confirmed == Some(id) => true,
+            Some((company, id, _)) if text(v, "sale") == format!("{company}:{id}") => {
+                use crate::operations::counter_undo::{offer, Offer};
+                let client = db.get().await?;
+                matches!(offer(&**client, scope, company, id).await, Offer::Seller)
+            }
+            Some(_) => false,
+        };
+        let Some((company, id, expected)) = target.filter(|_| allowed) else {
+            self.flash = Some((StatusKind::Error, UNDO_ELSEWHERE.into()));
             return Ok(());
         };
-        let confirmed = self.counter.confirming_undo.take() == Some(id);
-        if event != expected {
-            return Ok(());
-        }
-        // Only the seller's existing reason form can submit without a dialog.
-        if !confirmed {
-            use crate::operations::counter_undo::{offer, Offer};
-            let client = db.get().await?;
-            if !matches!(offer(&**client, scope, company, id).await, Offer::Seller) {
-                return Ok(());
-            }
-        }
         let call = Call {
             scope,
             credential,
@@ -459,12 +476,20 @@ impl DocState {
                     stored.undone_return_id = ret_id;
                     stored.undone_return_number = ret_num;
                 }
+                let currency = {
+                    let code = text(payload, "currency_code");
+                    if code.is_empty() {
+                        text(&payload["return"]["record"]["facts"], "currency_code")
+                    } else {
+                        code
+                    }
+                };
                 self.flash = Some((
                     StatusKind::Success,
                     crate::operations::counter_undo::refund_instruction(
                         &payload["original_tenders"],
-                    )
-                    .into(),
+                        currency,
+                    ),
                 ));
             }
             Err(err) => {
@@ -547,9 +572,10 @@ impl CounterState {
                 }
             }
             if self.basket.is_empty() {
-                self.reset_payment_fields();
+                self.reset_sale();
+            } else {
+                self.recalculate();
             }
-            self.recalculate();
         }
     }
 
@@ -563,8 +589,7 @@ impl CounterState {
                 }
             }
             if let Some(p_raw) = form.get(&format!("price_{key}")) {
-                let cleaned = p_raw.trim().replace(',', "");
-                if cleaned != item.price_input.trim().replace(',', "") {
+                if plain_amount(p_raw) != plain_amount(&item.price_input) {
                     item.price_overridden = true;
                 }
                 item.price_input = p_raw.clone();

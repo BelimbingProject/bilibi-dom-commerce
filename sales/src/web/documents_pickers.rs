@@ -20,15 +20,15 @@ pub(super) const PRICES_INCLUDE_TAX: &str = "prices_include_tax";
 const PRICES_INCLUDE_TAX_BASELINE: &str = "prices_include_tax_baseline";
 
 #[derive(Default)]
-pub(super) struct OrderTaxState {
+pub(super) struct LineTaxState {
+    pub(super) grid_default: Option<bilibi_ports::TaxCode>,
     pub(super) overrides: HashSet<String>,
     prices_include_tax_company: Option<i64>,
 }
 
-impl OrderTaxState {
+impl LineTaxState {
     pub(super) fn clear(&mut self) {
-        self.overrides.clear();
-        self.prices_include_tax_company = None;
+        *self = Self::default();
     }
 
     fn reset_prices_include_tax(&mut self) {
@@ -85,21 +85,32 @@ const NO_PRICE: &str =
     "No default price found. Choose currency and pricing date or enter a unit price.";
 
 impl DocState {
-    pub(super) async fn load_order_tax(&mut self, db: &mut Db, scope: &Scope) -> Result<()> {
-        let Some(company) = self.writing_company(scope) else {
+    pub(super) async fn load_line_tax(&mut self, db: &mut Db, scope: &Scope) -> Result<()> {
+        self.line_tax.grid_default = None;
+        let company = if self.editing {
+            self.writing_company(scope)
+        } else {
+            self.record
+                .as_ref()
+                .filter(|r| self.can_edit_draft_lines(r))
+                .map(|r| r.company_id)
+        };
+        let Some(company) = company else {
             self.tax_codes = None;
-            self.order_tax.reset_prices_include_tax();
+            self.line_tax.reset_prices_include_tax();
             return Ok(());
         };
         self.tax_codes = self.sales.tax_codes(db, scope, company).await?;
         if self.copies_quotation() {
-            self.order_tax.reset_prices_include_tax();
+            self.line_tax.reset_prices_include_tax();
             self.form.remove(PRICES_INCLUDE_TAX);
             return Ok(());
         }
-        let reload_inclusive = self
-            .order_tax
-            .needs_prices_include_tax_default(&self.form, company);
+        let reload_inclusive = self.editing
+            && self.kind == "order"
+            && self
+                .line_tax
+                .needs_prices_include_tax_default(&self.form, company);
         if !reload_inclusive && self.tax_codes.is_none() {
             return Ok(());
         }
@@ -110,7 +121,7 @@ impl DocState {
             let inclusive = crate::counter_settings::prices_include_tax(&**client, scope, company)
                 .await
                 .map_err(|_| Error::Internal)?;
-            self.order_tax
+            self.line_tax
                 .record_prices_include_tax_default(&mut self.form, company, inclusive);
         }
         let Some(codes) = self.tax_codes.as_deref() else {
@@ -119,11 +130,16 @@ impl DocState {
         let company_code = crate::counter_settings::default_tax_code(&**client, scope, company)
             .await
             .map_err(|_| Error::Internal)?;
+        if !self.editing {
+            // Worksheet defaults only seed newly added rows, including spreadsheet pastes.
+            self.line_tax.grid_default = default_tax(codes, None, company_code.as_deref()).cloned();
+            return Ok(());
+        }
         let lines: Vec<_> = (0..self.line_count)
             .map(|i| {
                 let code = format!("line_{i}_tax_code");
                 let rate = format!("line_{i}_tax_rate");
-                let automatic_code = !self.order_tax.overrides.contains(&code);
+                let automatic_code = !self.line_tax.overrides.contains(&code);
                 (
                     code,
                     rate,
@@ -153,7 +169,7 @@ impl DocState {
             } else {
                 default_tax(codes, self.form.get(&code).map(String::as_str), None)
             };
-            if !self.order_tax.overrides.contains(&rate) {
+            if !self.line_tax.overrides.contains(&rate) {
                 self.form.insert(
                     rate,
                     tax.map(|t| t.rate.normalize().to_string())
@@ -315,13 +331,28 @@ impl DocState {
         } else {
             vec![]
         };
+        let mut choices = self.records.picker_hits(&hits);
+        let name = query.trim();
+        if selected.is_none()
+            && !name.is_empty()
+            && self.editing
+            && self.kind == "quotation"
+            && bilibi_authz::holds(&**db.get().await?, scope, bilibi_company::CREATE).await?
+        {
+            choices.push(bilibi_ui::PickerHit {
+                value: format!("new-company:{name}"),
+                label: format!("Create company “{name}”"),
+                kind_label: String::new(),
+                instant: None,
+            });
+        }
         let mut picker = RecordPicker::new(
             id,
             "form",
             "customer",
             "Customer",
             &query,
-            &self.records.picker_hits(&hits),
+            &choices,
             selected,
             ("pick_customer", "clear_customer"),
             errors.to_vec(),
@@ -341,6 +372,42 @@ impl DocState {
         credential: &str,
         raw: &str,
     ) -> Result<()> {
+        let created;
+        let raw = if let Some(name) = raw.strip_prefix("new-company:") {
+            if !self.editing
+                || self.kind != "quotation"
+                || self.form.get("customer_search").map(|query| query.trim()) != Some(name)
+                || name.is_empty()
+            {
+                return Ok(());
+            }
+            let call = Call {
+                scope,
+                credential,
+                service: PAGES,
+                event: "pick_customer",
+                contract: "core.company.create",
+            };
+            let result = match self
+                .contracts
+                .submit(db, &call, json!({"name": name}))
+                .await
+            {
+                Ok(result) => result,
+                Err(error) => {
+                    self.errors
+                        .insert("customer".into(), vec![contract_error_message(&error)]);
+                    return Ok(());
+                }
+            };
+            let id = result["result"]["record"]["id"]
+                .as_i64()
+                .ok_or(Error::Internal)?;
+            created = format!("company:{id}");
+            created.as_str()
+        } else {
+            raw
+        };
         let Some((kind, id_str)) = raw.split_once(':') else {
             return Err(Error::Invalid);
         };

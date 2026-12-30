@@ -44,6 +44,45 @@ pub(super) fn document_fields() -> &'static [RecordField] {
     doc_fields::ALL
 }
 
+fn list_filters_hide_rows(state: &DocState) -> bool {
+    !state.list.search.trim().is_empty()
+        || state
+            .list
+            .filters
+            .get("status")
+            .is_some_and(|status| !status.is_empty())
+}
+
+fn empty_list_copy(kind: &str, filtered: bool) -> (&'static str, &'static str) {
+    let (none_yet, add, matched) = match kind {
+        "quotation" => (
+            "No quotations yet",
+            "Add a quotation.",
+            "No quotations match these filters.",
+        ),
+        "delivery" => (
+            "No delivery orders yet",
+            "Add a delivery order.",
+            "No delivery orders match these filters.",
+        ),
+        "return" => (
+            "No sales returns yet",
+            "Add a sales return.",
+            "No sales returns match these filters.",
+        ),
+        _ => (
+            "No sales orders yet",
+            "Add a sales order.",
+            "No sales orders match these filters.",
+        ),
+    };
+    if filtered {
+        (matched, "")
+    } else {
+        (none_yet, add)
+    }
+}
+
 fn external_notice(state: &DocState) -> String {
     let Some(record) = state.record.as_ref() else {
         return String::new();
@@ -71,6 +110,7 @@ pub(super) fn render_view(state: &DocState) -> Result<Html> {
     let mut lines_card_actions = Html::EMPTY;
     let mut detail = Html::EMPTY;
     let mut shipping_html = Html::EMPTY;
+    let mut shipping_detail_open = false;
     let mut custom_html = Html::EMPTY;
     let mut history = Html::EMPTY;
     let mut delivery_link = String::new();
@@ -79,6 +119,24 @@ pub(super) fn render_view(state: &DocState) -> Result<Html> {
     if let Some(record) = &state.record {
         detail = render_detail_facts(state, record)?;
         shipping_html = render_shipping_facts(state, record)?;
+        shipping_detail_open = crate::shipping::TEXT_FIELDS
+            .iter()
+            .any(|(k, ..)| !text(&record.shipping, k).is_empty())
+            || record.shipping["container_count"].as_i64().is_some()
+            || !text(&record.shipping, "etd").is_empty()
+            || !text(&record.shipping, "eta").is_empty()
+            || [
+                "ship_container_type",
+                "ship_container_count",
+                "ship_vessel_voyage",
+                "ship_seal_number",
+                "ship_port_of_loading",
+                "ship_port_of_discharge",
+                "ship_etd",
+                "ship_eta",
+            ]
+            .iter()
+            .any(|k| state.statuses.get(k).lasting());
         if !state.detail_custom_facts.is_empty() {
             let items = state
                 .detail_custom_facts
@@ -94,11 +152,6 @@ pub(super) fn render_view(state: &DocState) -> Result<Html> {
                 items,
             })?;
         }
-        let can_edit_draft_lines = state.manage
-            && record.status == "draft"
-            && matches!(state.kind, "quotation" | "order")
-            && !crate::external::is_marked(record);
-
         if record.kind == "order" && record.status == "confirmed" {
             let has_available = record.facts["lines"].as_array().is_some_and(|lines| {
                 lines.iter().any(|l| {
@@ -129,12 +182,12 @@ pub(super) fn render_view(state: &DocState) -> Result<Html> {
         }
 
         if let Some(lines) = record.facts["lines"].as_array() {
-            if can_edit_draft_lines {
+            if state.can_edit_draft_lines(record) {
                 let tc = state.tax_codes.as_deref();
                 body = super::documents_grid::render_lines_worksheet(
                     record,
                     state.grid_lines(record).unwrap_or(lines),
-                    tc,
+                    state.line_tax.grid_default.as_ref(),
                     state.places,
                 )?;
                 lines_card_actions = super::documents_grid::render_tax_codes_strip(tc)?;
@@ -260,16 +313,14 @@ pub(super) fn render_view(state: &DocState) -> Result<Html> {
         table.caption = title_for_kind(state.kind);
         table.framed = false;
         if state.rows.is_empty() {
-            table.empty = Some(TableEmpty::State(EmptyState::missing(
-                "No records here",
-                "Create a record or change the filters.",
-            )));
+            let (title, detail) = empty_list_copy(state.kind, list_filters_hide_rows(state));
+            table.empty = Some(TableEmpty::State(EmptyState::missing(title, detail)));
         }
         body = render(&table)?;
     }
 
     let search_placeholder = match state.kind {
-        "delivery" => "Search number, customer, or packing no…",
+        "delivery" => "Search number, customer, sales order, or packing no…",
         _ => "Search number, customer, or reference…",
     };
     let mut controls = vec![ToolbarControl::search(
@@ -545,6 +596,22 @@ pub(super) fn render_view(state: &DocState) -> Result<Html> {
             header_actions.push(&super::documents_facts::render_invoice_header_action(
                 state, record,
             )?);
+            if state.manage && !delivery_link.is_empty() {
+                header_actions.push(&render(&Button {
+                    id: "order-delivery",
+                    href: &delivery_link,
+                    body: Html::text("+ Delivery order"),
+                    ..Button::default()
+                })?);
+            }
+            if !return_link.is_empty() {
+                header_actions.push(&render(&Button {
+                    id: "order-return",
+                    href: &return_link,
+                    body: Html::text("+ Sales return"),
+                    ..Button::default()
+                })?);
+            }
             if state.kind == "order" && state.manage {
                 header_actions.push(&render(&Button {
                     id: "commerce-copy-to-quotation",
@@ -620,8 +687,6 @@ pub(super) fn render_view(state: &DocState) -> Result<Html> {
         kind: state.kind,
         counter_sale,
         on_account: state.can_sell_on_account,
-        delivery_link,
-        return_link,
         external_notice: external_notice(state),
         invoice_notice: state.invoice_notice.clone(),
         invoice_pending: state.invoice_receiver_mounted
@@ -630,7 +695,6 @@ pub(super) fn render_view(state: &DocState) -> Result<Html> {
         can_save_source: state.source.is_some(),
         record_id: state.id.map(|id| id.to_string()).unwrap_or_default(),
         is_detail: state.id.is_some(),
-        manage: state.manage,
         editing: state.editing,
         flash,
         fields: create_fields(state),
@@ -699,7 +763,7 @@ pub(super) fn render_view(state: &DocState) -> Result<Html> {
         } else {
             None
         },
-        order_tax_baselines: if state.kind == "order" {
+        line_tax_baselines: if matches!(state.kind, "quotation" | "order") {
             (0..state.line_count)
                 .map(|i| {
                     (
@@ -732,6 +796,7 @@ pub(super) fn render_view(state: &DocState) -> Result<Html> {
         lines_card_actions,
         detail,
         shipping_html,
+        shipping_detail_open,
         custom_html,
         history,
         toolbar,
@@ -771,14 +836,11 @@ struct View<'a> {
     counter_sale: bool,
     on_account: bool,
     record_id: String,
-    delivery_link: String,
-    return_link: String,
     external_notice: String,
     invoice_notice: String,
     invoice_pending: bool,
     can_save_source: bool,
     is_detail: bool,
-    manage: bool,
     editing: bool,
     flash: FlashMap<'a>,
     fields: Vec<Field>,
@@ -794,7 +856,7 @@ struct View<'a> {
     line_price_baselines: Vec<&'a str>,
     lines_card_id: String,
     order_prices_include_tax_baseline: Option<&'a str>,
-    order_tax_baselines: Vec<(&'a str, &'a str)>,
+    line_tax_baselines: Vec<(&'a str, &'a str)>,
     source_lines: Vec<Html>,
     pickers: Vec<Html>,
     line_count: usize,
@@ -806,6 +868,7 @@ struct View<'a> {
     lines_card_actions: Html,
     detail: Html,
     shipping_html: Html,
+    shipping_detail_open: bool,
     custom_html: Html,
     history: Html,
     toolbar: Html,

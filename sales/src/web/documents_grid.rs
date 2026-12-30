@@ -55,23 +55,12 @@ pub(super) fn render_tax_codes_strip(tax_codes: Option<&[TaxCode]>) -> Result<Ht
 pub(super) fn render_lines_worksheet(
     record: &Record,
     lines: &[Value],
-    tax_codes: Option<&[TaxCode]>,
+    default: Option<&TaxCode>,
     places: u32,
 ) -> Result<Html> {
-    let tax_placeholder = tax_codes
-        .and_then(|codes| codes.first())
-        .map(|tc| tc.code.as_str())
-        .unwrap_or("NONE");
-    let (amount_formula, tax_formula) =
-        if record.facts.get("prices_include_tax") == Some(&Value::Bool(true)) {
-            (
-                "(quantity * unit_price) * 100 / (100 + tax_rate)",
-                "(quantity * unit_price) - subtotal",
-            )
-        } else {
-            ("quantity * unit_price", "subtotal * tax_rate / 100")
-        };
-    let columns = vec![
+    // Placeholders also appear on saved rows with blank cells. Only supply tax
+    // when the worksheet promotes a new row, never as a hint on an existing one.
+    let mut columns = vec![
         WorksheetColumn::text("description", "Description")
             .width("min-w-56")
             .placeholder("Type item or paste rows from Excel…")
@@ -90,16 +79,31 @@ pub(super) fn render_lines_worksheet(
             .decimals(4),
         WorksheetColumn::text("tax_code", "Tax code")
             .width("w-24 min-w-24")
-            .placeholder(tax_placeholder)
-            .default_value("NONE"),
+            .default_value(default.map_or("NONE", |tax| tax.code.as_str())),
         WorksheetColumn::number("tax_rate", "Tax %")
+            .placeholder("")
             .width("w-24 min-w-24")
-            .default_value("0"),
-        // Tax is worked out from the rounded amount, as the save does.
-        WorksheetColumn::computed("subtotal", "Amount", amount_formula).width("w-24"),
-        WorksheetColumn::computed("tax_total", "Tax", tax_formula).width("w-24"),
-        WorksheetColumn::computed("total", "Total", "subtotal + tax_total").width("w-28"),
+            .default_value(
+                default.map_or_else(|| "0".into(), |tax| tax.rate.normalize().to_string()),
+            ),
     ];
+    // The worksheet rounds each computed column before the next one reads it.
+    // Match line::amounts, including half-cent ties where tax must round first.
+    if record.facts["prices_include_tax"] == true {
+        columns.extend([
+            WorksheetColumn::computed("total", "Total", "quantity * unit_price"),
+            WorksheetColumn::computed("tax_total", "Tax", "total * tax_rate / (100 + tax_rate)")
+                .width("w-24"),
+            WorksheetColumn::computed("subtotal", "Before tax", "total - tax_total").width("w-24"),
+        ]);
+    } else {
+        columns.extend([
+            WorksheetColumn::computed("subtotal", "Amount", "quantity * unit_price").width("w-24"),
+            WorksheetColumn::computed("tax_total", "Tax", "subtotal * tax_rate / 100")
+                .width("w-24"),
+            WorksheetColumn::computed("total", "Total", "subtotal + tax_total"),
+        ]);
+    }
     let rows = lines
         .iter()
         .map(|l| {
@@ -397,6 +401,13 @@ fn stored_lines_match(record: &Record, lines: &[Value]) -> bool {
 }
 
 impl DocState {
+    pub(super) fn can_edit_draft_lines(&self, record: &Record) -> bool {
+        self.manage
+            && record.status == "draft"
+            && matches!(self.kind, "quotation" | "order")
+            && !crate::external::is_marked(record)
+    }
+
     /// The refused lines stay in the grid as typed, so the wrong value can be
     /// corrected. Any later save of the document replaces them.
     pub(super) fn grid_lines(&self, record: &Record) -> Option<&Vec<Value>> {

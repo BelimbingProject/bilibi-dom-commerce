@@ -14,12 +14,10 @@
 {% if !email_status_html.is_empty() %}{{ email_status_html }}{% endif %}
 {% if !invoice_notice.is_empty() %}{% call feedback::alert(kind=bilibi_ui::StatusKind::Error) %}{{ invoice_notice }}{% endcall %}{% elif invoice_pending %}{% call feedback::alert(kind=bilibi_ui::StatusKind::Info) %}Creating draft invoice…{% endcall %}{% endif %}
 {% if !external_notice.is_empty() %}{% call feedback::alert(kind=bilibi_ui::StatusKind::Info) %}{{ external_notice }}{% endcall %}{% endif %}
-{% if manage && !delivery_link.is_empty() %}{% call ui::action_link(id="order-delivery",icon="",title="Create a delivery order",href=delivery_link) %}+ Delivery order{% endcall %}{% endif %}
-{% if !return_link.is_empty() %}{% call ui::action_link(id="order-return",icon="",title="Create a sales return",href=return_link) %}+ Sales return{% endcall %}{% endif %}
 {{ header_panels }}
 {% call ui::card(id="commerce-record",title="Details") %}{{ detail }}{% endcall %}
 {% if !shipping_html.is_empty() %}
-{% call ui::card(id="commerce-shipping",title="Shipping details") %}{{ shipping_html }}{% endcall %}
+{% call ui::expandable_card(id="commerce-shipping",title="Shipping details",summary="Container, vessel, seal, ports, ETD and ETA",open=shipping_detail_open) %}{{ shipping_html }}{% endcall %}
 {% endif %}
 {% if !custom_html.is_empty() %}
 {% call ui::card(id="commerce-custom-fields",title="Custom fields") %}{{ custom_html }}{% endcall %}
@@ -51,7 +49,7 @@
 {% if let Some(baseline) = order_prices_include_tax_baseline %}
 <input type="hidden" data-filled-value name="form[prices_include_tax_baseline]" value="{{ baseline }}" />
 {% endif %}
-{% for (code, rate) in order_tax_baselines %}
+{% for (code, rate) in line_tax_baselines %}
 <input type="hidden" name="form[line_{{ loop.index0 }}_tax_code_baseline]" value="{{ code }}" />
 <input type="hidden" data-filled-value name="form[line_{{ loop.index0 }}_tax_rate_baseline]" value="{{ rate }}" />
 {% endfor %}

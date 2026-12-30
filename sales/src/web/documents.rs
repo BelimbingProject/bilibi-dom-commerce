@@ -94,7 +94,7 @@ pub(super) struct DocState {
     pub(super) payment_term_choices: Vec<Choice>,
     pub(super) incoterms: Vec<Incoterm>,
     pub(super) payment_terms: Vec<PaymentTerm>,
-    pub(super) order_tax: super::documents_pickers::OrderTaxState,
+    pub(super) line_tax: super::documents_pickers::LineTaxState,
     pub(super) line_prices: super::documents_pricing::LinePriceState,
     pub(super) grid_generation: u64,
     pub(super) tax_codes: Option<Vec<bilibi_ports::TaxCode>>,
@@ -128,6 +128,8 @@ pub(super) struct DocState {
     /// Today where the person works, for a new document's pricing date.
     pub(super) today: String,
     pub(super) related: Option<(i64, String)>,
+    /// Delivery orders opened from this sales order: id, number, status.
+    pub(super) deliveries: Vec<(i64, String, String)>,
     pub(super) column_params: HashMap<String, String>,
     pub(super) columns_open: bool,
     pub(super) rows: Vec<Record>,
@@ -250,7 +252,7 @@ impl DocState {
             payment_term_choices: Vec::new(),
             incoterms: Vec::new(),
             payment_terms: Vec::new(),
-            order_tax: Default::default(),
+            line_tax: Default::default(),
             line_prices: Default::default(),
             grid_generation: 0,
             tax_codes: None,
@@ -279,6 +281,7 @@ impl DocState {
             display: DisplayContext::anonymous(),
             today: String::new(),
             related: None,
+            deliveries: Vec::new(),
             column_params: q.clone(),
             columns_open: false,
             rows: vec![],
@@ -510,14 +513,7 @@ impl DocState {
                     .iter()
                     .map(|t| Choice::new(&t.description, &t.code).detail(&t.code))
                     .collect();
-                if !(self.editing && self.kind == "order") {
-                    self.tax_codes = self.sales.tax_codes(db, s, co).await?;
-                }
-            } else {
-                self.tax_codes = None;
             }
-        } else {
-            self.tax_codes = None;
         }
 
         if let Some(id) = self.id {
@@ -540,6 +536,20 @@ impl DocState {
                 ).await?,
                 _ => None,
             }.map(|row| Ok::<_,Error>((row.try_get(0)?, row.try_get(1)?))).transpose()?;
+            self.deliveries = if self.kind == "order" {
+                c.query(
+                    "SELECT id, number::text, status FROM commerce_sales_documents WHERE tenant_id=$1 AND company_id=$2 AND kind='delivery' AND (facts->>'order_id')::bigint=$3 ORDER BY number",
+                    &[&s.tenant(), &company, &id],
+                )
+                .await?
+                .iter()
+                .map(|row| {
+                    Ok::<_, Error>((row.try_get(0)?, row.try_get(1)?, row.try_get(2)?))
+                })
+                .collect::<Result<Vec<_>>>()?
+            } else {
+                Vec::new()
+            };
             self.places = self
                 .currencies
                 .get(&**c, s, text(&record.facts, "currency_code"))
@@ -603,6 +613,8 @@ impl DocState {
                 let link = crate::invoice::link(&**c, s.tenant(), record.company_id, record.id)
                     .await
                     .map_err(|_| Error::Internal)?;
+                self.invoice_watch
+                    .set_waiting(link.requested && link.document_id.is_none());
                 self.invoice_draft = link.requested;
                 self.invoice_document_id = link.document_id;
                 self.invoice_blocked = link.blocked;
@@ -777,8 +789,10 @@ impl DocState {
         // After receive_drop: a dropped customer opens the form during this load.
         self.can_post_counter_sale = false;
         self.can_sell_on_account = false;
+        if matches!(self.kind, "quotation" | "order") && (self.editing || self.id.is_some()) {
+            self.load_line_tax(db, s).await?;
+        }
         if self.editing && self.kind == "order" {
-            self.load_order_tax(db, s).await?;
             if let Some(company) = self.writing_company(s) {
                 let c = db.get().await?;
                 self.load_rights(&**c, s, Some(company)).await?;
@@ -848,7 +862,7 @@ impl DocState {
     pub(super) fn open_new(&mut self) {
         self.editing = true;
         self.form.clear();
-        self.order_tax.clear();
+        self.line_tax.clear();
         self.line_prices.clear();
         self.form.insert("price_on".into(), self.today.clone());
         self.errors.clear();

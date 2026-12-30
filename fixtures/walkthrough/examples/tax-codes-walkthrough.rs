@@ -1081,6 +1081,32 @@ async fn main() -> Result<()> {
         "duplicating a quotation with a deactivated tax code succeeds",
     )?;
 
+    write(
+        db,
+        &plans,
+        &manager,
+        "base.settings_editor.company.set",
+        json!({"company_id": COMPANY, "key": "commerce.sales.default_tax_code", "value": "sst8"}),
+    )
+    .await?;
+    let taxed_product = write(
+        db,
+        &plans,
+        &manager,
+        "core.product.create",
+        json!({"code": "TAX-COUNTER", "name": "Taxed counter bun", "kind": "goods", "base_unit": "piece"}),
+    )
+    .await?;
+    let taxed_product_id = taxed_product["id"].as_i64().ok_or(Error::Invalid)?;
+    write(
+        db,
+        &plans,
+        &manager,
+        "commerce.sales.product_rule.save",
+        json!({"company_id": COMPANY, "product_id": taxed_product_id, "default_tax_code": "SST6"}),
+    )
+    .await?;
+
     // (h) UI/HTML & Worksheet proof:
     //     1. Detail page renders active tax codes badge strip (SST6 6%, SST8 8%, NONE 0%)
     //        and does NOT list deactivated OLD6 in active badges.
@@ -1118,6 +1144,23 @@ async fn main() -> Result<()> {
             && detail_html.contains("NONE 0%"),
         "draft quotation detail page renders active company tax codes (SST6 6%, SST8 8%, NONE 0%)",
     )?;
+
+    let columns = detail_html
+        .split_once("data-columns=\"")
+        .and_then(|(_, rest)| rest.split_once('"'))
+        .ok_or(Error::Invalid)?
+        .0
+        .replace("&#34;", "\"")
+        .replace("&quot;", "\"");
+    let columns: Vec<Value> = serde_json::from_str(&columns).map_err(|_| Error::Invalid)?;
+    for (key, expected) in [("tax_code", "SST8"), ("tax_rate", "8")] {
+        check(
+            columns
+                .iter()
+                .any(|col| col["key"] == key && col["default_value"] == expected),
+            "new and pasted draft quotation rows start with the company code and rate",
+        )?;
+    }
 
     // Worksheet save_grid_lines: preserve OLD6/6% + auto-fill sst8 with blank tax_rate.
     let ws_rows = json!([
@@ -1229,6 +1272,35 @@ async fn main() -> Result<()> {
         "New quotation form renders active tax codes in line_0_tax_code select",
     )?;
 
+    check(
+        new_body
+            .html
+            .contains(r#"name="form[line_0_tax_code_baseline]" value="SST8""#)
+            && new_body
+                .html
+                .contains(r#"name="form[line_0_tax_rate_baseline]" value="8""#)
+            && !new_body.html.contains("form[prices_include_tax]"),
+        "new quotation uses the company tax without the order pricing switch",
+    )?;
+    let pick = json!({"type": "pick_product_0", "record": format!("product:{taxed_product_id}")});
+    let picked = list_state
+        .update(LiveRequest {
+            db,
+            scope: &manager,
+            credential: &credential,
+            input: LiveInput::Event(&pick),
+        })
+        .await?;
+    check(
+        picked
+            .html
+            .contains(r#"name="form[line_0_tax_code_baseline]" value="SST6""#)
+            && picked
+                .html
+                .contains(r#"name="form[line_0_tax_rate_baseline]" value="6""#),
+        "choosing a product replaces the automatic company tax with its own tax",
+    )?;
+
     let draft_body = list_state
         .update(LiveRequest {
             db,
@@ -1237,36 +1309,25 @@ async fn main() -> Result<()> {
             input: LiveInput::Event(&json!({
                 "type": "draft",
                 "form[company_id]": COMPANY.to_string(),
+                "form[line_0_tax_code_baseline]": "SST6",
+                "form[line_0_tax_rate_baseline]": "6",
                 "form[line_0_tax_code]": "SST8",
-                "form[line_0_tax_rate]": ""
+                "form[line_0_tax_rate]": "6"
             })),
         })
         .await?;
     check(
-        draft_body.html.contains("name=\"form[line_0_tax_rate]\"")
-            && draft_body.html.contains("value=\"8\""),
+        draft_body
+            .html
+            .contains(r#"name="form[line_0_tax_code_baseline]" value="SST8""#)
+            && draft_body
+                .html
+                .contains(r#"name="form[line_0_tax_rate_baseline]" value="8""#),
         "Selecting SST8 in the quotation form auto-populates line_0_tax_rate with 8",
     )?;
 
     // A counter sale line with `tax_code: null` is 0%; only an absent key takes
     // the product default.
-    let taxed_product = write(
-        db,
-        &plans,
-        &manager,
-        "core.product.create",
-        json!({"code": "TAX-COUNTER", "name": "Taxed counter bun", "kind": "goods", "base_unit": "piece"}),
-    )
-    .await?;
-    let taxed_product_id = taxed_product["id"].as_i64().ok_or(Error::Invalid)?;
-    write(
-        db,
-        &plans,
-        &manager,
-        "commerce.sales.product_rule.save",
-        json!({"company_id": COMPANY, "product_id": taxed_product_id, "default_tax_code": "SST6"}),
-    )
-    .await?;
     let counter = write(
         db,
         &plans,

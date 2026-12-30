@@ -123,10 +123,7 @@ impl DocState {
                         .unwrap_or_default());
                 }
                 let rate = format!("line_{i}_tax_rate");
-                if self.kind != "order"
-                    || self.tax_codes.is_none()
-                    || self.order_tax.overrides.contains(&rate)
-                {
+                if self.tax_codes.is_none() || self.line_tax.overrides.contains(&rate) {
                     line["tax_rate"] = json!(self.form.get(&rate).map_or("", String::as_str));
                 }
                 let tax_code = self
@@ -163,8 +160,8 @@ impl DocState {
                     || *k == "contact"
                     || (k.starts_with("line_")
                         && (k.ends_with("_product")
-                            || (self.kind == "order"
-                                && (k.ends_with("_tax_code") || k.ends_with("_tax_rate")))))
+                            || k.ends_with("_tax_code")
+                            || k.ends_with("_tax_rate")))
                     || self
                         .custom_defs
                         .iter()
@@ -180,8 +177,6 @@ impl DocState {
         if matches!(self.kind, "quotation" | "order") {
             self.line_prices
                 .reconcile_posted(self.line_count, &self.form, &mut next);
-        }
-        if self.kind == "order" {
             for i in 0..self.line_count {
                 for field in ["tax_code", "tax_rate"] {
                     let key = format!("line_{i}_{field}");
@@ -190,15 +185,17 @@ impl DocState {
                         continue;
                     };
                     if field == "tax_rate" && value.trim().is_empty() {
-                        self.order_tax.overrides.remove(&key);
+                        self.line_tax.overrides.remove(&key);
                     } else if baseline.as_deref() != Some(value.as_str()) {
-                        self.order_tax.overrides.insert(key);
-                    } else if !self.order_tax.overrides.contains(&key) {
+                        self.line_tax.overrides.insert(key);
+                    } else if !self.line_tax.overrides.contains(&key) {
                         *value = self.form.get(&key).cloned().unwrap_or_default();
                     }
                 }
             }
-            self.order_tax
+        }
+        if self.kind == "order" {
+            self.line_tax
                 .reconcile_posted_prices_include_tax(&self.form, &mut next);
         }
         self.form = next;
@@ -229,7 +226,7 @@ impl DocState {
                 self.editing = false;
                 self.errors.clear();
                 self.form.clear();
-                self.order_tax.clear();
+                self.line_tax.clear();
                 self.line_prices.clear();
                 if self.id.is_none() {
                     if let Some(id) = out["id"].as_i64().or_else(|| out["result"]["id"].as_i64()) {
@@ -366,13 +363,6 @@ impl DocState {
                 if self.editing {
                     self.flash = None;
                 }
-                let prev_codes: Vec<Option<String>> = if self.kind == "quotation" {
-                    (0..self.line_count)
-                        .map(|i| self.form.get(&format!("line_{i}_tax_code")).cloned())
-                        .collect()
-                } else {
-                    Vec::new()
-                };
                 self.apply_posted_form(v);
                 if matches!(self.kind, "delivery" | "return") {
                     let wanted_co = self.writing_company(scope);
@@ -384,18 +374,6 @@ impl DocState {
                     }
                 }
                 self.apply_customer_choice(db, scope).await?;
-                if let Some(codes) = self.tax_codes.as_deref() {
-                    for (i, prev) in prev_codes.iter().enumerate() {
-                        let next = self.form.get(&format!("line_{i}_tax_code")).cloned();
-                        super::documents_facts::sync_tax_rate_for_code(
-                            codes,
-                            prev.as_deref(),
-                            next.as_deref(),
-                            &mut self.form,
-                            &format!("line_{i}_tax_rate"),
-                        );
-                    }
-                }
                 self.errors.clear();
             }
             "pick_customer" => {
@@ -512,8 +490,8 @@ impl DocState {
                     }
                     return Ok(());
                 }
-                if self.kind == "order" && !self.copies_quotation() {
-                    self.load_order_tax(db, scope).await?;
+                if matches!(self.kind, "quotation" | "order") && !self.copies_quotation() {
+                    self.load_line_tax(db, scope).await?;
                 }
                 let mut input = self.input(scope);
                 let intent = text(v, "intent");

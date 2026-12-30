@@ -23,6 +23,7 @@ mod counter_sale;
 mod delivery_lots;
 mod duplicate;
 mod external_source;
+mod history;
 mod line_patch;
 mod margins;
 mod order_port;
@@ -32,6 +33,7 @@ mod quotation_port;
 mod quotation_print_email;
 mod reads;
 mod roles;
+mod shipped_lines;
 mod unit_price;
 mod worksheet_grid;
 
@@ -862,6 +864,9 @@ pub async fn run_scenarios(url: &str, counter_only: bool) -> Result<()> {
         }),
     )
     .await?;
+    if has_supply_chain {
+        shipped_lines::verify(db, &services, &manager, order_id, packing_id_1).await?;
+    }
     let ship_rev = shipped["record"]["revision"]
         .as_i64()
         .ok_or(Error::Invalid)?;
@@ -1149,6 +1154,7 @@ pub async fn run_scenarios(url: &str, counter_only: bool) -> Result<()> {
     .await?;
 
     margins::run(db, &services, &plans, &manager, &grants, &admin).await?;
+    history::run(db, &services, &plans, &manager, &grants, &admin).await?;
 
     println!("ALL WALKTHROUGH CHECKS PASSED");
     Ok(())

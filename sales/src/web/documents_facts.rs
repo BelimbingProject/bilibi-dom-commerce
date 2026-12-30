@@ -6,7 +6,7 @@ use crate::{prepare::text, shipping, Record};
 use bilibi_database::Result;
 use bilibi_ui::*;
 use rust_decimal::Decimal;
-use std::{collections::HashMap, str::FromStr};
+use std::str::FromStr;
 
 fn tax_code_choices(codes: &[bilibi_ports::TaxCode], current: &str) -> Vec<Choice> {
     let mut options = Vec::with_capacity(codes.len() + 2);
@@ -31,25 +31,6 @@ fn tax_code_choices(codes: &[bilibi_ports::TaxCode], current: &str) -> Vec<Choic
         options.push(Choice::new(format!("{trimmed} (inactive)"), trimmed));
     }
     options
-}
-
-pub(super) fn sync_tax_rate_for_code(
-    codes: &[bilibi_ports::TaxCode],
-    prev_code: Option<&str>,
-    new_code: Option<&str>,
-    form: &mut HashMap<String, String>,
-    rate_key: &str,
-) {
-    let prev = prev_code.map(str::trim).unwrap_or("");
-    let next = new_code.map(str::trim).unwrap_or("");
-    if prev.eq_ignore_ascii_case(next) {
-        return;
-    }
-    if let Some(tc) = codes.iter().find(|tc| tc.code.eq_ignore_ascii_case(next)) {
-        form.insert(rate_key.into(), tc.rate.normalize().to_string());
-    } else if next.is_empty() || next.eq_ignore_ascii_case("NONE") {
-        form.insert(rate_key.into(), "0".into());
-    }
 }
 
 pub(super) fn form_field(state: &DocState, key: &str, label: &str) -> Field {
@@ -299,6 +280,32 @@ pub(super) fn order_delivery_summary(record: &Record) -> Option<&'static str> {
     } else {
         "Not shipped"
     })
+}
+
+/// Summary plus a link for every delivery order on this sales order.
+fn render_order_deliveries(state: &DocState, record: &Record) -> Result<Option<Html>> {
+    let summary = order_delivery_summary(record);
+    if summary.is_none() && state.deliveries.is_empty() {
+        return Ok(None);
+    }
+    let mut value = summary.map(Html::text).unwrap_or(Html::EMPTY);
+    for (id, number, status) in &state.deliveries {
+        if !value.is_empty() {
+            value.push(&Html::text(" · "));
+        }
+        let href = format!("/commerce/delivery-orders/{id}");
+        let record_id = id.to_string();
+        let label = format!("#{number} {}", title_case(status));
+        value.push(&render(&RecordLink {
+            workspace: state.framed,
+            kind: crate::MODULE,
+            record_id: &record_id,
+            href: &href,
+            class: "",
+            body: Html::text(&label),
+        })?);
+    }
+    Ok(Some(value))
 }
 
 pub(super) fn render_detail_facts(state: &DocState, record: &Record) -> Result<Html> {
@@ -592,13 +599,13 @@ pub(super) fn render_detail_facts(state: &DocState, record: &Record) -> Result<H
         }
     }
     if state.kind == "order" && record.status == "confirmed" {
-        if let Some(summary) = order_delivery_summary(record) {
+        if let Some(value) = render_order_deliveries(state, record)? {
             facts.insert(
                 1,
                 Fact {
                     title: "Delivery",
                     id: "delivery",
-                    value: Html::text(summary),
+                    value,
                 },
             );
         }
