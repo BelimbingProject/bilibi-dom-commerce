@@ -145,12 +145,16 @@ pub(super) async fn run(
             db,
             scope,
             credential,
-            input: LiveInput::Event(&tap),
+            input: LiveInput::Event(
+                &json!({"type":"counter_scan","form[product_search]":"COUNTER-TIER"}),
+            ),
         })
         .await?
         .html;
     check(
-        !next.contains("counter-customer-chosen")
+        next.contains("counter-pay-card")
+            && !next.contains(r#"value="COUNTER-TIER""#)
+            && !next.contains("counter-customer-chosen")
             && !next.contains("abandoned-order")
             && !next.contains("old-card"),
         "adding the same product starts with no chosen customer or old references",
@@ -205,8 +209,11 @@ pub(super) async fn run(
                 "payment restores the company tax setting",
             )?;
             check(
-                result.html.contains("counter-last-receipt"),
-                "the new basket produces a receipt",
+                result
+                    .html
+                    .contains(r#"id="counter-last-receipt" target="_blank""#)
+                    && result.html.contains("counter-today-MYR"),
+                "the receipt opens separately and the cashier can check today's takings",
             )?;
         }
     }
@@ -333,10 +340,20 @@ pub(super) async fn run(
                 input: LiveInput::Params(&empty_query),
             })
             .await?;
-        let order_undo = json!({
-            "type": "undo_counter_sale",
-            "sale": format!("{COMPANY}:{order_id}"),
-        });
+        let sale = format!("{COMPANY}:{order_id}");
+        let asked = order_state
+            .update(LiveRequest {
+                db,
+                scope,
+                credential,
+                input: LiveInput::Event(&json!({"type":"ask_counter_undo", "sale":sale})),
+            })
+            .await?;
+        check(
+            asked.html.contains("counter-undo-confirmation"),
+            "Undo sale asks before reversing the order",
+        )?;
+        let order_undo = json!({"type":"undo_counter_sale", "sale":sale});
         let undone_order = page_write::during(
             page_write::Event {
                 service: "commerce/sales.pages",
@@ -453,7 +470,20 @@ async fn check_cash_undo_wording(
             )
             .await?
             .get(0);
-        let undo = json!({"type":"counter_undo", "sale":format!("{COMPANY}:{id}")});
+        let sale = format!("{COMPANY}:{id}");
+        let asked = state
+            .update(LiveRequest {
+                db,
+                scope,
+                credential,
+                input: LiveInput::Event(&json!({"type":"ask_counter_undo", "sale":sale})),
+            })
+            .await?;
+        check(
+            asked.html.contains("counter-undo-confirmation"),
+            "Undo sale asks before reversing the last sale",
+        )?;
+        let undo = json!({"type":"counter_undo", "sale":sale});
         let undone = page_write::during(
             page_write::Event {
                 service: "commerce/sales.pages",

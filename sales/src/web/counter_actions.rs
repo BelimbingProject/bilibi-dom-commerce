@@ -22,6 +22,8 @@ fn plain_amount(typed: &str) -> String {
     bilibi_locale::ungrouped(typed).unwrap_or_else(|| typed.to_owned())
 }
 
+const UNDO_ELSEWHERE: &str = "Open the sale you meant to undo in Sales orders.";
+
 impl DocState {
     pub(super) fn can_sell_at_counter(&self) -> bool {
         self.manage && self.confirm
@@ -46,12 +48,27 @@ impl DocState {
                 }
                 Ok(true)
             }
-            "counter_search" => {
+            "counter_search" | "counter_scan" => {
                 let form = posted(v);
                 self.counter.search = form
                     .get("product_search")
                     .map(|s| s.chars().take(100).collect())
                     .unwrap_or_default();
+                if event == "counter_scan"
+                    && self.can_sell_at_counter()
+                    && !self.counter.search.trim().is_empty()
+                {
+                    let client = db.get().await?;
+                    if let Some(product) = self
+                        .products
+                        .active_by_code(&**client, scope, self.counter.search.trim())
+                        .await?
+                    {
+                        self.flash = None;
+                        self.counter
+                            .add_product(product.id, product.name, product.base_unit);
+                    }
+                }
                 Ok(true)
             }
             "counter_toggle_tax" => {
@@ -66,7 +83,9 @@ impl DocState {
                     .ok()
                     .or_else(|| text(v, "value").parse::<i64>().ok())
                     .unwrap_or(0);
-                self.counter.tap_product(pid);
+                if self.can_sell_at_counter() {
+                    self.counter.tap_product(pid);
+                }
                 Ok(true)
             }
             "counter_inc_line" | "counter_dec_line" | "counter_remove_line" => {
@@ -167,6 +186,20 @@ impl DocState {
                     self.submit_counter_pay(db, scope, credential, text(v, "key"))
                         .await?;
                 }
+                Ok(true)
+            }
+            "ask_counter_undo" => {
+                self.counter.confirming_undo = self
+                    .undo_target()
+                    .filter(|(company, id, _)| text(v, "sale") == format!("{company}:{id}"))
+                    .map(|(_, id, _)| id);
+                if self.counter.confirming_undo.is_none() {
+                    self.flash = Some((StatusKind::Error, UNDO_ELSEWHERE.into()));
+                }
+                Ok(true)
+            }
+            "cancel_counter_undo" => {
+                self.counter.confirming_undo = None;
                 Ok(true)
             }
             "counter_undo" | "undo_counter_sale" => {
@@ -395,15 +428,26 @@ impl DocState {
         event: &str,
         v: &Value,
     ) -> Result<()> {
+        // A supervisor's dialog was opened for one named sale; a seller's form names it itself.
+        let confirmed = self.counter.confirming_undo.take();
         let Some((company, id, expected)) = self.undo_target().filter(|(company, id, expected)| {
-            event == *expected && text(v, "sale") == format!("{company}:{id}")
+            event == *expected
+                && (confirmed == Some(*id) || text(v, "sale") == format!("{company}:{id}"))
         }) else {
-            self.flash = Some((
-                StatusKind::Error,
-                "Open the sale you meant to undo in Sales orders.".into(),
-            ));
+            self.flash = Some((StatusKind::Error, UNDO_ELSEWHERE.into()));
             return Ok(());
         };
+        if confirmed != Some(id) {
+            use crate::operations::counter_undo::{offer, Offer};
+            let client = db.get().await?;
+            if matches!(
+                offer(&**client, scope, company, id).await,
+                Offer::Supervisor
+            ) {
+                self.flash = Some((StatusKind::Error, UNDO_ELSEWHERE.into()));
+                return Ok(());
+            }
+        }
         let call = Call {
             scope,
             credential,
@@ -483,33 +527,46 @@ impl CounterState {
     }
 
     fn tap_product(&mut self, pid: i64) {
-        if pid <= 0 {
-            return;
+        let found = self
+            .shelf
+            .iter()
+            .find(|p| p.id == pid)
+            .map(|p| (p.name.clone(), p.unit.clone()))
+            .or_else(|| {
+                self.basket
+                    .iter()
+                    .find(|line| line.product_id == pid)
+                    .map(|line| (line.name.clone(), line.unit.clone()))
+            });
+        if let Some((name, unit)) = found {
+            self.add_product(pid, name, unit);
         }
+    }
+
+    fn add_product(&mut self, pid: i64, name: String, unit: String) {
+        self.search.clear();
         if let Some(existing) = self.basket.iter_mut().find(|item| item.product_id == pid) {
             existing.quantity += Decimal::ONE;
             existing.quantity_input = existing.quantity.normalize().to_string();
-        } else if let Some(prod) = self.shelf.iter().find(|p| p.id == pid) {
-            let mut item = BasketItem {
+        } else {
+            // load_counter resolves the actual quantity price and tax before rendering.
+            self.basket.push(BasketItem {
                 key: uuid::Uuid::new_v4().simple().to_string(),
-                product_id: prod.id,
-                name: prod.name.clone(),
-                unit: prod.unit.clone(),
+                product_id: pid,
+                name,
+                unit,
                 quantity: Decimal::ONE,
                 quantity_input: "1".into(),
                 unit_price: None,
                 price_overridden: false,
                 price_input: String::new(),
-                tax_code: prod.default_tax_code.clone(),
-                tax_rate: prod.tax_rate,
+                tax_code: None,
+                tax_rate: Decimal::ZERO,
                 net: Decimal::ZERO,
                 tax: Decimal::ZERO,
                 total: Decimal::ZERO,
-            };
-            item.set_price(prod.unit_price, self.places);
-            self.basket.push(item);
+            });
         }
-        self.recalculate();
     }
 
     fn edit_line(&mut self, event: &str, key: &str) {

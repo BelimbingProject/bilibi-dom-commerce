@@ -31,6 +31,7 @@ async fn trigger_ui_undo(
     credential: &str,
     id: i64,
     reason: &str,
+    undone_meanwhile: Option<(&Plans, &Scope)>,
 ) -> Result<(String, String)> {
     let pages = services.get::<PageService<Scope, Error>>("commerce/sales.pages")?;
     let contracts = services.get::<PageContracts>(bilibi_agent_api::page::SERVICE)?;
@@ -64,6 +65,32 @@ async fn trigger_ui_undo(
             .contains(&format!(r#"name="sale" value="{target}""#)),
         "Undo sale names the company and order shown",
     )?;
+    if reason.is_empty() {
+        let ask = json!({"type":"ask_counter_undo", "sale":target});
+        for (event, visible) in [
+            (&ask, true),
+            (&json!({"type":"cancel_counter_undo"}), false),
+            (&ask, true),
+        ] {
+            let view = state
+                .update(LiveRequest {
+                    db,
+                    scope,
+                    credential,
+                    input: LiveInput::Event(event),
+                })
+                .await?;
+            check(
+                view.html.contains("counter-undo-confirmation") == visible
+                    && view.html.contains("counter-order-undo"),
+                "A supervisor can cancel Undo and still see the original sale",
+            )?;
+        }
+    }
+    if let Some((plans, other)) = undone_meanwhile {
+        let input = json!({"company_id":COMPANY,"id":id});
+        write(db, plans, other, "commerce.sales.counter_sale.undo", input).await?;
+    }
     let event = json!({ "type": "undo_counter_sale", "sale": target, "form[undo_reason]": reason });
     let permit = contracts.permit("commerce/sales.pages", "undo_counter_sale");
     let after = page_write::during(
@@ -421,7 +448,7 @@ pub(super) async fn run(
         .await?;
     undo::set(db, plans, &manager, undo::POLICY, "supervisors").await?;
     let (before_undo, after_undo) =
-        trigger_ui_undo(db, services, &actor, &login.token, sale_id, "").await?;
+        trigger_ui_undo(db, services, &actor, &login.token, sale_id, "", None).await?;
     let reloaded = sales.get(db, &actor, COMPANY, "order", sale_id).await?;
     check(
         reloaded.undone_return_id.is_some(),

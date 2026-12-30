@@ -70,6 +70,8 @@ struct CounterTabTemplate<'a> {
     search_field: Field,
     empty_products: Html,
     products: Vec<ProductCardView>,
+    more_products: Option<i64>,
+    today: &'a Html,
     tax_toggle: Html,
     basket: Vec<BasketLineView>,
     currency_code: &'a str,
@@ -185,17 +187,29 @@ pub(super) fn render_counter_tab(state: &DocState) -> Result<Html> {
         );
 
     let search_field = Field::in_form("form", "product_search")
-        .label("Search products")
-        .placeholder("Name or code…")
+        .label("Product name or code")
+        .attrs(Attrs {
+            autofocus: can_sell,
+            autocomplete: Some("off".into()),
+            maxlength: Some("100".into()),
+            extra: vec![
+                ("data-debounce".into(), "300".into()),
+                ("data-scan".into(), String::new()),
+            ],
+            ..Attrs::default()
+        })
         .value(&c.search);
 
-    let go_products = render(&Button {
-        id: "counter-go-products",
-        href: "/products",
-        variant: ButtonVariant::Primary,
-        body: Html::text("Go to products"),
-        ..Button::default()
-    })?;
+    let go_products = render(
+        &Button {
+            id: "counter-go-products",
+            href: "/products",
+            variant: ButtonVariant::Primary,
+            body: Html::text("Go to products"),
+            ..Button::default()
+        }
+        .in_new_tab(),
+    )?;
     let empty_products = render(
         &EmptyState::missing(
             "No products found",
@@ -343,7 +357,9 @@ pub(super) fn render_counter_tab(state: &DocState) -> Result<Html> {
         company_field,
         search_field,
         empty_products,
+        more_products: (c.matches > products.len() as i64).then_some(c.matches),
         products,
+        today: &c.today,
         tax_toggle,
         basket,
         currency_code: curr,
@@ -397,7 +413,7 @@ pub(super) async fn undo_action(
         Offer::Seller => true,
     };
     let (id, label) = if event == "counter_undo" {
-        ("counter-last-undo", "Undo")
+        ("counter-last-undo", "Undo sale")
     } else {
         ("counter-order-undo", "Undo sale")
     };
@@ -405,11 +421,11 @@ pub(super) async fn undo_action(
         id,
         class: "ui-touch-target",
         button_type: if seller { "submit" } else { "button" },
-        event: if seller { "" } else { event },
+        event: if seller { "" } else { "ask_counter_undo" },
         // Live sends the button name and value for both clicks and form submits.
         name: "sale",
         value: &format!("{company}:{order}"),
-        working: "Undoing…",
+        working: if seller { "Undoing…" } else { "" },
         body: Html::text(label),
         ..Button::default()
     })?;
@@ -436,6 +452,37 @@ pub(super) async fn undo_action(
         })?,
         actions: Html::EMPTY,
     })
+}
+
+pub(super) fn undo_confirmation(state: &DocState) -> Result<Html> {
+    let Some((_, order, event)) = state.undo_target() else {
+        return Ok(Html::EMPTY);
+    };
+    if state.counter.confirming_undo != Some(order) {
+        return Ok(Html::EMPTY);
+    }
+    let number = if event == "counter_undo" {
+        state
+            .counter
+            .last_sale
+            .as_ref()
+            .map(|sale| &sale.order_number)
+    } else {
+        state.record.as_ref().map(|record| &record.code)
+    }
+    .ok_or(bilibi_database::Error::Internal)?;
+    render(
+        &ConfirmDialog {
+            id: "counter-undo-confirmation",
+            consequence: &format!("Undo sale #{number}?"),
+            detail: "Return all items and reverse the sale in the books.",
+            confirm: "Undo sale",
+            working: "Undoing…",
+            confirm_event: event,
+            cancel_event: "cancel_counter_undo",
+        }
+        .destructive(),
+    )
 }
 
 pub(super) fn order_detail_facts(record: &Record, framed: bool) -> Result<Vec<Fact<'static>>> {

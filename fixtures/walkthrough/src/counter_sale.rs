@@ -341,7 +341,7 @@ pub(crate) async fn run(
     )?;
 
     // Retail counter walk-in default, tax-inclusive shelf pricing, cash change,
-    // split tenders, 80 mm receipt path, and 1-tap undo preserving document numbers.
+    // split tenders, 80 mm receipt path, and undo preserving document numbers.
     let retail = write(
         db,
         plans,
@@ -604,7 +604,7 @@ pub(crate) async fn run(
         "a returns clerk can cancel a draft without confirmation authority",
     )?;
 
-    // One-tap undo reverses stock (via received sales return) and money (via counter_sale_undone)
+    // Undo reverses stock (via received sales return) and money (via counter_sale_undone)
     // while keeping order, delivery and return numbers in history.
     let undone = write(
         db,

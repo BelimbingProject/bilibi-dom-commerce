@@ -24,7 +24,6 @@ pub(super) struct ShelfItem {
     pub unit: String,
     pub unit_price: Option<Decimal>,
     pub default_tax_code: Option<String>,
-    pub tax_rate: Decimal,
 }
 
 #[derive(Clone)]
@@ -92,6 +91,9 @@ pub(super) struct CounterState {
     pub company_id: Option<i64>,
     pub search: String,
     pub shelf: Vec<ShelfItem>,
+    pub matches: i64,
+    pub today: Html,
+    pub confirming_undo: Option<i64>,
     pub basket: Vec<BasketItem>,
     pub currency_code: String,
     pub places: u32,
@@ -132,6 +134,9 @@ impl CounterState {
             company_id: None,
             search: String::new(),
             shelf: Vec::new(),
+            matches: 0,
+            today: Html::EMPTY,
+            confirming_undo: None,
             basket: Vec::new(),
             currency_code: String::new(),
             places: 2,
@@ -166,6 +171,7 @@ impl CounterState {
     }
 
     pub(super) fn set_tab(&mut self, query: &HashMap<String, String>) {
+        self.confirming_undo = None;
         self.tab = if query.get("tab").map(String::as_str) == Some("counter") {
             "counter"
         } else {
@@ -310,6 +316,7 @@ impl DocState {
             .filter(|id| *id > 0)
             .or_else(|| self.writing_company(scope))
             .or_else(|| self.companies.first().map(|c| c.id).filter(|id| *id > 0));
+        let company = company.filter(|id| self.companies.iter().any(|c| c.id == *id));
         let previous = self.counter.company_id;
         self.counter.company_id = company;
         if previous.is_some() && previous != company {
@@ -318,6 +325,7 @@ impl DocState {
         }
         let Some(co) = company else {
             self.counter.shelf.clear();
+            self.counter.today = Html::EMPTY;
             return Ok(());
         };
 
@@ -379,7 +387,7 @@ impl DocState {
             let pricing = self.counter.pricing_customer();
             let kind = pricing.as_ref().map(|(kind, _)| kind.as_str());
             let customer_id = pricing.as_ref().map(|(_, id)| *id);
-            let (rows, _) = self
+            let (rows, matches) = self
                 .products
                 .list(
                     &**client,
@@ -395,6 +403,8 @@ impl DocState {
                     },
                 )
                 .await?;
+            self.counter.matches = matches;
+            self.counter.today = self.counter_takings(&**client, scope, co).await?;
             let default_tax = |id| {
                 let product = rules_map
                     .get(&id)
@@ -427,14 +437,13 @@ impl DocState {
                     .await
                     .map_err(|_| Error::Internal)?
                 };
-                let (tax_code, tax_rate) = default_tax(prod.id);
+                let (tax_code, _) = default_tax(prod.id);
                 items.push(ShelfItem {
                     id: prod.id,
                     name: prod.name,
                     unit: prod.base_unit,
                     unit_price: price,
                     default_tax_code: tax_code,
-                    tax_rate,
                 });
             }
             if !self.counter.currency_code.is_empty() {
@@ -466,6 +475,68 @@ impl DocState {
         self.load_counter_customer_picker(db, scope).await?;
         self.counter.recalculate();
         Ok(())
+    }
+
+    async fn counter_takings(
+        &self,
+        client: &(impl tokio_postgres::GenericClient + Sync),
+        scope: &Scope,
+        company: i64,
+    ) -> Result<Html> {
+        use bilibi_ui::{StatItem, StatStrip};
+
+        bilibi_company::authorize_work_target(client, scope, company, crate::VIEW).await?;
+        let rows = client
+            .query(
+                include_str!("counter_today.sql"),
+                &[&scope.tenant(), &company],
+            )
+            .await?;
+        let mut strips = Html::EMPTY;
+        let mut add = |currency: &str, places: u32, count: i64, amounts: [Decimal; 4]| {
+            let noun = if count == 1 { "sale" } else { "sales" };
+            strips.push(&render(&StatStrip {
+                id: &format!("counter-today-{currency}"),
+                title: &format!("Today · {count} paid {noun} · {currency}"),
+                href: "",
+                items: ["Cash", "Card", "QR", "Total"]
+                    .into_iter()
+                    .zip(amounts)
+                    .map(|(label, amount)| {
+                        StatItem::number(label, bilibi_locale::money(amount, places))
+                    })
+                    .collect(),
+            })?);
+            Ok::<_, Error>(())
+        };
+        if rows.is_empty() {
+            add(
+                &self.counter.currency_code,
+                self.counter.places,
+                0,
+                [Decimal::ZERO; 4],
+            )?;
+        }
+        for row in rows {
+            let currency: &str = row.get(0);
+            let places = if currency == self.counter.currency_code {
+                self.counter.places
+            } else {
+                self.currencies
+                    .get(client, scope, currency)
+                    .await?
+                    .ok_or(Error::Invalid)?
+                    .minor_units
+            };
+            let amount = |i: usize| Decimal::from_str(row.get(i)).map_err(|_| Error::Invalid);
+            add(
+                currency,
+                places,
+                row.get(1),
+                [amount(2)?, amount(3)?, amount(4)?, amount(5)?],
+            )?;
+        }
+        Ok(strips)
     }
 
     async fn load_counter_customer_picker(&mut self, db: &mut Db, scope: &Scope) -> Result<()> {

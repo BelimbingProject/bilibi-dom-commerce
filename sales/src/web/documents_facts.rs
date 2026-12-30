@@ -752,16 +752,16 @@ pub(super) fn render_pdf_header_action(state: &DocState, record: &Record) -> Res
                 ..Button::default()
             })
         }
-        "order" if record.is_counter_order() => {
-            let href = format!("/commerce/sales-orders/{}/receipt.pdf", record.id);
-            render(&Button {
+        "order" if record.is_counter_order() => render(
+            &Button {
                 id: "counter-receipt-print",
-                href: &href,
+                href: &format!("/commerce/sales-orders/{}/receipt.pdf", record.id),
                 variant: ButtonVariant::Primary,
-                body: Html::text("Receipt"),
+                body: Html::text("Print receipt"),
                 ..Button::default()
-            })
-        }
+            }
+            .in_new_tab(),
+        ),
         _ => Ok(Html::EMPTY),
     }
 }
