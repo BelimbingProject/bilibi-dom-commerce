@@ -148,11 +148,11 @@ impl QuotationPrint {
                 &options,
             )
             .await
-            .map_err(|_| Error::Internal)?;
+            .map_err(bilibi_artifacts::Error::into_print_error)?;
         let file = documents
             .read(db, &metadata.document.id)
             .await
-            .map_err(|_| Error::Internal)?;
+            .map_err(bilibi_artifacts::Error::into_print_error)?;
         Ok(RenderedPdf {
             bytes: file.bytes,
             filename: format!("quotation-{}.pdf", record.code),

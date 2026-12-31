@@ -232,11 +232,11 @@ impl Download<Scope, Error> for DeliveryPrint {
                     &options,
                 )
                 .await
-                .map_err(|_| Error::Internal)?;
+                .map_err(bilibi_artifacts::Error::into_print_error)?;
             let document = documents
                 .read(r.db, &metadata.document.id)
                 .await
-                .map_err(|_| Error::Internal)?;
+                .map_err(bilibi_artifacts::Error::into_print_error)?;
             Ok(FileBody::inline(
                 document.bytes,
                 "application/pdf",
