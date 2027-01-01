@@ -304,9 +304,19 @@ pub(super) fn render_view(state: &DocState) -> Result<Html> {
                 "status",
                 "delivery",
                 "order_date",
+                "company",
             ]);
             if let Some(total) = table.columns.iter_mut().find(|column| column.id == "total") {
                 total.align_right = true;
+            }
+            // The shared phone card shows four declared key fields plus a column marked
+            // as an extra field, keeping Company beside Total, Delivery and Order date.
+            if let Some(company) = table
+                .columns
+                .iter_mut()
+                .find(|column| column.id == "company")
+            {
+                company.added = true;
             }
         }
         table.event = "grid";
