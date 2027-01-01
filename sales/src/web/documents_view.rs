@@ -9,8 +9,8 @@ use super::{
         render_shipping_facts, shipping_create_fields,
     },
     documents_pickers::PRICES_INCLUDE_TAX,
-    format_money, format_price, format_quantity, header_action_slot, path_for_kind, render,
-    title_case, title_for_kind,
+    format_money_with_currency, format_price_with_currency, format_quantity, header_action_slot,
+    path_for_kind, render, title_case, title_for_kind,
 };
 use crate::{prepare::text, MODULE};
 use askama::Template;
@@ -249,8 +249,9 @@ pub(super) fn render_view(state: &DocState) -> Result<Html> {
                     row = row.slot("delivery", Html::text(delivery));
                 }
                 let packing = super::documents_facts::format_packing_label(&r.facts);
-                let subtotal = format_money(text(&r.facts, "subtotal"));
-                let tax_total = format_money(text(&r.facts, "tax_total"));
+                let currency = text(&r.facts, "currency_code");
+                let subtotal = format_money_with_currency(text(&r.facts, "subtotal"), currency);
+                let tax_total = format_money_with_currency(text(&r.facts, "tax_total"), currency);
                 let status_label = if r.undone_return_id.is_some() {
                     "Undone".to_owned()
                 } else {
@@ -267,7 +268,7 @@ pub(super) fn render_view(state: &DocState) -> Result<Html> {
                 for (key, value) in [
                     ("order", order_num.as_str()),
                     ("packing_number", packing.as_str()),
-                    ("currency_code", text(&r.facts, "currency_code")),
+                    ("currency_code", currency),
                     ("incoterm_code", text(&r.facts, "incoterm_code")),
                     ("payment_term_code", text(&r.facts, "payment_term_code")),
                     ("price_on", &format_date(state, text(&r.facts, "price_on"))),
@@ -285,10 +286,9 @@ pub(super) fn render_view(state: &DocState) -> Result<Html> {
                 }
                 row = row.slot(
                     "total",
-                    Html::text(&format!(
-                        "{} {}",
-                        format_money(text(&r.facts, "total")),
-                        text(&r.facts, "currency_code")
+                    Html::text(&format_money_with_currency(
+                        text(&r.facts, "total"),
+                        currency,
                     )),
                 );
                 Ok(row)
@@ -461,6 +461,7 @@ pub(super) fn render_view(state: &DocState) -> Result<Html> {
                 .filter(|s| !s.is_empty())
                 .cloned()
                 .unwrap_or_else(|| text(&record.facts, "customer_name").to_owned());
+            let currency = text(&record.facts, "currency_code");
             let lines = record.facts["lines"]
                 .as_array()
                 .map(|arr| {
@@ -469,9 +470,13 @@ pub(super) fn render_view(state: &DocState) -> Result<Html> {
                             description: text(l, "description").to_owned(),
                             qty: format_quantity(text(l, "quantity")),
                             unit: text(l, "unit").to_owned(),
-                            unit_price: format_price(text(l, "unit_price"), state.places),
-                            tax: format_money(text(l, "tax_total")),
-                            total: format_money(text(l, "total")),
+                            unit_price: format_price_with_currency(
+                                text(l, "unit_price"),
+                                state.places,
+                                currency,
+                            ),
+                            tax: format_money_with_currency(text(l, "tax_total"), currency),
+                            total: format_money_with_currency(text(l, "total"), currency),
                         })
                         .collect()
                 })
@@ -484,11 +489,11 @@ pub(super) fn render_view(state: &DocState) -> Result<Html> {
                 reference: text(&record.facts, "reference").to_owned(),
                 price_on: format_date(state, text(&record.facts, "price_on")),
                 valid_until: format_date(state, text(&record.facts, "valid_until")),
-                currency: text(&record.facts, "currency_code").to_owned(),
+                currency: String::new(),
                 lines,
-                subtotal: format_money(text(&record.facts, "subtotal")),
-                tax_total: format_money(text(&record.facts, "tax_total")),
-                grand_total: format_money(text(&record.facts, "total")),
+                subtotal: format_money_with_currency(text(&record.facts, "subtotal"), currency),
+                tax_total: format_money_with_currency(text(&record.facts, "tax_total"), currency),
+                grand_total: format_money_with_currency(text(&record.facts, "total"), currency),
                 close_event: "close_preview".into(),
             })?;
         } else {

@@ -1,6 +1,7 @@
 //! Create-form fields and detail/shipping fact rendering for commerce documents.
 use super::{
-    documents::DocState, documents_pickers::PRICES_INCLUDE_TAX, format_money, render, title_case,
+    documents::DocState, documents_pickers::PRICES_INCLUDE_TAX, format_money_with_currency, render,
+    title_case,
 };
 use crate::{prepare::text, shipping, Record};
 use bilibi_database::Result;
@@ -365,6 +366,7 @@ pub(super) fn render_detail_facts(state: &DocState, record: &Record) -> Result<H
             }
         }
         if state.kind == "return" {
+            let currency = text(&record.facts, "currency_code");
             for (k, label) in [
                 ("reason", "Reason"),
                 ("currency_code", "Currency"),
@@ -374,7 +376,7 @@ pub(super) fn render_detail_facts(state: &DocState, record: &Record) -> Result<H
             ] {
                 let raw = text(&record.facts, k);
                 let val = if matches!(k, "subtotal" | "tax_total" | "total") {
-                    format_money(raw)
+                    format_money_with_currency(raw, currency)
                 } else {
                     raw.to_owned()
                 };
@@ -614,17 +616,26 @@ pub(super) fn render_detail_facts(state: &DocState, record: &Record) -> Result<H
         facts.push(Fact {
             title: "Subtotal",
             id: "subtotal",
-            value: Html::text(&format_money(text(&record.facts, "subtotal"))),
+            value: Html::text(&format_money_with_currency(
+                text(&record.facts, "subtotal"),
+                &curr_val,
+            )),
         });
         facts.push(Fact {
             title: "Tax",
             id: "tax_total",
-            value: Html::text(&format_money(text(&record.facts, "tax_total"))),
+            value: Html::text(&format_money_with_currency(
+                text(&record.facts, "tax_total"),
+                &curr_val,
+            )),
         });
         facts.push(Fact {
             title: "Total",
             id: "total",
-            value: Html::text(&format_money(text(&record.facts, "total"))),
+            value: Html::text(&format_money_with_currency(
+                text(&record.facts, "total"),
+                &curr_val,
+            )),
         });
     }
     facts.extend(super::counter_view::order_detail_facts(

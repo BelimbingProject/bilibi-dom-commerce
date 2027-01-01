@@ -1,5 +1,5 @@
 //! Askama view models for the Sales orders Counter tab and counter order details.
-use super::{documents::DocState, format_money, render};
+use super::{documents::DocState, format_money_with_currency, render};
 use crate::{prepare::text, Record, MODULE};
 use askama::Template;
 use bilibi_database::Result;
@@ -512,17 +512,17 @@ pub(super) fn order_detail_facts(record: &Record, framed: bool) -> Result<Vec<Fa
                 out.push(Fact {
                     title: "Received before change",
                     id: "tendered_total",
-                    value: Html::text(&format!(
-                        "{} {curr}",
-                        format_money(text(&record.facts, "tendered_total"))
+                    value: Html::text(&format_money_with_currency(
+                        text(&record.facts, "tendered_total"),
+                        curr,
                     )),
                 });
                 out.push(Fact {
                     title: "Change",
                     id: "change_due",
-                    value: Html::text(&format!(
-                        "{} {curr}",
-                        format_money(text(&record.facts, "change_due"))
+                    value: Html::text(&format_money_with_currency(
+                        text(&record.facts, "change_due"),
+                        curr,
                     )),
                 });
             }

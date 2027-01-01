@@ -1,7 +1,7 @@
 //! Worksheet rendering and `save_grid_lines` handling for draft quotations and sales orders.
 use super::{
-    contract_error_message, documents::DocState, format_money, format_price, format_quantity,
-    render,
+    contract_error_message, documents::DocState, format_money_with_currency,
+    format_price_with_currency, format_quantity, render,
 };
 use crate::{contributions::PAGES, prepare::text, Record};
 use askama::Template;
@@ -157,6 +157,7 @@ pub(super) fn render_lines_table(
 ) -> Result<Html> {
     let kind = state.kind;
     let places = state.places;
+    let currency = text(&record.facts, "currency_code");
     let editable_delivery_lots =
         kind == "delivery" && state.manage && crate::delivery_lots::can_edit_lots(record);
     let columns: &[(&str, &str, &str, bool)] = match kind {
@@ -234,8 +235,8 @@ pub(super) fn render_lines_table(
                     continue;
                 }
                 let shown = match k {
-                    "unit_price" => format_price(raw, places),
-                    "total" | "tax_total" => format_money(raw),
+                    "unit_price" => format_price_with_currency(raw, places, currency),
+                    "total" | "tax_total" => format_money_with_currency(raw, currency),
                     "quantity" | "ordered_quantity" | "delivered_quantity" | "shipped"
                     | "delivered" | "remaining" | "available" | "returned" | "returnable"
                     | "tax_rate" => format_quantity(raw),
@@ -253,11 +254,18 @@ pub(super) fn render_lines_table(
                 "description" => total_row.cell(k, Cell::text("Total")),
                 "tax_total" => total_row.cell(
                     k,
-                    Cell::text(format_money(text(&record.facts, "tax_total"))),
+                    Cell::text(format_money_with_currency(
+                        text(&record.facts, "tax_total"),
+                        currency,
+                    )),
                 ),
-                "total" => {
-                    total_row.cell(k, Cell::text(format_money(text(&record.facts, "total"))))
-                }
+                "total" => total_row.cell(
+                    k,
+                    Cell::text(format_money_with_currency(
+                        text(&record.facts, "total"),
+                        currency,
+                    )),
+                ),
                 _ => total_row.slot(k, Html::EMPTY),
             };
         }
