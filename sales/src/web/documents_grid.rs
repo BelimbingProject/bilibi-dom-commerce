@@ -282,13 +282,8 @@ pub(super) fn render_lines_table(
             "shipped",
             "delivered",
         ],
-        "return" => &[
-            "description",
-            "quantity",
-            "unit_price",
-            "total",
-            "delivered_quantity",
-        ],
+        // Four key columns fit at 390 px without clipping the next heading.
+        "return" => &["description", "quantity", "unit_price", "total"],
         "delivery" => &["description", "quantity", "lot", "unit"],
         _ => &[],
     };
