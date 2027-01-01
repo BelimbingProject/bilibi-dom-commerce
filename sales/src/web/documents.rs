@@ -102,6 +102,7 @@ pub(super) struct DocState {
     pub(super) create_custom_html: Vec<Html>,
     pub(super) detail_custom_facts: Vec<(String, String, Html)>,
     pub(super) margins: super::documents_margin::Margins,
+    pub(super) draft_costs: crate::margin::CostCache,
     pub(super) pickers: Vec<Html>,
     pub(super) customer_picker: Html,
     pub(super) customer_display: Html,
@@ -231,6 +232,7 @@ impl DocState {
                 .filter(|_| id.is_none() && !matches!(k, "delivery" | "return"))
                 .cloned(),
             margins: Default::default(),
+            draft_costs: Default::default(),
             pickers: Vec::new(),
             customer_picker: Html::EMPTY,
             customer_display: Html::EMPTY,

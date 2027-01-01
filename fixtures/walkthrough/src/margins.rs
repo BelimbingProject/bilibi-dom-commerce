@@ -7,14 +7,18 @@ use bilibi_database::{Db, Error, Result};
 use bilibi_module_registry::{Contribution, Provenance, Services};
 use bilibi_ports::{on_client, Port, PortClient, PortFuture, PortProvider, PORTS};
 use bilibi_tenancy::Scope;
-use bilibi_ui::page::{PageRequest, PageService};
+use bilibi_ui::page::{LiveInput, LiveRequest, PageRequest, PageService};
 use serde_json::{json, Value};
 use std::collections::HashMap;
+use std::sync::atomic::{AtomicUsize, Ordering};
+
+static COST_CALLS: AtomicUsize = AtomicUsize::new(0);
 
 struct CartonCost;
 impl PortProvider for CartonCost {
     fn call<'a>(&'a self, client: PortClient<'a>, scope: &'a Scope, body: Value) -> PortFuture<'a> {
         Box::pin(async move {
+            COST_CALLS.fetch_add(1, Ordering::SeqCst);
             let company = body["company_id"].as_i64().ok_or(Error::Invalid)?;
             on_client!(client, |sql| bilibi_core::company::authorize_work_target(
                 sql,
@@ -62,6 +66,25 @@ pub(super) async fn detail(
         })
         .await?
         .html)
+}
+
+fn draft_event(product: i64, qty_0: &str, price_0: &str) -> Value {
+    json!({
+        "type": "draft",
+        "form[company_id]": COMPANY.to_string(),
+        "form[currency_code]": "MYR",
+        "form[price_on]": "2026-01-01",
+        "form[line_0_product]": format!("product:{product}"),
+        "form[line_0_description]": "Fittings",
+        "form[line_0_quantity]": qty_0,
+        "form[line_0_unit]": "carton",
+        "form[line_0_unit_price]": price_0,
+        "form[line_1_product]": format!("product:{product}"),
+        "form[line_1_description]": "Fittings",
+        "form[line_1_quantity]": "2",
+        "form[line_1_unit]": "carton",
+        "form[line_1_unit_price]": "54",
+    })
 }
 
 pub(super) async fn run(
@@ -141,5 +164,80 @@ pub(super) async fn run(
             "draft cost and margin follow the read grant independently of the right to edit",
         )?;
     }
+
+    let pages = services.get::<PageService<Scope, Error>>("commerce/sales.pages")?;
+    let product_id = product["id"].as_i64().ok_or(Error::Invalid)?;
+    let empty = HashMap::new();
+    let mut state = pages
+        .0
+        .mount(PageRequest {
+            db,
+            operation: "orders",
+            scope: Some(manager),
+            path: &empty,
+            query: &empty,
+            body: &[],
+            framed: false,
+        })
+        .await?
+        .ok_or(Error::Internal)?;
+    state
+        .update(LiveRequest {
+            db,
+            scope: manager,
+            credential: "walkthrough",
+            input: LiveInput::Params(&empty),
+        })
+        .await?;
+    for event in [json!({"type": "new"}), json!({"type": "add_line"})] {
+        state
+            .update(LiveRequest {
+                db,
+                scope: manager,
+                credential: "walkthrough",
+                input: LiveInput::Event(&event),
+            })
+            .await?;
+    }
+    COST_CALLS.store(0, Ordering::SeqCst);
+    let mut view = state
+        .update(LiveRequest {
+            db,
+            scope: manager,
+            credential: "walkthrough",
+            input: LiveInput::Event(&draft_event(product_id, "1", "108")),
+        })
+        .await?;
+    let first = COST_CALLS.load(Ordering::SeqCst);
+    check(
+        first == 2 && view.html.matches("Line margin").count() == 2,
+        "a new draft asks the cost port once for each distinct line request",
+    )?;
+    view = state
+        .update(LiveRequest {
+            db,
+            scope: manager,
+            credential: "walkthrough",
+            input: LiveInput::Event(&draft_event(product_id, "1", "100")),
+        })
+        .await?;
+    let after_price = COST_CALLS.load(Ordering::SeqCst);
+    check(
+        after_price == first && view.html.contains("Material per carton"),
+        "changing a selling price asks the cost port for no unchanged line again",
+    )?;
+    view = state
+        .update(LiveRequest {
+            db,
+            scope: manager,
+            credential: "walkthrough",
+            input: LiveInput::Event(&draft_event(product_id, "3", "100")),
+        })
+        .await?;
+    let after_quantity = COST_CALLS.load(Ordering::SeqCst);
+    check(
+        after_quantity == first + 1 && view.html.contains("Material per carton"),
+        "changing one line's quantity asks the cost port for that line only",
+    )?;
     Ok(())
 }

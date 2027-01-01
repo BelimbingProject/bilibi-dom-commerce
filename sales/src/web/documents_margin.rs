@@ -90,7 +90,7 @@ fn counter_total(draft: &Draft<'_>, rows: &[serde_json::Value]) -> Option<String
 }
 
 impl DocState {
-    pub(super) async fn draft_margins(&self, db: &Db, scope: &Scope) -> Result<Margins> {
+    pub(super) async fn draft_margins(&mut self, db: &Db, scope: &Scope) -> Result<Margins> {
         let mut view = Margins::default();
         if !matches!(self.kind, "quotation" | "order") || self.previewing {
             return Ok(view);
@@ -119,17 +119,18 @@ impl DocState {
                 };
                 quote.facts
             };
-            (&input, input["lines"].as_array())
+            let rows = input["lines"].as_array().cloned();
+            (&input, rows)
         } else if let Some(record) = self
             .record
             .as_ref()
             .filter(|r| r.status == "draft" && !crate::external::is_marked(r))
         {
-            (
-                &record.facts,
-                self.grid_lines(record)
-                    .or_else(|| record.facts["lines"].as_array()),
-            )
+            let rows = self
+                .grid_lines(record)
+                .cloned()
+                .or_else(|| record.facts["lines"].as_array().cloned());
+            (&record.facts, rows)
         } else {
             return Ok(view);
         };
@@ -167,7 +168,7 @@ impl DocState {
             codes: self.tax_codes.as_deref(),
         };
         if self.can_post_counter_sale && inline {
-            view.counter_total = counter_total(&draft, rows);
+            view.counter_total = counter_total(&draft, &rows);
         }
         // Typed lines have no catalogue cost to show.
         if rows.iter().all(|row| row["product_id"].is_null()) {
@@ -175,7 +176,14 @@ impl DocState {
         }
         let Some(estimates) = self
             .sales
-            .draft_costs(sql, scope, &self.currencies, &draft, rows)
+            .draft_costs(
+                sql,
+                scope,
+                &self.currencies,
+                &mut self.draft_costs,
+                &draft,
+                &rows,
+            )
             .await
         else {
             return Ok(view);

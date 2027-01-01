@@ -6,6 +6,7 @@ use bilibi_tenancy::Scope;
 use rust_decimal::Decimal;
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
+use std::collections::{HashMap, HashSet};
 use tokio_postgres::Client;
 
 const INVENTORY: &str = "factory/inventory.sales_line_cost";
@@ -20,14 +21,53 @@ struct Request<'a> {
     currency_code: &'a str,
 }
 
-#[derive(Deserialize)]
+#[derive(Clone, Hash, PartialEq, Eq)]
+struct CostKey {
+    company_id: i64,
+    product_id: i64,
+    unit: String,
+    quantity: String,
+    price_on: String,
+    currency_code: String,
+}
+
+impl Request<'_> {
+    fn key(&self) -> CostKey {
+        CostKey {
+            company_id: self.company_id,
+            product_id: self.product_id,
+            unit: self.unit.to_owned(),
+            quantity: self.quantity.clone(),
+            price_on: self.price_on.clone(),
+            currency_code: self.currency_code.to_owned(),
+        }
+    }
+}
+
+/// Answers kept for the mounted draft page, keyed by everything the cost port
+/// is asked. One live edit only asks the port again for a line whose request
+/// changed; a fresh page mount starts with no answers.
+#[derive(Default)]
+pub(crate) struct CostCache {
+    answers: HashMap<CostKey, Result<Answer, String>>,
+    used: HashSet<CostKey>,
+}
+
+impl CostCache {
+    fn finish_load(&mut self) {
+        let used = std::mem::take(&mut self.used);
+        self.answers.retain(|key, _| used.contains(key));
+    }
+}
+
+#[derive(Clone, Deserialize)]
 #[serde(untagged, deny_unknown_fields)]
 enum Answer {
     Missing { missing: String },
     Cost(Cost),
 }
 
-#[derive(Deserialize)]
+#[derive(Clone, Deserialize)]
 #[serde(deny_unknown_fields)]
 struct Cost {
     unit_cost: String,
@@ -109,6 +149,23 @@ async fn lookup(
     ports: &Ports,
     client: &Client,
     scope: &Scope,
+    cache: &mut CostCache,
+    request: &Request<'_>,
+) -> Result<Answer, String> {
+    let key = request.key();
+    cache.used.insert(key.clone());
+    if let Some(answer) = cache.answers.get(&key) {
+        return answer.clone();
+    }
+    let answer = lookup_uncached(ports, client, scope, request).await;
+    cache.answers.insert(key, answer.clone());
+    answer
+}
+
+async fn lookup_uncached(
+    ports: &Ports,
+    client: &Client,
+    scope: &Scope,
     request: &Request<'_>,
 ) -> Result<Answer, String> {
     let mut overrides = ports
@@ -138,6 +195,7 @@ impl Sales {
         client: &Client,
         scope: &Scope,
         currencies: &Currencies,
+        cache: &mut CostCache,
         draft: &Draft<'_>,
         lines: &[Value],
     ) -> Option<Vec<Line>> {
@@ -148,10 +206,11 @@ impl Sales {
         for row in lines {
             result.push(
                 draft
-                    .estimate(&self.ports, client, scope, currencies, row)
+                    .estimate(&self.ports, client, scope, currencies, cache, row)
                     .await,
             );
         }
+        cache.finish_load();
         Some(result)
     }
 }
@@ -186,6 +245,7 @@ impl Draft<'_> {
         client: &Client,
         scope: &Scope,
         currencies: &Currencies,
+        cache: &mut CostCache,
         row: &Value,
     ) -> Line {
         let product_id = row["product_id"]
@@ -207,7 +267,7 @@ impl Draft<'_> {
             price_on: self.on.to_string(),
             currency_code: &self.currency.code,
         };
-        let source = match lookup(ports, client, scope, &request).await? {
+        let source = match lookup(ports, client, scope, cache, &request).await? {
             Answer::Cost(source) => source,
             Answer::Missing { missing } => return Err(format!("Cost unavailable. {missing}")),
         };
