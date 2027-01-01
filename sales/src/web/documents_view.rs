@@ -296,10 +296,11 @@ pub(super) fn render_view(state: &DocState) -> Result<Html> {
             .collect::<Result<Vec<_>>>()?;
         let mut table = state.columns.flex_table("commerce-table", rows);
         if state.kind == "order" {
-            // The default phone card stops after company and number, hiding fulfilment.
+            // The default phone card stops after company and number, hiding the total and fulfilment.
             table = table.phone_columns(&[
                 "customer",
                 "code",
+                "total",
                 "status",
                 "delivery",
                 "order_date",
@@ -307,6 +308,15 @@ pub(super) fn render_view(state: &DocState) -> Result<Html> {
             ]);
             if let Some(total) = table.columns.iter_mut().find(|column| column.id == "total") {
                 total.align_right = true;
+            }
+            // The shared phone card shows four declared key fields plus a column marked
+            // as an extra field, keeping Company beside Total, Delivery and Order date.
+            if let Some(company) = table
+                .columns
+                .iter_mut()
+                .find(|column| column.id == "company")
+            {
+                company.added = true;
             }
         }
         table.event = "grid";
