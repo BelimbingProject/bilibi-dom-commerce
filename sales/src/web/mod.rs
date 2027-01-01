@@ -306,11 +306,30 @@ pub(crate) fn format_money(raw: &str) -> String {
         .unwrap_or_else(|_| raw.to_owned())
 }
 
+fn with_currency(amount: String, currency: &str) -> String {
+    let code = currency.trim();
+    if amount.is_empty() || code.is_empty() {
+        amount
+    } else {
+        format!("{amount} {code}")
+    }
+}
+
+/// A saved amount with the document currency, e.g. `1,234.00 MYR`.
+pub(crate) fn format_money_with_currency(raw: &str, currency: &str) -> String {
+    with_currency(format_money(raw), currency)
+}
+
 /// A unit price keeps every decimal it has, and shows at least the currency's.
 pub(super) fn format_price(raw: &str, places: u32) -> String {
     Decimal::from_str(raw.trim())
         .map(|price| bilibi_locale::unit_price(price, places))
         .unwrap_or_else(|_| raw.to_owned())
+}
+
+/// A unit price with the document currency.
+pub(super) fn format_price_with_currency(raw: &str, places: u32, currency: &str) -> String {
+    with_currency(format_price(raw, places), currency)
 }
 
 pub(super) fn format_quantity(raw: &str) -> String {
@@ -533,5 +552,18 @@ impl Page<Scope, Error> for Pages {
             };
             Ok(Some(boxed))
         })
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn money_with_currency_keeps_amount_and_code_together() {
+        assert_eq!(format_money_with_currency("1234.50", "MYR"), "1,234.50 MYR");
+        assert_eq!(format_money_with_currency("3752", "JPY"), "3,752 JPY");
+        assert_eq!(format_money_with_currency("10.00", ""), "10.00");
+        assert_eq!(format_money_with_currency("", "MYR"), "");
     }
 }
