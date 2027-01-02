@@ -128,7 +128,7 @@ Sales and Tenant Owner receive `commerce.sales.margin.view`. The page checks thi
 
 ### Supply a line cost
 
-Commerce asks Factory Inventory for the product cost through `factory/inventory.sales_line_cost`. To override it, contribute **one** read-only `bilibi_ports::PortProvider` to `bilibi_ports::PORTS` under `<your_module>.sales_line_cost`. Use the supplied client and sealed scope. Check `bilibi_company::authorize_work_target(client, scope, company_id, "commerce.sales.margin.view")` and scope all data to that tenant and company. Each call receives one product line.
+Commerce reads the product cost for every line of a draft margin render together through `factory/inventory.sales_line_costs`, and falls back to `factory/inventory.sales_line_cost` when the mounted Inventory does not provide the batch port. Every redraw reads the current cost and checks the margin right again. To override the cost, contribute **one** read-only `bilibi_ports::PortProvider` to `bilibi_ports::PORTS` under `<your_module>.sales_line_cost`. Use the supplied client and sealed scope. Check `bilibi_company::authorize_work_target(client, scope, company_id, "commerce.sales.margin.view")` and scope all data to that tenant and company. Each override call receives one product line.
 
 ```json
 {"company_id":1,"product_id":42,"quantity":"2","unit":"box","price_on":"2026-04-16","currency_code":"USD"}
