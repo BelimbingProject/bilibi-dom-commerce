@@ -9,15 +9,28 @@ use serde_json::Value;
 use tokio_postgres::Client;
 
 const INVENTORY: &str = "factory/inventory.sales_line_cost";
+const INVENTORY_COSTS: &str = "factory/inventory.sales_line_costs";
 
 #[derive(Serialize)]
-struct Request<'a> {
-    company_id: i64,
+struct LineRequest<'a> {
     product_id: i64,
     unit: &'a str,
     quantity: String,
     price_on: String,
     currency_code: &'a str,
+}
+
+#[derive(Serialize)]
+struct Request<'a> {
+    company_id: i64,
+    #[serde(flatten)]
+    line: LineRequest<'a>,
+}
+
+#[derive(Serialize)]
+struct BatchRequest<'a> {
+    company_id: i64,
+    lines: Vec<LineRequest<'a>>,
 }
 
 #[derive(Deserialize)]
@@ -103,33 +116,45 @@ pub(crate) struct Draft<'a> {
     pub codes: Option<&'a [TaxCode]>,
 }
 
+struct Prepared {
+    product_id: i64,
+    qty: Decimal,
+    unit: String,
+    net: Decimal,
+}
+
 // An extension may decline an unrelated product with null. A missing input or
 // a failed lookup must never silently substitute a different costing method.
-async fn lookup(
+async fn lookup_single_inventory(
     ports: &Ports,
     client: &Client,
     scope: &Scope,
     request: &Request<'_>,
 ) -> Result<Answer, String> {
-    let mut overrides = ports
-        .ids()
-        .filter(|id| *id != INVENTORY && id.ends_with(".sales_line_cost"));
-    let preferred = overrides.next();
-    if overrides.next().is_some() {
-        return Err("More than one cost source applies.".into());
+    if !ports.available(INVENTORY) {
+        return Err("No cost for this product.".into());
     }
-    for id in preferred.into_iter().chain([INVENTORY]) {
-        if ports.available(id) {
-            let answer: Option<Answer> = ports
-                .call(client, scope, id, request)
-                .await
-                .map_err(|_| "Cost unavailable.")?;
-            if let Some(answer) = answer {
-                return Ok(answer);
-            }
-        }
+    let answer: Option<Answer> = ports
+        .call(client, scope, INVENTORY, request)
+        .await
+        .map_err(|_| "Cost unavailable.")?;
+    answer.ok_or_else(|| "No cost for this product.".into())
+}
+
+async fn lookup_inventory_costs(
+    ports: &Ports,
+    client: &Client,
+    scope: &Scope,
+    request: &BatchRequest<'_>,
+) -> Result<Vec<Answer>, String> {
+    let answers: Vec<Answer> = ports
+        .call(client, scope, INVENTORY_COSTS, request)
+        .await
+        .map_err(|_| "Cost unavailable.")?;
+    if answers.len() != request.lines.len() {
+        return Err("Cost unavailable.".into());
     }
-    Err("No cost for this product.".into())
+    Ok(answers)
 }
 
 impl Sales {
@@ -144,15 +169,104 @@ impl Sales {
         bilibi_company::authorize_work_target(client, scope, draft.company, MARGIN_VIEW)
             .await
             .ok()?;
-        let mut result = Vec::with_capacity(lines.len());
-        for row in lines {
-            result.push(
-                draft
-                    .estimate(&self.ports, client, scope, currencies, row)
-                    .await,
+        let mut overrides = self
+            .ports
+            .ids()
+            .filter(|id| *id != INVENTORY && id.ends_with(".sales_line_cost"));
+        let preferred = overrides.next();
+        let ambiguous = overrides.next().is_some();
+        let mut result: Vec<Option<Line>> = (0..lines.len()).map(|_| None).collect();
+        let mut prepared = Vec::new();
+        for (index, row) in lines.iter().enumerate() {
+            match draft.prepare(row) {
+                Ok(_) if ambiguous => {
+                    result[index] = Some(Err("More than one cost source applies.".into()));
+                }
+                Ok(line) => prepared.push((index, line)),
+                Err(reason) => result[index] = Some(Err(reason)),
+            }
+        }
+        if ambiguous {
+            return Some(
+                result
+                    .into_iter()
+                    .map(|line| line.expect("resolved"))
+                    .collect(),
             );
         }
-        Some(result)
+        let mut needs_inventory = Vec::new();
+        if let Some(override_id) = preferred {
+            for (index, line) in prepared {
+                let request = draft.request(&line);
+                let answer: Option<Answer> =
+                    match self.ports.call(client, scope, override_id, &request).await {
+                        Ok(answer) => answer,
+                        Err(_) => {
+                            result[index] = Some(Err("Cost unavailable.".into()));
+                            continue;
+                        }
+                    };
+                match answer {
+                    Some(answer) => {
+                        result[index] = Some(
+                            draft
+                                .estimate_from(currencies, client, scope, &line, answer)
+                                .await,
+                        );
+                    }
+                    None => needs_inventory.push((index, line)),
+                }
+            }
+        } else {
+            needs_inventory = prepared;
+        }
+        if !needs_inventory.is_empty() {
+            if self.ports.available(INVENTORY_COSTS) {
+                let request = BatchRequest {
+                    company_id: draft.company,
+                    lines: needs_inventory
+                        .iter()
+                        .map(|(_, line)| draft.line_request(line))
+                        .collect(),
+                };
+                match lookup_inventory_costs(&self.ports, client, scope, &request).await {
+                    Ok(answers) => {
+                        for ((index, line), answer) in needs_inventory.into_iter().zip(answers) {
+                            result[index] = Some(
+                                draft
+                                    .estimate_from(currencies, client, scope, &line, answer)
+                                    .await,
+                            );
+                        }
+                    }
+                    Err(reason) => {
+                        for (index, _) in needs_inventory {
+                            result[index] = Some(Err(reason.clone()));
+                        }
+                    }
+                }
+            } else {
+                for (index, line) in needs_inventory {
+                    let request = draft.request(&line);
+                    let answer =
+                        lookup_single_inventory(&self.ports, client, scope, &request).await;
+                    result[index] = Some(match answer {
+                        Ok(answer) => {
+                            draft
+                                .estimate_from(currencies, client, scope, &line, answer)
+                                .await
+                        }
+                        Err(reason) => Err(reason),
+                    });
+                }
+            }
+        }
+        Some(
+            result
+                .into_iter()
+                .map(|line| line.expect("resolved"))
+                .collect(),
+        )
     }
 }
 
@@ -180,14 +294,7 @@ impl Draft<'_> {
             .map_err(|_| "Check the line amount.".into())
     }
 
-    async fn estimate(
-        &self,
-        ports: &Ports,
-        client: &Client,
-        scope: &Scope,
-        currencies: &Currencies,
-        row: &Value,
-    ) -> Line {
+    fn prepare(&self, row: &Value) -> Result<Prepared, String> {
         let product_id = row["product_id"]
             .as_i64()
             .filter(|id| *id > 0)
@@ -199,25 +306,51 @@ impl Draft<'_> {
             return Err("Enter a unit to check cost.".into());
         }
         let net = self.net(row, qty)?;
-        let request = Request {
-            company_id: self.company,
+        Ok(Prepared {
             product_id,
-            quantity: qty.normalize().to_string(),
-            unit,
+            qty,
+            unit: unit.to_owned(),
+            net,
+        })
+    }
+
+    fn request<'a>(&'a self, line: &'a Prepared) -> Request<'a> {
+        Request {
+            company_id: self.company,
+            line: self.line_request(line),
+        }
+    }
+
+    fn line_request<'a>(&'a self, line: &'a Prepared) -> LineRequest<'a> {
+        LineRequest {
+            product_id: line.product_id,
+            unit: &line.unit,
+            quantity: line.qty.normalize().to_string(),
             price_on: self.on.to_string(),
             currency_code: &self.currency.code,
-        };
-        let source = match lookup(ports, client, scope, &request).await? {
+        }
+    }
+
+    async fn estimate_from(
+        &self,
+        currencies: &Currencies,
+        client: &Client,
+        scope: &Scope,
+        line: &Prepared,
+        answer: Answer,
+    ) -> Line {
+        let source = match answer {
             Answer::Cost(source) => source,
             Answer::Missing { missing } => return Err(format!("Cost unavailable. {missing}")),
         };
+        let unit = line.unit.as_str();
         let (price, effective_on) = source.checked(unit, self.on)?;
         let currency_code = source.currency_code;
         let places = self.currency.places();
         let (cost, exchange) = if currency_code == self.currency.code {
-            (places.line(qty, price), None)
+            (places.line(line.qty, price), None)
         } else {
-            let extended = price.checked_mul(qty).ok_or("Check the line cost.")?;
+            let extended = price.checked_mul(line.qty).ok_or("Check the line cost.")?;
             let quote = currencies
                 .rate(client, scope, &currency_code, &self.currency.code, self.on)
                 .await
@@ -235,7 +368,10 @@ impl Draft<'_> {
         };
         let cost = cost.ok_or("Check the line cost.")?;
         Ok(Estimate {
-            amounts: Amounts { net, cost },
+            amounts: Amounts {
+                net: line.net,
+                cost,
+            },
             basis: source.basis,
             unit_cost: format!(
                 "{currency_code} {} per {unit}",
